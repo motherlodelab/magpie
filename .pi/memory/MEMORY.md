@@ -1,5 +1,6 @@
 # Project memory
-Shared facts (both repos) → ~/projects/SHARED-CONTEXT.md (see Memory routing there). Repo-private entries stay in this file.
+Shared facts (both repos) → the workspace root's AGENTS.md (`~/Projects/project-magpie`, "Memory
+routing" section). Repo-private entries stay in this file.
 
 - User's long-term plan: eventually wrap magpie in a Wails v3 desktop app (new cmd/magpie-desktop binary, per-OS CI builds, Wails is the sanctioned CGO exception) and monetize as BYOK subscription (~$15-25/mo or $149-199/yr, lifetime early-bird) via merchant-of-record (Paddle/LS/Polar) with offline Ed25519 license keys; CLI stays OSS, GUI is the paid product. Positioning: no credits, local-first, zero-LLM verticals as default, MCP-server-as-agent-tool angle. Implication: keep scrape.Deps-style seams and core packages free of terminal coupling so the GUI port stays thin.
 - 2026-09-28: User agreed (pushback accepted) — NO Kubernetes/cluster-of-scrapers system for magpie. Product is local-first single-binary; crawling is politeness-bound (per-host 1rps), not compute-bound. If scale is ever needed, climb the ladder: (1) Dockerfile (trivial, CGO-free ~10MB image), (2) docker-compose small farm, (3) K8s Job/CronJob per crawl reusing `crawl --resume`/`watch --once` — no bespoke coordinator; (4) true distributed frontier only for a paid cloud tier, own spec first. Distributed dedup/queue would need Redis = banned new dep without asking.
