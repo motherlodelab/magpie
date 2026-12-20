@@ -16,6 +16,7 @@ func TestProviders_CanonicalSet(t *testing.T) {
 		{"opencode-go", true}, {"opencode-zen", true},
 		// Phase CC — appended, never inserted: the order is the help text.
 		{"gemini", true}, {"deepseek", true}, {"zai", true}, {"kimi", true},
+		{"zai-coding", true}, // the GLM Coding Plan tier — flat-rate sibling of zai
 	}
 	got := Providers()
 	if len(got) != len(want) {
@@ -27,7 +28,7 @@ func TestProviders_CanonicalSet(t *testing.T) {
 		}
 	}
 	// The seam Providers feeds (help text) must spell the same set.
-	if help := strings.Join(ProviderNames(), "|"); help != "anthropic|openai|ollama|openrouter|codex|opencode-go|opencode-zen|gemini|deepseek|zai|kimi" {
+	if help := strings.Join(ProviderNames(), "|"); help != "anthropic|openai|ollama|openrouter|codex|opencode-go|opencode-zen|gemini|deepseek|zai|kimi|zai-coding" {
 		t.Errorf("ProviderNames() = %q", help)
 	}
 	// A copy, not the package's own slice: a caller editing it must not
@@ -102,7 +103,8 @@ func TestBuildExtractor_ConstructsPerProvider(t *testing.T) {
 			{"gemini", "https://generativelanguage.googleapis.com/v1beta/openai", false},
 			{"deepseek", "https://api.deepseek.com", true},
 			{"zai", "https://api.z.ai/api/paas/v4", true},
-			{"Kimi", "https://api.moonshot.ai/v1", false}, // raw flag casing normalizes
+			{"Kimi", "https://api.moonshot.ai/v1", false},               // raw flag casing normalizes
+			{"zai-coding", "https://api.z.ai/api/coding/paas/v4", true}, // the Coding Plan endpoint, json_object-only like zai
 		} {
 			a, err := BuildExtractor(tc.name, "k", "m", session, nil, log)
 			if err != nil {
@@ -136,7 +138,7 @@ func TestBuildExtractor_ConstructsPerProvider(t *testing.T) {
 		}
 		// Every new row is a keyed one, so a keyless run fails closed
 		// (exit 7) instead of silently spending or defaulting.
-		for _, name := range []string{"gemini", "deepseek", "zai", "kimi"} {
+		for _, name := range []string{"gemini", "deepseek", "zai", "kimi", "zai-coding"} {
 			if !NeedsAPIKey(name) {
 				t.Errorf("NeedsAPIKey(%q) = false, want true", name)
 			}
