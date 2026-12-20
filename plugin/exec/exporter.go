@@ -37,7 +37,11 @@ func (e *Exporter) Export(ctx context.Context, records <-chan map[string]any) er
 			drain(records)
 			_ = stdin.Close() //nolint:errcheck // already failing; cleanup only
 			_ = cmd.Wait()    //nolint:errcheck // encode error is the reported one
-			return fmt.Errorf("exec: encode stdin %q: %w", e.Cmd[0], err)
+			// The child's stderr is complete once Wait has joined its copy
+			// goroutine. A child that died before reading stdin surfaces here as
+			// a broken pipe — its last words are the diagnosis, so quote them on
+			// this path exactly as on the nonzero-exit path.
+			return fmt.Errorf("exec: encode stdin %q: %w: %s", e.Cmd[0], err, stderr.String())
 		}
 	}
 	if err := stdin.Close(); err != nil {
