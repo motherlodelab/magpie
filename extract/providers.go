@@ -34,6 +34,10 @@ var providers = []Provider{
 	{Name: "gemini", NeedsKey: true},
 	{Name: "deepseek", NeedsKey: true},
 	{Name: "zai", NeedsKey: true},
+	// zai-coding rides the GLM Coding Plan subscription (the Pi/Claude Code
+	// tier) on its documented endpoint — a flat-rate sibling of `zai`, kept
+	// adjacent to it and named so nobody lands on a plan-bound key by accident.
+	{Name: "zai-coding", NeedsKey: true},
 	{Name: "kimi", NeedsKey: true},
 }
 
@@ -152,6 +156,15 @@ func BuildExtractor(provider, apiKey, model, sessionID string, sch *Schema,
 		// strict output is documented on K3, so the strict path rides.
 		a := NewOpenAI("https://api.moonshot.ai/v1", apiKey, model, sch)
 		a.Provider, a.Log = provider, log
+		return a, nil
+	case "zai-coding":
+		// z.ai's GLM Coding Plan endpoint (OpenAI-compatible; the same GLM-5.x
+		// models and json_object-only response_format as `zai`, on a flat
+		// subscription instead of per-token billing). z.ai limits the plan to
+		// its listed tools — magpie is not on that list; the row is opt-in and
+		// the README says so.
+		a := NewOpenAI("https://api.z.ai/api/coding/paas/v4", apiKey, model, sch)
+		a.Provider, a.Log, a.JSONObjectOnly = provider, log, true
 		return a, nil
 	case "codex":
 		a := NewCodexExec(model, sch, log)

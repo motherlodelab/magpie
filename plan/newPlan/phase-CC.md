@@ -218,3 +218,11 @@ What the build found beyond the plan's deliverables list — each reversible, ea
    as each provider chip's / the footer select's tooltip (`ProviderDTO.pricing`, desktop branch
    `pricing-tooltip`) — that desktop change needs the core tag + pin bump first, like the
    `apiKeyEnv` delegation.
+9. **`zai-coding` — the GLM Coding Plan as a flat-rate provider (operator decision 2026-12-20,
+   "should be both").** The plan's non-goal is lifted: a twelfth registry row rides
+   `https://api.z.ai/api/coding/paas/v4` (the Pi / Claude Code tier pi itself uses), same GLM-5.x
+   models and `json_object` wire shape as `zai`, `IsFlatRateProvider` → $0 booked, cost caps
+   don't apply (the `opencode-go` class). Separate id, never a silent route, because z.ai's
+   terms limit the plan "to use within officially supported tools" and magpie is not on that
+   list — README and spec say so; use is the user's call. Keys are product-bound at z.ai
+   (plan keys and pay-as-you-go keys "are not interchangeable"), so `MAGPIE_ZAI_CODING_API_KEY`.

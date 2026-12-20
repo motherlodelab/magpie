@@ -500,7 +500,7 @@ working where it is — it is never moved. `cache_db` in `config.yaml`,
 
 | Variable | Action |
 | :-- | :-- |
-| `MAGPIE_<PROVIDER>_API_KEY` | Key per provider, e.g. `MAGPIE_OPENAI_API_KEY`, `MAGPIE_ANTHROPIC_API_KEY`, `MAGPIE_OPENROUTER_API_KEY`, `MAGPIE_GEMINI_API_KEY`, `MAGPIE_DEEPSEEK_API_KEY`, `MAGPIE_ZAI_API_KEY`, `MAGPIE_KIMI_API_KEY`, `MAGPIE_BRAVE_API_KEY`, `MAGPIE_SERPER_API_KEY`, `MAGPIE_SERPAPI_API_KEY`, `MAGPIE_EXA_API_KEY`, `MAGPIE_OPENCODE_GO_API_KEY`, `MAGPIE_OPENCODE_ZEN_API_KEY` (dashes → underscores; provider ids never contain dots, hence `zai`) |
+| `MAGPIE_<PROVIDER>_API_KEY` | Key per provider, e.g. `MAGPIE_OPENAI_API_KEY`, `MAGPIE_ANTHROPIC_API_KEY`, `MAGPIE_OPENROUTER_API_KEY`, `MAGPIE_GEMINI_API_KEY`, `MAGPIE_DEEPSEEK_API_KEY`, `MAGPIE_ZAI_API_KEY`, `MAGPIE_KIMI_API_KEY`, `MAGPIE_ZAI_CODING_API_KEY`, `MAGPIE_BRAVE_API_KEY`, `MAGPIE_SERPER_API_KEY`, `MAGPIE_SERPAPI_API_KEY`, `MAGPIE_EXA_API_KEY`, `MAGPIE_OPENCODE_GO_API_KEY`, `MAGPIE_OPENCODE_ZEN_API_KEY` (dashes → underscores; provider ids never contain dots, hence `zai`) |
 | `MAGPIE_API_KEY` | Fallback key for LLM providers only — search engines need `MAGPIE_<ENGINE>_API_KEY` |
 | `MAGPIE_EXTRACT_PROVIDER` / `MAGPIE_PROVIDER` | Default LLM provider |
 | `MAGPIE_MODEL` | Default model |
@@ -540,7 +540,7 @@ keyring > config file.
 ### Providers
 
 `--provider` takes
-`anthropic|openai|ollama|openrouter|codex|opencode-go|opencode-zen|gemini|deepseek|zai|kimi`
+`anthropic|openai|ollama|openrouter|codex|opencode-go|opencode-zen|gemini|deepseek|zai|zai-coding|kimi`
 (the list is derived from the one registry in `extract/providers.go`, so the
 CLI, MCP and desktop Settings never disagree).
 
@@ -555,6 +555,7 @@ CLI, MCP and desktop Settings never disagree).
 | `gemini` | `MAGPIE_GEMINI_API_KEY` (AI Studio) | Metered, price table (`gemini-3.8-flash`) | Google's OpenAI compatibility layer; `json_schema` structured output. A Gemini Advanced / Google One subscription has no API surface — only the AI Studio key path is supported |
 | `deepseek` | `MAGPIE_DEEPSEEK_API_KEY` | Metered, price table (`deepseek-flash`) | JSON mode is `json_object`-only, so the schema travels in the prompt and the validator + repair loop enforce the shape |
 | `zai` | `MAGPIE_ZAI_API_KEY` | Metered, price table (`glm-5.4`) | Pay-as-you-go endpoint (`api.z.ai`, not the GLM Coding Plan one); `json_object`-only like DeepSeek |
+| `zai-coding` | `MAGPIE_ZAI_CODING_API_KEY` | Flat: the GLM Coding Plan subscription, exempt from `--max-cost` | The Pi / Claude Code tier of z.ai on its documented endpoint (`api.z.ai/api/coding/paas/v4`); same GLM-5.x models and `json_object`-only wire shape as `zai`, $0 booked per call. **z.ai limits the plan to its listed tools and magpie is not on that list** — opt-in, at your own risk (account restriction is theirs to decide); the pay-as-you-go `zai` row is the ToS-clean default |
 | `kimi` | `MAGPIE_KIMI_API_KEY` | Metered, price table (`kimi-k3.1-pro`) | Moonshot's international endpoint (`api.moonshot.ai`); `json_schema` strict output. K3.1 Pro always reasons and unlocks after a first top-up |
 
 Claude models are reached via API key, OpenRouter, or Zen only — reusing

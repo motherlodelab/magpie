@@ -606,6 +606,7 @@ func TestProvider_DefaultModels(t *testing.T) {
 		{"deepseek", "deepseek-flash"},
 		{"zai", "glm-5.4"},
 		{"kimi", "kimi-k3.1-pro"},
+		{"zai-coding", "glm-5.4"},
 	} {
 		if got := config.DefaultModel(tc.provider); got != tc.want {
 			t.Errorf("DefaultModel(%q) = %q, want %q", tc.provider, got, tc.want)
@@ -653,6 +654,22 @@ func TestMaxCost_FlatRateExempt(t *testing.T) {
 	}
 	if fp.callCount() < 1 {
 		t.Error("opencode-go provider hits = 0, want ≥1 (exempt path proceeds)")
+	}
+	// zai-coding leg: the GLM Coding Plan subscription is flat too — and its
+	// wire shape is zai's (json_object + schema in the prompt), not the strict path.
+	testEnv(t, "cache.db")
+	srvZ, fpZ := newFakeProvider(t, openAIEnvelope(`{"name":"Widget","price":12.99}`))
+	t.Setenv("MAGPIE_BASE_URL", srvZ.URL)
+	t.Setenv("MAGPIE_ZAI_CODING_API_KEY", "k")
+	if err := scrapeOne(t, "zai-coding", "glm-5.4"); err != nil {
+		t.Fatalf("zai-coding with tiny ceiling: %v (want exemption)", err)
+	}
+	body := map[string]any{}
+	if err := json.Unmarshal([]byte(fpZ.bodies[len(fpZ.bodies)-1]), &body); err != nil {
+		t.Fatalf("zai-coding request body: %v", err)
+	}
+	if rf, _ := body["response_format"].(map[string]any); rf["type"] != "json_object" {
+		t.Errorf("zai-coding response_format = %v, want json_object (zai's wire shape)", body["response_format"])
 	}
 	// codex leg: subscription spend proceeds too, keyless.
 	testEnv(t, "cache.db")
@@ -742,7 +759,7 @@ func TestZen_SessionHeaders(t *testing.T) {
 // BuildExtractor accepts, the second that the registry is the phase-CC set.
 func TestProviderHelp_ListsAll(t *testing.T) {
 	resetGlobals()
-	ids := []string{"anthropic", "openai", "ollama", "openrouter", "codex", "opencode-go", "opencode-zen", "gemini", "deepseek", "zai", "kimi"}
+	ids := []string{"anthropic", "openai", "ollama", "openrouter", "codex", "opencode-go", "opencode-zen", "gemini", "deepseek", "zai", "zai-coding", "kimi"}
 	if got := strings.Join(extract.ProviderNames(), "|"); got != strings.Join(ids, "|") {
 		t.Fatalf("extract.ProviderNames() = %q, want the phase-CC set %q", got, ids)
 	}

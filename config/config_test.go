@@ -103,6 +103,8 @@ func TestDefaultModels(t *testing.T) {
 		"deepseek": "deepseek-flash",
 		"zai":      "glm-5.4",
 		"kimi":     "kimi-k3.1-pro",
+		// zai-coding: the GLM Coding Plan tier — same catalog as zai, flat bill.
+		"zai-coding": "glm-5.4",
 	} {
 		if got := config.DefaultModel(provider); got != want {
 			t.Errorf("DefaultModel(%q) = %q, want %q", provider, got, want)
@@ -153,6 +155,7 @@ func TestKeyEnvVar(t *testing.T) {
 		"gemini":      "MAGPIE_GEMINI_API_KEY",
 		"deepseek":    "MAGPIE_DEEPSEEK_API_KEY",
 		"kimi":        "MAGPIE_KIMI_API_KEY",
+		"zai-coding":  "MAGPIE_ZAI_CODING_API_KEY",
 	} {
 		if got := config.KeyEnvVar(p); got != want {
 			t.Errorf("KeyEnvVar(%q) = %q, want %q", p, got, want)

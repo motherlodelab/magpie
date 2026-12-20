@@ -151,6 +151,8 @@ func DefaultModel(provider string) string {
 		return "glm-5.4"
 	case "kimi":
 		return "kimi-k3.1-pro"
+	case "zai-coding":
+		return "glm-5.4" // every Coding Plan tier serves GLM-5.4, 5.3 and 5.3-Flash
 	default:
 		return "claude-sonnet-5"
 	}
@@ -482,7 +484,7 @@ func KeyEnvVar(provider string) string {
 // MAGPIE_API_KEY) may reach — an allowlist, so a new non-LLM slot fails
 // closed. config is a leaf and can't import extract: config_test's
 // TestLLMProvidersMatchExtract keeps this in step with extract.ProviderNames().
-var llmProviders = []string{"anthropic", "openai", "ollama", "openrouter", "codex", "opencode-go", "opencode-zen", "gemini", "deepseek", "zai", "kimi"}
+var llmProviders = []string{"anthropic", "openai", "ollama", "openrouter", "codex", "opencode-go", "opencode-zen", "gemini", "deepseek", "zai", "zai-coding", "kimi"}
 
 // LLMProviders returns a copy of the generic key's allowlist.
 func LLMProviders() []string { return slices.Clone(llmProviders) }
