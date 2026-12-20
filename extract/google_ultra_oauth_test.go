@@ -57,9 +57,62 @@ func (m *memOAuthStore) Delete(provider string) error {
 	return nil
 }
 
-func makeTestIDToken(claims map[string]any) string {
-	h, _ := json.Marshal(map[string]string{"alg": "RS256", "typ": "JWT"})
-	p, _ := json.Marshal(claims)
+func mustEncodeJSON(t *testing.T, w http.ResponseWriter, v any) {
+	t.Helper()
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		t.Errorf("encode JSON: %v", err)
+	}
+}
+
+func mustMarshalJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("marshal JSON: %v", err)
+	}
+	return b
+}
+
+func mustParseURL(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("url.Parse(%q): %v", raw, err)
+	}
+	return u
+}
+
+func mustCloseBody(t *testing.T, resp *http.Response) {
+	t.Helper()
+	if err := resp.Body.Close(); err != nil {
+		t.Errorf("close body: %v", err)
+	}
+}
+
+func mustCloseSession(t *testing.T, sess *GoogleUltraLoginSession) {
+	t.Helper()
+	if err := sess.Close(); err != nil {
+		t.Errorf("close session: %v", err)
+	}
+}
+
+func mustLoadParsedCred(t *testing.T, store *memOAuthStore) GoogleUltraCredential {
+	t.Helper()
+	raw, err := store.Load("google-ai-ultra")
+	if err != nil {
+		t.Fatalf("store.Load: %v", err)
+	}
+	cred, err := ParseGoogleUltraCredential(raw)
+	if err != nil {
+		t.Fatalf("ParseGoogleUltraCredential: %v", err)
+	}
+	return cred
+}
+
+func makeTestIDToken(t *testing.T, claims map[string]any) string {
+	t.Helper()
+	h := mustMarshalJSON(t, map[string]string{"alg": "RS256", "typ": "JWT"})
+	p := mustMarshalJSON(t, claims)
 	return base64.RawURLEncoding.EncodeToString(h) + "." + base64.RawURLEncoding.EncodeToString(p) + ".sig"
 }
 
@@ -110,10 +163,13 @@ func verifyDPoPJWT(t *testing.T, jwtStr, wantHTU string) (header map[string]any,
 	if err != nil || len(yRaw) != 32 {
 		t.Fatalf("DPoP jwk.y decoded len = %d (%v), want 32", len(yRaw), err)
 	}
-	pub := &ecdsa.PublicKey{
-		Curve: elliptic.P256(),
-		X:     new(big.Int).SetBytes(xRaw),
-		Y:     new(big.Int).SetBytes(yRaw),
+	uncompressed := make([]byte, 65)
+	uncompressed[0] = 0x04
+	copy(uncompressed[1:33], xRaw)
+	copy(uncompressed[33:65], yRaw)
+	pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), uncompressed)
+	if err != nil {
+		t.Fatalf("ParseUncompressedPublicKey: %v", err)
 	}
 	r := new(big.Int).SetBytes(sigBytes[:32])
 	s := new(big.Int).SetBytes(sigBytes[32:])
@@ -131,7 +187,7 @@ func verifyDPoPJWT(t *testing.T, jwtStr, wantHTU string) (header map[string]any,
 }
 
 // TestGoogleUltraOAuth_DPoPFormat runs 200 keygen+sign iterations to catch any
-// leading-zero big.Int.Bytes() truncation or ASN.1 DER regression.
+// leading-zero truncation or ASN.1 DER regression.
 func TestGoogleUltraOAuth_DPoPFormat(t *testing.T) {
 	t.Parallel()
 	for i := 0; i < 200; i++ {
@@ -195,12 +251,12 @@ func TestGoogleUltraOAuth_LoginFlow(t *testing.T) {
 			t.Errorf("code-exchange DPoP jti = %v, want SHA256(code) %q", payload["jti"], wantJTI)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		mustEncodeJSON(t, w, map[string]any{
 			"access_token":  "acc-1",
 			"refresh_token": "ref-1",
 			"expires_in":    3600,
 			"scope":         GoogleUltraScopes,
-			"id_token": makeTestIDToken(map[string]any{
+			"id_token": makeTestIDToken(t, map[string]any{
 				"iss":   "https://accounts.google.com",
 				"aud":   clientID,
 				"nonce": expectedNonce,
@@ -222,12 +278,9 @@ func TestGoogleUltraOAuth_LoginFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartGoogleUltraLogin: %v", err)
 	}
-	defer func() { _ = sess.Close() }()
+	defer mustCloseSession(t, sess)
 
-	au, err := url.Parse(sess.AuthURL())
-	if err != nil {
-		t.Fatalf("parse AuthURL: %v", err)
-	}
+	au := mustParseURL(t, sess.AuthURL())
 	q := au.Query()
 	expectedChallenge = q.Get("code_challenge")
 	expectedNonce = q.Get("nonce")
@@ -247,7 +300,7 @@ func TestGoogleUltraOAuth_LoginFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET callback: %v", err)
 	}
-	_ = resp.Body.Close()
+	mustCloseBody(t, resp)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("callback status = %d, want 200", resp.StatusCode)
 	}
@@ -259,13 +312,70 @@ func TestGoogleUltraOAuth_LoginFlow(t *testing.T) {
 	if cred.Access != "acc-1" || cred.Refresh != "ref-1" || cred.Email != "ultra@gmail.com" {
 		t.Errorf("cred = %+v", cred)
 	}
-	raw, err := store.Load("google-ai-ultra")
-	if err != nil {
-		t.Fatalf("store.Load: %v", err)
+	stored := mustLoadParsedCred(t, store)
+	if stored.Email != "ultra@gmail.com" {
+		t.Fatalf("stored cred = %+v", stored)
 	}
-	stored, err := ParseGoogleUltraCredential(raw)
-	if err != nil || stored.Email != "ultra@gmail.com" {
-		t.Fatalf("stored cred = %+v, err = %v", stored, err)
+}
+
+func TestGoogleUltraOAuth_DuplicateCallbackSingleExchange(t *testing.T) {
+	const (
+		clientID     = "dup-cid"
+		clientSecret = "dup-csec"
+	)
+	var hits atomic.Int32
+	var curNonce string
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		time.Sleep(30 * time.Millisecond)
+		mustEncodeJSON(t, w, map[string]any{
+			"access_token":  "acc-once",
+			"refresh_token": "ref-once",
+			"expires_in":    3600,
+			"scope":         GoogleUltraScopes,
+			"id_token": makeTestIDToken(t, map[string]any{
+				"iss":   "https://accounts.google.com",
+				"aud":   clientID,
+				"nonce": curNonce,
+				"exp":   time.Now().Add(time.Hour).Unix(),
+				"email": "once@gmail.com",
+			}),
+		})
+	}))
+	defer tokenSrv.Close()
+
+	store := newMemOAuthStore()
+	sess, err := StartGoogleUltraLogin(t.Context(), GoogleUltraClient{ClientID: clientID, ClientSecret: clientSecret, TokenURL: tokenSrv.URL}, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mustCloseSession(t, sess)
+
+	au := mustParseURL(t, sess.AuthURL())
+	curNonce = au.Query().Get("nonce")
+	cb := sess.RedirectURI() + "?code=single-use&state=" + url.QueryEscape(au.Query().Get("state"))
+
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, gerr := http.Get(cb)
+			if gerr != nil {
+				t.Errorf("GET callback: %v", gerr)
+				return
+			}
+			mustCloseBody(t, resp)
+		}()
+	}
+	wg.Wait()
+
+	cred, err := sess.Wait(t.Context())
+	if err != nil || cred.Access != "acc-once" {
+		t.Fatalf("Wait = %+v, err=%v", cred, err)
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("token endpoint hits = %d, want exact 1 on concurrent duplicate callbacks", got)
 	}
 }
 
@@ -281,12 +391,12 @@ func TestGoogleUltraOAuth_CallbackSecurity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = sess.Close() }()
+		defer mustCloseSession(t, sess)
 		resp, err := http.Get(sess.RedirectURI() + "?code=abc&state=wrong-state")
 		if err != nil {
 			t.Fatal(err)
 		}
-		_ = resp.Body.Close()
+		mustCloseBody(t, resp)
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("status = %d, want 400", resp.StatusCode)
 		}
@@ -301,13 +411,13 @@ func TestGoogleUltraOAuth_CallbackSecurity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = sess.Close() }()
-		au, _ := url.Parse(sess.AuthURL())
+		defer mustCloseSession(t, sess)
+		au := mustParseURL(t, sess.AuthURL())
 		resp, err := http.Get(sess.RedirectURI() + "?error=access_denied&state=" + url.QueryEscape(au.Query().Get("state")))
 		if err != nil {
 			t.Fatal(err)
 		}
-		_ = resp.Body.Close()
+		mustCloseBody(t, resp)
 		_, err = sess.Wait(t.Context())
 		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "canceled") {
 			t.Fatalf("err = %v, want canceled", err)
@@ -350,9 +460,9 @@ func TestGoogleUltraOAuth_CallbackSecurity(t *testing.T) {
 						"scope":         tc.scope,
 					}
 					if !tc.noIDTok {
-						resp["id_token"] = makeTestIDToken(tc.idClaims(curNonce))
+						resp["id_token"] = makeTestIDToken(t, tc.idClaims(curNonce))
 					}
-					_ = json.NewEncoder(w).Encode(resp)
+					mustEncodeJSON(t, w, resp)
 				}))
 				defer srv.Close()
 				store := newMemOAuthStore()
@@ -360,8 +470,8 @@ func TestGoogleUltraOAuth_CallbackSecurity(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer func() { _ = sess.Close() }()
-				au, _ := url.Parse(sess.AuthURL())
+				defer mustCloseSession(t, sess)
+				au := mustParseURL(t, sess.AuthURL())
 				curNonce = au.Query().Get("nonce")
 				_, err = sess.CompleteFromURL(t.Context(), sess.RedirectURI()+"?code=c1&state="+url.QueryEscape(au.Query().Get("state")))
 				if err == nil || !strings.Contains(err.Error(), tc.wantSub) {
@@ -387,12 +497,12 @@ func TestGoogleUltraOAuth_ManualURLFallback(t *testing.T) {
 	)
 	var curNonce string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		mustEncodeJSON(t, w, map[string]any{
 			"access_token":  "acc-manual",
 			"refresh_token": "ref-manual",
 			"expires_in":    3600,
 			"scope":         GoogleUltraScopes,
-			"id_token": makeTestIDToken(map[string]any{
+			"id_token": makeTestIDToken(t, map[string]any{
 				"iss":   "accounts.google.com",
 				"aud":   clientID,
 				"nonce": curNonce,
@@ -408,8 +518,8 @@ func TestGoogleUltraOAuth_ManualURLFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = sess.Close() }()
-	au, _ := url.Parse(sess.AuthURL())
+	defer mustCloseSession(t, sess)
+	au := mustParseURL(t, sess.AuthURL())
 	curNonce = au.Query().Get("nonce")
 
 	if _, err := sess.CompleteFromURL(t.Context(), sess.RedirectURI()+"?code=c&state=bad"); err == nil {
@@ -461,7 +571,7 @@ func seedCred(t *testing.T, store *memOAuthStore, expiresAt int64, nonce string)
 		DPoPNonce: nonce,
 		Email:     "u@gmail.com",
 	}
-	raw, _ := json.Marshal(cred)
+	raw := mustMarshalJSON(t, cred)
 	if err := store.Save("google-ai-ultra", raw); err != nil {
 		t.Fatal(err)
 	}
@@ -480,7 +590,9 @@ func TestGoogleUltraTokens_AutoRefresh(t *testing.T) {
 		if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
 			t.Errorf("Content-Type = %q", r.Header.Get("Content-Type"))
 		}
-		_ = r.ParseForm()
+		if err := r.ParseForm(); err != nil {
+			t.Errorf("ParseForm: %v", err)
+		}
 		if r.Form.Get("grant_type") != "refresh_token" || r.Form.Get("refresh_token") != "old-refresh" {
 			t.Errorf("refresh form = %v", r.Form)
 		}
@@ -492,7 +604,7 @@ func TestGoogleUltraTokens_AutoRefresh(t *testing.T) {
 		if rotateRefresh {
 			resp["refresh_token"] = "rotated-refresh"
 		}
-		_ = json.NewEncoder(w).Encode(resp)
+		mustEncodeJSON(t, w, resp)
 	}))
 	defer srv.Close()
 	srvURL = srv.URL
@@ -516,8 +628,7 @@ func TestGoogleUltraTokens_AutoRefresh(t *testing.T) {
 	if err != nil || tok != "new-access" || hits.Load() != 1 {
 		t.Fatalf("expiring: tok=%q err=%v hits=%d", tok, err, hits.Load())
 	}
-	raw, _ := store.Load("google-ai-ultra")
-	got, _ := ParseGoogleUltraCredential(raw)
+	got := mustLoadParsedCred(t, store)
 	if got.ExpiresAt != baseNow.Unix()+3599 {
 		t.Errorf("default expires_in: got ExpiresAt=%d, want %d", got.ExpiresAt, baseNow.Unix()+3599)
 	}
@@ -532,8 +643,7 @@ func TestGoogleUltraTokens_AutoRefresh(t *testing.T) {
 	if _, err := ts.Token(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	raw, _ = store.Load("google-ai-ultra")
-	got, _ = ParseGoogleUltraCredential(raw)
+	got = mustLoadParsedCred(t, store)
 	if got.Refresh != "rotated-refresh" {
 		t.Errorf("rotated refresh = %q, want rotated-refresh", got.Refresh)
 	}
@@ -552,14 +662,14 @@ func TestGoogleUltraTokens_DPoPNonceAndClockSkew(t *testing.T) {
 		case 1:
 			w.Header().Set("DPoP-Nonce", "nonce-1")
 			w.WriteHeader(http.StatusBadRequest)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "use_dpop_nonce"})
+			mustEncodeJSON(t, w, map[string]string{"error": "use_dpop_nonce"})
 		case 2:
 			if payload["nonce"] != "nonce-1" {
 				t.Errorf("attempt 2 nonce = %v, want nonce-1", payload["nonce"])
 			}
 			w.Header().Set("Date", serverClock.Format(http.TimeFormat))
 			w.WriteHeader(http.StatusBadRequest)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_dpop_proof"})
+			mustEncodeJSON(t, w, map[string]string{"error": "invalid_dpop_proof"})
 		case 3:
 			if payload["nonce"] != "nonce-1" {
 				t.Errorf("attempt 3 nonce = %v, want nonce-1", payload["nonce"])
@@ -568,7 +678,7 @@ func TestGoogleUltraTokens_DPoPNonceAndClockSkew(t *testing.T) {
 				t.Errorf("attempt 3 iat = %v, want serverClock %d", payload["iat"], serverClock.Unix())
 			}
 			w.Header().Set("DPoP-Nonce", "nonce-2")
-			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "acc-after-retries", "expires_in": 3600})
+			mustEncodeJSON(t, w, map[string]any{"access_token": "acc-after-retries", "expires_in": 3600})
 		default:
 			t.Errorf("unexpected attempt %d", n)
 		}
@@ -588,8 +698,7 @@ func TestGoogleUltraTokens_DPoPNonceAndClockSkew(t *testing.T) {
 	if step.Load() != 3 {
 		t.Fatalf("attempts = %d, want 3", step.Load())
 	}
-	raw, _ := store.Load("google-ai-ultra")
-	got, _ := ParseGoogleUltraCredential(raw)
+	got := mustLoadParsedCred(t, store)
 	if got.DPoPNonce != "nonce-2" {
 		t.Errorf("persisted dpop_nonce = %q, want nonce-2", got.DPoPNonce)
 	}
@@ -601,7 +710,7 @@ func TestGoogleUltraTokens_ConcurrentRefreshRace(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		time.Sleep(25 * time.Millisecond)
-		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "shared-fresh", "expires_in": 3600})
+		mustEncodeJSON(t, w, map[string]any{"access_token": "shared-fresh", "expires_in": 3600})
 	}))
 	defer srv.Close()
 
@@ -645,7 +754,7 @@ func TestGoogleUltraTokens_TerminalRevocation(t *testing.T) {
 		t.Run(errCode, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusBadRequest)
-				_ = json.NewEncoder(w).Encode(map[string]string{
+				mustEncodeJSON(t, w, map[string]string{
 					"error":             errCode,
 					"error_description": "token rejected",
 				})
@@ -654,8 +763,10 @@ func TestGoogleUltraTokens_TerminalRevocation(t *testing.T) {
 			store := newMemOAuthStore()
 			cred := seedCred(t, store, time.Now().Add(-time.Hour).Unix(), "")
 			cred.Refresh = refreshCanary
-			raw, _ := json.Marshal(cred)
-			_ = store.Save("google-ai-ultra", raw)
+			raw := mustMarshalJSON(t, cred)
+			if err := store.Save("google-ai-ultra", raw); err != nil {
+				t.Fatal(err)
+			}
 
 			ts := NewGoogleUltraTokenSource(GoogleUltraClient{ClientID: "cid", ClientSecret: secretCanary, TokenURL: srv.URL}, store)
 			_, err := ts.Token(t.Context())

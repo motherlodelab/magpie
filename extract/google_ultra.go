@@ -288,7 +288,7 @@ func parseInteractionsSSE(r io.Reader) (string, TokenUsage, error) {
 	}
 
 	if status == "" {
-		return "", usage, errors.New("Google stream ended before interaction.completed")
+		return "", usage, errors.New("extract: google stream ended before interaction.completed")
 	}
 	if status == "incomplete" {
 		return "", usage, &truncError{"response truncated (status=incomplete)"}

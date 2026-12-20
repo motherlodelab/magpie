@@ -8,7 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -30,10 +30,14 @@ func seedCLIGoogleUltraCred(t *testing.T, access, refresh, email string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	xBuf, yBuf, dBuf := make([]byte, 32), make([]byte, 32), make([]byte, 32)
-	priv.X.FillBytes(xBuf)
-	priv.Y.FillBytes(yBuf)
-	priv.D.FillBytes(dBuf)
+	dBuf, err := priv.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubBuf, err := priv.PublicKey.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
 	cred := extract.GoogleUltraCredential{
 		Type:      "oauth",
 		Access:    access,
@@ -42,13 +46,16 @@ func seedCLIGoogleUltraCred(t *testing.T, access, refresh, email string) {
 		DPoPJWK: extract.DPoPJWK{
 			Kty: "EC",
 			Crv: "P-256",
-			X:   base64.RawURLEncoding.EncodeToString(xBuf),
-			Y:   base64.RawURLEncoding.EncodeToString(yBuf),
+			X:   base64.RawURLEncoding.EncodeToString(pubBuf[1:33]),
+			Y:   base64.RawURLEncoding.EncodeToString(pubBuf[33:65]),
 			D:   base64.RawURLEncoding.EncodeToString(dBuf),
 		},
 		Email: email,
 	}
-	raw, _ := json.Marshal(cred)
+	raw, err := json.Marshal(cred)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := (config.KeyringOAuthStore{}).Save("google-ai-ultra", raw); err != nil {
 		t.Fatal(err)
 	}
@@ -100,22 +107,32 @@ func TestCLI_AuthLoginManualPaste(t *testing.T) {
 	)
 	var capturedNonce string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h, _ := json.Marshal(map[string]string{"alg": "RS256"})
-		p, _ := json.Marshal(map[string]any{
+		h, err := json.Marshal(map[string]string{"alg": "RS256"})
+		if err != nil {
+			t.Errorf("marshal header: %v", err)
+			return
+		}
+		p, err := json.Marshal(map[string]any{
 			"iss":   "https://accounts.google.com",
 			"aud":   clientID,
 			"nonce": capturedNonce,
 			"exp":   time.Now().Add(time.Hour).Unix(),
 			"email": "paste@gmail.com",
 		})
+		if err != nil {
+			t.Errorf("marshal payload: %v", err)
+			return
+		}
 		idTok := base64.RawURLEncoding.EncodeToString(h) + "." + base64.RawURLEncoding.EncodeToString(p) + ".sig"
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		if err := json.NewEncoder(w).Encode(map[string]any{
 			"access_token":  "paste-access",
 			"refresh_token": "paste-refresh",
 			"expires_in":    3600,
 			"scope":         extract.GoogleUltraScopes,
 			"id_token":      idTok,
-		})
+		}); err != nil {
+			t.Errorf("encode response: %v", err)
+		}
 	}))
 	defer srv.Close()
 
@@ -124,8 +141,12 @@ func TestCLI_AuthLoginManualPaste(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_ = pr.Close()
-		_ = pw.Close()
+		if err := pr.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+			t.Errorf("close pr: %v", err)
+		}
+		if err := pw.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+			t.Errorf("close pw: %v", err)
+		}
 	})
 
 	var outBuf, errBuf bytes.Buffer
@@ -137,9 +158,10 @@ func TestCLI_AuthLoginManualPaste(t *testing.T) {
 		}
 		capturedNonce = u.Query().Get("nonce")
 		cb := u.Query().Get("redirect_uri") + "?code=pasted-code&state=" + url.QueryEscape(u.Query().Get("state")) + "\n"
-		_, _ = pw.WriteString(cb)
-		_ = pw.Close()
-		return nil
+		if _, err := pw.WriteString(cb); err != nil {
+			return err
+		}
+		return pw.Close()
 	}
 
 	if err := runAuthLogin(t.Context(), client, config.KeyringOAuthStore{}, pr, &outBuf, &errBuf, opener); err != nil {
@@ -186,7 +208,9 @@ func TestCLI_GoogleUltraExit7WhenSignedOut(t *testing.T) {
 
 	// 1) Unconfigured client → exit 7 on extract, crawl, cache heal, research pre-I/O.
 	mdFile := filepath.Join(t.TempDir(), "page.md")
-	_ = os.WriteFile(mdFile, []byte("# Widget\n$12.99"), 0o644)
+	if err := os.WriteFile(mdFile, []byte("# Widget\n$12.99"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	err := runExtract(t.Context(), extractOptions{
 		Schema: priceSchema(t), ContentType: "markdown", File: mdFile,
@@ -209,7 +233,10 @@ func TestCLI_GoogleUltraExit7WhenSignedOut(t *testing.T) {
 	}
 
 	// research.Check pre-I/O
-	cfg, _ := resolveConfig()
+	cfg, err := resolveConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
 	db := mustOpenDB(t, cfg.CacheDB)
 	err = research.Check(scrapeDeps(db, cfg), research.Job{
 		Question: "test question",
@@ -248,11 +275,18 @@ func TestCLI_GoogleUltraCostAndMaxCostExempt(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotUA = r.Header.Get("User-Agent")
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\"}}\n\n")
-		fmt.Fprint(w, "data: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"{\\\"name\\\":\\\"Widget\\\",\\\"price\\\":12.99}\"}}\n\n")
-		fmt.Fprint(w, "data: {\"event_type\":\"step.stop\",\"index\":0}\n\n")
-		fmt.Fprint(w, "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"completed\",\"usage\":{\"total_input_tokens\":100,\"total_output_tokens\":20,\"total_thought_tokens\":5}}}\n\n")
-		fmt.Fprint(w, "data: [DONE]\n\n")
+		for _, line := range []string{
+			"data: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\"}}\n\n",
+			"data: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"{\\\"name\\\":\\\"Widget\\\",\\\"price\\\":12.99}\"}}\n\n",
+			"data: {\"event_type\":\"step.stop\",\"index\":0}\n\n",
+			"data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"completed\",\"usage\":{\"total_input_tokens\":100,\"total_output_tokens\":20,\"total_thought_tokens\":5}}}\n\n",
+			"data: [DONE]\n\n",
+		} {
+			if _, err := io.WriteString(w, line); err != nil {
+				t.Errorf("write SSE: %v", err)
+				return
+			}
+		}
 	}))
 	defer srv.Close()
 	t.Setenv("MAGPIE_BASE_URL", srv.URL)

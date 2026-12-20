@@ -3,7 +3,6 @@ package extract
 import (
 	"bytes"
 	"context"
-	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -14,7 +13,6 @@ import (
 	"fmt"
 	"html"
 	"io"
-	"math/big"
 	"net"
 	"net/http"
 	"net/url"
@@ -227,17 +225,19 @@ func generateDPoPKey() (*ecdsa.PrivateKey, DPoPJWK, error) {
 	if err != nil {
 		return nil, DPoPJWK{}, fmt.Errorf("extract: generate P-256 key: %w", err)
 	}
-	xBuf := make([]byte, 32)
-	yBuf := make([]byte, 32)
-	dBuf := make([]byte, 32)
-	priv.X.FillBytes(xBuf)
-	priv.Y.FillBytes(yBuf)
-	priv.D.FillBytes(dBuf)
+	dBuf, err := priv.Bytes()
+	if err != nil {
+		return nil, DPoPJWK{}, fmt.Errorf("extract: encode P-256 private key: %w", err)
+	}
+	pubBuf, err := priv.PublicKey.Bytes()
+	if err != nil || len(pubBuf) != 65 || pubBuf[0] != 0x04 {
+		return nil, DPoPJWK{}, fmt.Errorf("extract: encode P-256 public key: %w", err)
+	}
 	jwk := DPoPJWK{
 		Kty: "EC",
 		Crv: "P-256",
-		X:   base64.RawURLEncoding.EncodeToString(xBuf),
-		Y:   base64.RawURLEncoding.EncodeToString(yBuf),
+		X:   base64.RawURLEncoding.EncodeToString(pubBuf[1:33]),
+		Y:   base64.RawURLEncoding.EncodeToString(pubBuf[33:65]),
 		D:   base64.RawURLEncoding.EncodeToString(dBuf),
 	}
 	return priv, jwk, nil
@@ -259,22 +259,15 @@ func parseDPoPKey(jwk DPoPJWK) (*ecdsa.PrivateKey, error) {
 	if err != nil || len(dBytes) != 32 {
 		return nil, errors.New("invalid JWK d")
 	}
-	ecdhPriv, err := ecdh.P256().NewPrivateKey(dBytes)
+	priv, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), dBytes)
 	if err != nil {
 		return nil, errors.New("invalid P-256 private scalar")
 	}
-	pub := ecdhPriv.PublicKey().Bytes()
-	if len(pub) != 65 || pub[0] != 0x04 || !bytes.Equal(pub[1:33], xBytes) || !bytes.Equal(pub[33:65], yBytes) {
+	pub, err := priv.PublicKey.Bytes()
+	if err != nil || len(pub) != 65 || pub[0] != 0x04 || !bytes.Equal(pub[1:33], xBytes) || !bytes.Equal(pub[33:65], yBytes) {
 		return nil, errors.New("JWK public coordinates do not match private scalar")
 	}
-	return &ecdsa.PrivateKey{
-		PublicKey: ecdsa.PublicKey{
-			Curve: elliptic.P256(),
-			X:     new(big.Int).SetBytes(xBytes),
-			Y:     new(big.Int).SetBytes(yBytes),
-		},
-		D: new(big.Int).SetBytes(dBytes),
-	}, nil
+	return priv, nil
 }
 
 type dpopProofClaims struct {
@@ -447,13 +440,14 @@ type GoogleUltraLoginSession struct {
 	ln  net.Listener
 	wg  sync.WaitGroup
 
-	mu        sync.Mutex
-	closed    bool
-	finished  bool
-	resCred   GoogleUltraCredential
-	resErr    error
-	doneCh    chan struct{}
-	closeOnce sync.Once
+	exchangeMu sync.Mutex // serializes code exchange so duplicate callbacks never burn the single-use code
+	mu         sync.Mutex
+	closed     bool
+	finished   bool
+	resCred    GoogleUltraCredential
+	resErr     error
+	doneCh     chan struct{}
+	closeOnce  sync.Once
 }
 
 // StartGoogleUltraLogin starts a loopback OAuth callback server on 127.0.0.1:0
@@ -569,8 +563,9 @@ func (s *GoogleUltraLoginSession) handleCallback(ctx context.Context, w http.Res
 func writeCallbackHTML(w http.ResponseWriter, status int, title, body string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	_, _ = fmt.Fprintf(w, "<!doctype html><html><head><meta charset=utf-8><title>%s</title></head><body style=\"font-family:system-ui,sans-serif;max-width:34rem;margin:4rem auto;padding:0 1rem\"><h1>%s</h1><p>%s</p></body></html>",
-		html.EscapeString(title), html.EscapeString(title), html.EscapeString(body)) //nolint:errcheck // best-effort browser response
+	doc := fmt.Sprintf("<!doctype html><html><head><meta charset=utf-8><title>%s</title></head><body style=\"font-family:system-ui,sans-serif;max-width:34rem;margin:4rem auto;padding:0 1rem\"><h1>%s</h1><p>%s</p></body></html>",
+		html.EscapeString(title), html.EscapeString(title), html.EscapeString(body))
+	_, _ = io.WriteString(w, doc) //nolint:errcheck // best-effort browser response
 }
 
 // CompleteFromURL completes a login session from a manually pasted final callback URL
@@ -601,6 +596,9 @@ func (s *GoogleUltraLoginSession) CompleteFromURL(ctx context.Context, rawURL st
 }
 
 func (s *GoogleUltraLoginSession) completeCode(ctx context.Context, code string) (GoogleUltraCredential, error) {
+	s.exchangeMu.Lock()
+	defer s.exchangeMu.Unlock()
+
 	s.mu.Lock()
 	if s.finished {
 		cred, err := s.resCred, s.resErr

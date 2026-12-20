@@ -88,9 +88,9 @@ func runAuthLogin(ctx context.Context, client extract.GoogleUltraClient, store e
 	}
 	defer func() { _ = sess.Close() }() //nolint:errcheck // best-effort cleanup
 
-	fmt.Fprintf(errOut, "Open this URL in your browser to sign in to Google AI Ultra plan:\n  %s\n\n", sess.AuthURL())
-	fmt.Fprintf(errOut, "Notice: Requests on the Google AI Ultra plan follow Google's Unpaid Services terms — Google may log and review prompts and responses.\n  %s\n\n", extract.GoogleUltraUnpaidTermsURL)
-	fmt.Fprintf(errOut, "Waiting for browser callback on %s (or paste the final callback URL from a remote browser):\n", sess.RedirectURI())
+	_, _ = fmt.Fprintf(errOut, "Open this URL in your browser to sign in to Google AI Ultra plan:\n  %s\n\n", sess.AuthURL())                                                                                        //nolint:errcheck // best-effort prompt output
+	_, _ = fmt.Fprintf(errOut, "Notice: Requests on the Google AI Ultra plan follow Google's Unpaid Services terms — Google may log and review prompts and responses.\n  %s\n\n", extract.GoogleUltraUnpaidTermsURL) //nolint:errcheck // best-effort prompt output
+	_, _ = fmt.Fprintf(errOut, "Waiting for browser callback on %s (or paste the final callback URL from a remote browser):\n", sess.RedirectURI())                                                                  //nolint:errcheck // best-effort prompt output
 
 	if opener != nil {
 		_ = opener(sess.AuthURL()) //nolint:errcheck // URL is already printed above
@@ -151,9 +151,13 @@ func runAuthLogin(ctx context.Context, client extract.GoogleUltraClient, store e
 		return res.err
 	}
 	if res.cred.Email != "" {
-		fmt.Fprintf(out, "Connected to Google AI Ultra plan (%s)\n", res.cred.Email)
+		if _, err := fmt.Fprintf(out, "Connected to Google AI Ultra plan (%s)\n", res.cred.Email); err != nil {
+			return err
+		}
 	} else {
-		fmt.Fprintln(out, "Connected to Google AI Ultra plan")
+		if _, err := fmt.Fprintln(out, "Connected to Google AI Ultra plan"); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -165,8 +169,8 @@ func runAuthLogout(provider string, store extract.OAuthCredentialStore, out io.W
 	if err := store.Delete(provider); err != nil {
 		return fmt.Errorf("auth logout: %w", err)
 	}
-	fmt.Fprintf(out, "Signed out of %s on this device.\nTo revoke access everywhere, visit %s\n", provider, extract.GoogleUltraRevokeURL)
-	return nil
+	_, err := fmt.Fprintf(out, "Signed out of %s on this device.\nTo revoke access everywhere, visit %s\n", provider, extract.GoogleUltraRevokeURL)
+	return err
 }
 
 func runAuthStatus(client extract.GoogleUltraClient, store extract.OAuthCredentialStore, asJSON bool, out io.Writer) error {
@@ -203,8 +207,8 @@ func runAuthStatus(client extract.GoogleUltraClient, store extract.OAuthCredenti
 		if err != nil {
 			return fmt.Errorf("auth status: %w", err)
 		}
-		fmt.Fprintln(out, string(b))
-		return nil
+		_, err = fmt.Fprintln(out, string(b))
+		return err
 	}
 	state := "not signed in"
 	if !row.Configured {
@@ -218,12 +222,18 @@ func runAuthStatus(client extract.GoogleUltraClient, store extract.OAuthCredenti
 	} else if row.Error != "" {
 		state = "error: " + row.Error
 	}
-	fmt.Fprintf(out, "provider: %s\nconfigured: %v\nconnected: %v\nstatus: %s\n", row.Provider, row.Configured, row.Connected, state)
+	if _, err := fmt.Fprintf(out, "provider: %s\nconfigured: %v\nconnected: %v\nstatus: %s\n", row.Provider, row.Configured, row.Connected, state); err != nil {
+		return err
+	}
 	if row.Email != "" {
-		fmt.Fprintf(out, "email: %s\n", row.Email)
+		if _, err := fmt.Fprintf(out, "email: %s\n", row.Email); err != nil {
+			return err
+		}
 	}
 	if row.ExpiresAt != "" {
-		fmt.Fprintf(out, "expires_at: %s\n", row.ExpiresAt)
+		if _, err := fmt.Fprintf(out, "expires_at: %s\n", row.ExpiresAt); err != nil {
+			return err
+		}
 	}
 	return nil
 }

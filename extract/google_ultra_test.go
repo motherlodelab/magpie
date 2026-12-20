@@ -12,12 +12,20 @@ import (
 	"time"
 )
 
-func sseInteractionsResponse(thought, text, status string, inTok, outTok, thoughtTok int) string {
+func mustWriteStr(t *testing.T, w io.Writer, s string) {
+	t.Helper()
+	if _, err := io.WriteString(w, s); err != nil {
+		t.Errorf("write response: %v", err)
+	}
+}
+
+func sseInteractionsResponse(t *testing.T, thought, text, status string, inTok, outTok, thoughtTok int) string {
+	t.Helper()
 	var sb strings.Builder
 	sb.WriteString(": keepalive\n\n")
 	if thought != "" {
 		sb.WriteString(`data: {"event_type":"step.start","index":0,"step":{"type":"thought"}}` + "\n\n")
-		b, _ := json.Marshal(map[string]any{
+		b := mustMarshalJSON(t, map[string]any{
 			"event_type": "step.delta",
 			"index":      0,
 			"delta":      map[string]any{"type": "text", "text": thought},
@@ -27,7 +35,7 @@ func sseInteractionsResponse(thought, text, status string, inTok, outTok, though
 	}
 	sb.WriteString(`data: {"event_type":"step.start","index":1,"step":{"type":"model_output"}}` + "\n\n")
 	for _, chunk := range []string{text[:len(text)/2], text[len(text)/2:]} {
-		b, _ := json.Marshal(map[string]any{
+		b := mustMarshalJSON(t, map[string]any{
 			"event_type": "step.delta",
 			"index":      1,
 			"delta":      map[string]any{"type": "text", "text": chunk},
@@ -35,7 +43,7 @@ func sseInteractionsResponse(thought, text, status string, inTok, outTok, though
 		sb.WriteString("data: " + string(b) + "\n\n")
 	}
 	sb.WriteString(`data: {"event_type":"step.stop","index":1}` + "\n\n")
-	comp, _ := json.Marshal(map[string]any{
+	comp := mustMarshalJSON(t, map[string]any{
 		"event_type": "interaction.completed",
 		"interaction": map[string]any{
 			"status": status,
@@ -56,8 +64,10 @@ func seededTokenSource(t *testing.T, access string) *GoogleUltraTokenSource {
 	store := newMemOAuthStore()
 	cred := seedCred(t, store, time.Now().Add(time.Hour).Unix(), "")
 	cred.Access = access
-	raw, _ := json.Marshal(cred)
-	_ = store.Save("google-ai-ultra", raw)
+	raw := mustMarshalJSON(t, cred)
+	if err := store.Save("google-ai-ultra", raw); err != nil {
+		t.Fatal(err)
+	}
 	return NewGoogleUltraTokenSource(GoogleUltraClient{ClientID: "cid", ClientSecret: "csec"}, store)
 }
 
@@ -73,11 +83,16 @@ func TestGoogleUltra_ExtractSSE(t *testing.T) {
 		gotAuth = r.Header.Get("Authorization")
 		gotDPoP = r.Header.Get("DPoP")
 		gotUA = r.Header.Get("User-Agent")
-		raw, _ := io.ReadAll(r.Body)
-		_ = json.Unmarshal(raw, &gotBody)
+		raw, rerr := io.ReadAll(r.Body)
+		if rerr != nil {
+			t.Errorf("read body: %v", rerr)
+		}
+		if uerr := json.Unmarshal(raw, &gotBody); uerr != nil {
+			t.Errorf("unmarshal body: %v", uerr)
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		// Thought step emits invalid JSON; only model_output must reach parser.
-		fmt.Fprint(w, sseInteractionsResponse("{not json thought}", `{"name":"Widget","price":12.99}`, "completed", 120, 30, 15))
+		mustWriteStr(t, w, sseInteractionsResponse(t, "{not json thought}", `{"name":"Widget","price":12.99}`, "completed", 120, 30, 15))
 	}))
 	defer srv.Close()
 
@@ -123,10 +138,15 @@ func TestGoogleUltra_ExtractSSE(t *testing.T) {
 func TestGoogleUltra_PromptText(t *testing.T) {
 	var gotBody map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		_ = json.Unmarshal(raw, &gotBody)
+		raw, rerr := io.ReadAll(r.Body)
+		if rerr != nil {
+			t.Errorf("read body: %v", rerr)
+		}
+		if uerr := json.Unmarshal(raw, &gotBody); uerr != nil {
+			t.Errorf("unmarshal body: %v", uerr)
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, sseInteractionsResponse("thinking...", "Plain summary text.", "completed", 50, 10, 5))
+		mustWriteStr(t, w, sseInteractionsResponse(t, "thinking...", "Plain summary text.", "completed", 50, 10, 5))
 	}))
 	defer srv.Close()
 
@@ -150,15 +170,18 @@ func TestGoogleUltra_PromptText(t *testing.T) {
 }
 
 func TestGoogleUltra_RepairLoop(t *testing.T) {
-	sch, _ := ParseSchema([]byte(`{"type":"object","properties":{"name":{"type":"string"},"price":{"type":"number"}},"required":["name","price"],"additionalProperties":false}`))
+	sch, err := ParseSchema([]byte(`{"type":"object","properties":{"name":{"type":"string"},"price":{"type":"number"}},"required":["name","price"],"additionalProperties":false}`))
+	if err != nil {
+		t.Fatal(err)
+	}
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		if calls.Add(1) == 1 {
-			fmt.Fprint(w, sseInteractionsResponse("", `{"name":"Widget"}`, "completed", 10, 5, 0))
+			mustWriteStr(t, w, sseInteractionsResponse(t, "", `{"name":"Widget"}`, "completed", 10, 5, 0))
 			return
 		}
-		fmt.Fprint(w, sseInteractionsResponse("", `{"name":"Widget","price":9.5}`, "completed", 12, 8, 0))
+		mustWriteStr(t, w, sseInteractionsResponse(t, "", `{"name":"Widget","price":9.5}`, "completed", 12, 8, 0))
 	}))
 	defer srv.Close()
 
@@ -176,7 +199,7 @@ func TestGoogleUltra_TruncatedOrBrokenStream(t *testing.T) {
 	t.Run("incomplete-status", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprint(w, sseInteractionsResponse("", `{"partial":`, "incomplete", 10, 5, 0))
+			mustWriteStr(t, w, sseInteractionsResponse(t, "", `{"partial":`, "incomplete", 10, 5, 0))
 		}))
 		defer srv.Close()
 		ex := NewGoogleUltra(srv.URL, "gemini-3.5-flash-lite", nil, seededTokenSource(t, "tok"))
@@ -189,7 +212,7 @@ func TestGoogleUltra_TruncatedOrBrokenStream(t *testing.T) {
 	t.Run("premature-eof", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprint(w, "data: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\"}}\n\n")
+			mustWriteStr(t, w, "data: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\"}}\n\n")
 		}))
 		defer srv.Close()
 		ex := NewGoogleUltra(srv.URL, "gemini-3.5-flash-lite", nil, seededTokenSource(t, "tok"))
@@ -202,7 +225,7 @@ func TestGoogleUltra_TruncatedOrBrokenStream(t *testing.T) {
 	t.Run("sse-error-event", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprint(w, "data: {\"event_type\":\"error\",\"error\":{\"message\":\"stream aborted by upstream\"}}\n\n")
+			mustWriteStr(t, w, "data: {\"event_type\":\"error\",\"error\":{\"message\":\"stream aborted by upstream\"}}\n\n")
 		}))
 		defer srv.Close()
 		ex := NewGoogleUltra(srv.URL, "gemini-3.5-flash-lite", nil, seededTokenSource(t, "tok"))
@@ -220,11 +243,11 @@ func TestGoogleUltra_RetryPerMinuteNotMonthly(t *testing.T) {
 			if calls.Add(1) == 1 {
 				w.Header().Set("Retry-After", "0")
 				w.WriteHeader(http.StatusTooManyRequests)
-				fmt.Fprint(w, `{"error":{"message":"Resource exhausted, retry in a moment"}}`)
+				mustWriteStr(t, w, `{"error":{"message":"Resource exhausted, retry in a moment"}}`)
 				return
 			}
 			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprint(w, sseInteractionsResponse("", "ok", "completed", 5, 2, 0))
+			mustWriteStr(t, w, sseInteractionsResponse(t, "", "ok", "completed", 5, 2, 0))
 		}))
 		defer srv.Close()
 		ex := NewGoogleUltra(srv.URL, "gemini-3.5-flash-lite", nil, seededTokenSource(t, "tok"))
@@ -242,7 +265,7 @@ func TestGoogleUltra_RetryPerMinuteNotMonthly(t *testing.T) {
 			w.WriteHeader(http.StatusTooManyRequests)
 			// >1 KiB google.rpc.Status array proving no 500-byte postJSON truncation!
 			padding := strings.Repeat("x", 900)
-			fmt.Fprintf(w, `[{"error":{"code":429,"message":"Rate limit exceeded (%s)","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"Per30DaysUltraAllowance","quotaValue":"1000000"}]}]}}]`, padding)
+			mustWriteStr(t, w, fmt.Sprintf(`[{"error":{"code":429,"message":"Rate limit exceeded (%s)","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"Per30DaysUltraAllowance","quotaValue":"1000000"}]}]}}]`, padding))
 		}))
 		defer srv.Close()
 		ex := NewGoogleUltra(srv.URL, "gemini-3.5-flash-lite", nil, seededTokenSource(t, "tok"))
@@ -266,7 +289,7 @@ func TestGoogleUltra_RetryPerMinuteNotMonthly(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			calls.Add(1)
 			w.WriteHeader(http.StatusTooManyRequests)
-			fmt.Fprint(w, `{"error":{"message":"Quota exceeded. Please upgrade your tier."}}`)
+			mustWriteStr(t, w, `{"error":{"message":"Quota exceeded. Please upgrade your tier."}}`)
 		}))
 		defer srv.Close()
 		ex := NewGoogleUltra(srv.URL, "gemini-unknown", nil, seededTokenSource(t, "tok"))
