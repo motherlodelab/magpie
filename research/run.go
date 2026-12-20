@@ -343,6 +343,11 @@ func prepare(d scrape.Deps, j Job, question string) (*run, error) {
 		if extract.NeedsAPIKey(p) && r.key(p) == "" {
 			return nil, fmt.Errorf("research: provider %s: %w", p, scrape.ErrMissingKey)
 		}
+		if extract.NeedsOAuth(p) && d.OAuthPreflight != nil {
+			if err := d.OAuthPreflight(p); err != nil {
+				return nil, fmt.Errorf("research: provider %s: %w", p, err)
+			}
+		}
 	}
 	if r.backends, err = backends(o, r.key); err != nil {
 		return nil, err

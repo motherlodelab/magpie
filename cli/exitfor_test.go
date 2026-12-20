@@ -8,6 +8,7 @@ import (
 
 	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/crawl"
+	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/scrape"
 	"github.com/motherlodelab/magpie/vertical"
@@ -28,6 +29,9 @@ func TestExitCode(t *testing.T) {
 		{"validation wrapped", fmt.Errorf("scrape: %w", scrape.ValidateOptions(scrape.Options{PageFormat: "xml"})), 2},
 		{"missing key", fmt.Errorf("scrape: provider openai: %w", scrape.ErrMissingKey), 7},
 		{"missing key preflight", missingKeyErr("openai"), 7},
+		{"oauth not configured", fmt.Errorf("cli: %w", extract.ErrOAuthNotConfigured), 7},
+		{"oauth not signed in", fmt.Errorf("cli: %w", extract.ErrNotSignedIn), 7},
+		{"oauth reauth", fmt.Errorf("cli: %w", extract.ErrOAuthReauth), 7},
 		{"quality", &clean.QualityError{Issue: clean.IssueEmpty, URL: "http://x"}, 8},
 		{"cost ceiling", fmt.Errorf("scrape: running 1 > max 0.5: %w", crawl.ErrCostCeiling), 6},
 		{"robots", fmt.Errorf("crawl: seed h: %w", crawl.ErrRobotsBlocked), 5},

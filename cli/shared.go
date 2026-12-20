@@ -20,8 +20,41 @@ import (
 // what BuildExtractor accepts.
 var ProviderHelp = strings.Join(extract.ProviderNames(), "|")
 
+// Version is stamped at build time via -ldflags; sent as User-Agent on
+// Google AI Ultra Interactions API requests.
+var Version = "dev"
+
+var (
+	cliOAuthStore  extract.OAuthCredentialStore = config.KeyringOAuthStore{}
+	cliUltraClient extract.GoogleUltraClient
+)
+
+func cliUserAgent() string {
+	v := strings.TrimSpace(Version)
+	if v == "" {
+		v = "dev"
+	}
+	return "magpie/" + v
+}
+
+// preflightProviderAuth validates provider credentials pre-I/O: API-key
+// providers check for a non-empty key; OAuth providers check client config
+// and a readable credential in the store (zero network I/O).
+func preflightProviderAuth(provider, key string) error {
+	if provider == "auto" {
+		return nil
+	}
+	if key == "" && extract.NeedsAPIKey(provider) {
+		return missingKeyErr(provider)
+	}
+	if extract.NeedsOAuth(provider) {
+		return extract.PreflightOAuth(cliUltraClient, cliOAuthStore, provider)
+	}
+	return nil
+}
+
 // newExtractor builds the provider adapter with run-logging attached —
-// a thin wrapper over extract.BuildExtractor (the one home for the
+// a thin wrapper over extract.BuildExtractorWith (the one home for the
 // provider switch) that owns the llm_calls log closure and the usage
 // exit code for unknown providers.
 func newExtractor(provider, key, model string, sch *extract.Schema, db *store.DB, runID string) (extract.Extractor, error) {
@@ -37,7 +70,17 @@ func newExtractor(provider, key, model string, sch *extract.Schema, db *store.DB
 			fmt.Fprintf(os.Stderr, "warning: log llm call: %v\n", err)
 		}
 	}
-	ex, err := extract.BuildExtractor(provider, key, model, runID, sch, log)
+	ex, err := extract.BuildExtractorWith(extract.BuildOptions{
+		Provider:    provider,
+		APIKey:      key,
+		Model:       model,
+		SessionID:   runID,
+		Schema:      sch,
+		Log:         log,
+		OAuthStore:  cliOAuthStore,
+		UltraClient: cliUltraClient,
+		UserAgent:   cliUserAgent(),
+	})
 	if errors.Is(err, extract.ErrUnknownProvider) {
 		return nil, fail(2, "%v", err)
 	}
@@ -81,6 +124,9 @@ func scrapeDeps(db *store.DB, cfg config.Config) scrape.Deps {
 			return newExtractor(p, key, m, s, db, runID)
 		},
 		APIKeyFor: cfg.APIKey,
+		OAuthPreflight: func(p string) error {
+			return extract.PreflightOAuth(cliUltraClient, cliOAuthStore, p)
+		},
 	}
 }
 

@@ -18,4 +18,5 @@ var (
 	_ Prompter = (*OpenAIAdapter)(nil)
 	_ Prompter = (*AnthropicAdapter)(nil)
 	_ Prompter = (*CodexExecAdapter)(nil)
+	_ Prompter = (*GoogleUltraAdapter)(nil)
 )

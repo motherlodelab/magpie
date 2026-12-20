@@ -61,10 +61,11 @@ func costLookup(model string, prompt, completion int) (float64, bool) {
 
 // IsFlatRateProvider reports subscription/flat billing (never USD-metered):
 // the Codex CLI spends the user's subscription, opencode-go is a flat plan,
-// zai-coding rides the GLM Coding Plan subscription.
+// zai-coding rides the GLM Coding Plan subscription, and google-ai-ultra
+// rides the Google AI Ultra plan third-party allowance.
 func IsFlatRateProvider(provider string) bool {
 	switch strings.ToLower(provider) {
-	case "codex", "opencode-go", "zai-coding":
+	case "codex", "opencode-go", "zai-coding", "google-ai-ultra":
 		return true
 	}
 	return false

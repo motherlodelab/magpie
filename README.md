@@ -481,7 +481,7 @@ Available on **every** command:
 | Flag | Action |
 | :-- | :-- |
 | `--api-key` | LLM provider API key (overrides env/keyring; never sent to a search engine) |
-| `--max-cost` | USD cost ceiling — abort before exceeding (flat-rate `codex`, `opencode-go` exempt) |
+| `--max-cost` | USD cost ceiling — abort before exceeding (flat-rate `codex`, `opencode-go`, `zai-coding`, `google-ai-ultra` exempt) |
 | `--proxy-file` | Proxy pool file (sugar over `MAGPIE_PROXY_FILE`; overrides `MAGPIE_PROXY`) |
 | `--config` | Config file path |
 | `--cache-db` | SQLite cache DB path (default below) |
@@ -509,6 +509,7 @@ working where it is — it is never moved. `cache_db` in `config.yaml`,
 | `MAGPIE_CACHE_DB` | Default SQLite cache path |
 | `MAGPIE_SERVE_TRANSPORT` / `MAGPIE_SERVE_ADDR` | Defaults for `serve` |
 | `MAGPIE_EXPORTER_CMD` | Default for crawl `--exporter-cmd` |
+| `MAGPIE_GOOGLE_ULTRA_CLIENT_ID` / `MAGPIE_GOOGLE_ULTRA_CLIENT_SECRET` | Optional Google Desktop OAuth client credentials for `google-ai-ultra` (env overrides build-time `-ldflags`; requires a Google-allowlisted Desktop app client for `generative-language.peruserquota`) |
 | `MAGPIE_BASE_URL` | Override provider base URL (e.g. local Ollama) |
 | `MAGPIE_PROXY` | Single proxy `http(s)://host:port` (becomes a 1-entry pool) |
 | `MAGPIE_PROXY_FILE` | Proxy pool file (wins over `MAGPIE_PROXY`) |
@@ -534,13 +535,13 @@ keyring > config file.
 | 4 | partial success — incl. `crawl --status` with an unknown run_id |
 | 5 | robots-blocked |
 | 6 | cost ceiling reached |
-| 7 | credentials missing (with the set-key hint) |
+| 7 | credentials missing or OAuth sign-in required/unconfigured (API-key hint or `magpie auth login google-ai-ultra`) |
 | 8 | quality-blocked — incl. a bot challenge that survives the warmup retry + browser escalation; the typed error names the vendor, e.g. `fetch: bot challenge (cloudflare) on … [status 403]` |
 
 ### Providers
 
 `--provider` takes
-`anthropic|openai|ollama|openrouter|codex|opencode-go|opencode-zen|gemini|deepseek|zai|zai-coding|kimi`
+`anthropic|openai|ollama|openrouter|codex|opencode-go|opencode-zen|gemini|google-ai-ultra|deepseek|zai|zai-coding|kimi`
 (the list is derived from the one registry in `extract/providers.go`, so the
 CLI, MCP and desktop Settings never disagree).
 
@@ -552,7 +553,8 @@ CLI, MCP and desktop Settings never disagree).
 | `codex` | none — uses your logged-in Codex CLI | Your subscription | Shells out to `codex exec` (`--output-schema --ephemeral --ignore-user-config`); needs a current CLI, no API key, exempt from `--max-cost` |
 | `opencode-go` | `MAGPIE_OPENCODE_GO_API_KEY` | Flat plan, exempt from `--max-cost` | Flat-plan traffic is monitored for abuse — extraction is tiny, but if in doubt use Zen |
 | `opencode-zen` | `MAGPIE_OPENCODE_ZEN_API_KEY` | Pay-as-you-go credits (metered) | Same endpoints under `/zen/v1`; model prefix picks `/chat/completions` vs `/messages`; calls carry `x-opencode-session` + magpie UA |
-| `gemini` | `MAGPIE_GEMINI_API_KEY` (AI Studio) | Metered, price table (`gemini-3.8-flash`) | Google's OpenAI compatibility layer; `json_schema` structured output. A Gemini Advanced / Google One subscription has no API surface — only the AI Studio key path is supported |
+| `gemini` | `MAGPIE_GEMINI_API_KEY` (AI Studio) | Metered, price table (`gemini-3.8-flash`) | Google's OpenAI compatibility layer; `json_schema` structured output. Ultra subscribers can use their monthly included Gemini API credits here today |
+| `google-ai-ultra` | Google OAuth (`magpie auth login google-ai-ultra`) | Flat: Google AI Ultra third-party allowance, exempt from `--max-cost` | Pure-Go OAuth 2.0 + PKCE + RFC 9449 DPoP (`ES256`) over Google's Interactions API (`:createPerUserQuota`). Models: `gemini-3.5-flash-lite` (default), `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`. Requires a Google-allowlisted Desktop app OAuth client; personal `@gmail.com` Ultra accounts only; requests follow Google's [Unpaid Services terms](https://ai.google.dev/gemini-api/terms#unpaid-services). Manage with `magpie auth login\|logout\|status` |
 | `deepseek` | `MAGPIE_DEEPSEEK_API_KEY` | Metered, price table (`deepseek-flash`) | JSON mode is `json_object`-only, so the schema travels in the prompt and the validator + repair loop enforce the shape |
 | `zai` | `MAGPIE_ZAI_API_KEY` | Metered, price table (`glm-5.4`) | Pay-as-you-go endpoint (`api.z.ai`, not the GLM Coding Plan one); `json_object`-only like DeepSeek |
 | `zai-coding` | `MAGPIE_ZAI_CODING_API_KEY` | Flat: the GLM Coding Plan subscription, exempt from `--max-cost` | The Pi / Claude Code tier of z.ai on its documented endpoint (`api.z.ai/api/coding/paas/v4`); same GLM-5.x models and `json_object`-only wire shape as `zai`, $0 booked per call. **z.ai limits the plan to its listed tools and magpie is not on that list** — opt-in, at your own risk (account restriction is theirs to decide); the pay-as-you-go `zai` row is the ToS-clean default |

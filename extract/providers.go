@@ -6,12 +6,14 @@ import (
 	"strings"
 )
 
-// Provider is one LLM backend name plus whether it bills per-call API
-// keys (ollama rides the local daemon, codex shells out to the user's
-// logged-in CLI — both keyless).
+// Provider is one LLM backend name plus how it authenticates: per-call
+// API keys (NeedsKey), browser OAuth (NeedsOAuth), or keyless local/CLI
+// runtimes (ollama rides the local daemon, codex shells out to the user's
+// logged-in CLI).
 type Provider struct {
-	Name     string
-	NeedsKey bool
+	Name       string
+	NeedsKey   bool
+	NeedsOAuth bool
 }
 
 // ErrUnknownProvider is wrapped by every unknown-provider error from
@@ -20,9 +22,9 @@ type Provider struct {
 var ErrUnknownProvider = errors.New("extract: unknown provider")
 
 // providers is the canonical set, in ProviderHelp order: the same names
-// every surface (cli flags, MCP, desktop Settings) must offer. Append only:
-// the order is an observable surface (help text, the Settings picker), so
-// existing positions never move.
+// every surface (cli flags, MCP, desktop Settings) must offer. Append new
+// vendor families; sibling tiers of an existing vendor (gemini/google-ai-ultra,
+// zai/zai-coding) sit adjacent to their sibling so users see them together.
 var providers = []Provider{
 	{Name: "anthropic", NeedsKey: true},
 	{Name: "openai", NeedsKey: true},
@@ -32,6 +34,10 @@ var providers = []Provider{
 	{Name: "opencode-go", NeedsKey: true},
 	{Name: "opencode-zen", NeedsKey: true},
 	{Name: "gemini", NeedsKey: true},
+	// google-ai-ultra rides the Google AI Ultra third-party subscription
+	// via Google OAuth + PKCE + DPoP on the Interactions API — flat-rate
+	// sibling of `gemini`, kept adjacent to it.
+	{Name: "google-ai-ultra", NeedsKey: false, NeedsOAuth: true},
 	{Name: "deepseek", NeedsKey: true},
 	{Name: "zai", NeedsKey: true},
 	// zai-coding rides the GLM Coding Plan subscription (the Pi/Claude Code
@@ -89,6 +95,36 @@ func NeedsAPIKey(provider string) bool {
 	return true
 }
 
+// NeedsOAuth reports whether provider authenticates via OAuth instead of
+// an API key, derived from the registry.
+func NeedsOAuth(provider string) bool {
+	if provider == "" {
+		return false
+	}
+	for _, p := range providers {
+		if p.Name == strings.ToLower(provider) {
+			return p.NeedsOAuth
+		}
+	}
+	return false
+}
+
+// BuildOptions configures BuildExtractorWith. Callers that only need
+// API-key providers can keep using BuildExtractor; OAuth providers (such
+// as google-ai-ultra) receive their credential store, optional client
+// override, and app User-Agent here.
+type BuildOptions struct {
+	Provider    string
+	APIKey      string
+	Model       string
+	SessionID   string
+	Schema      *Schema
+	Log         func(string, TokenUsage)
+	OAuthStore  OAuthCredentialStore
+	UltraClient GoogleUltraClient
+	UserAgent   string
+}
+
 // BuildExtractor constructs the provider adapter for provider (case-
 // insensitive). Adapters are lazy — construction dials nothing — except
 // codex, whose Preflight shells out at build time so a broken CLI fails
@@ -100,9 +136,23 @@ func NeedsAPIKey(provider string) bool {
 // run id.
 func BuildExtractor(provider, apiKey, model, sessionID string, sch *Schema,
 	log func(string, TokenUsage)) (Extractor, error) {
+	return BuildExtractorWith(BuildOptions{
+		Provider:  provider,
+		APIKey:    apiKey,
+		Model:     model,
+		SessionID: sessionID,
+		Schema:    sch,
+		Log:       log,
+	})
+}
+
+// BuildExtractorWith is the options-based constructor behind BuildExtractor,
+// supporting OAuth-backed providers alongside API-key and keyless providers.
+func BuildExtractorWith(opts BuildOptions) (Extractor, error) {
 	// Normalize once: adapters log this id into llm_calls, so raw input
 	// casing must never fork the accounting.
-	provider = strings.ToLower(provider)
+	provider := strings.ToLower(opts.Provider)
+	apiKey, model, sessionID, sch, log := opts.APIKey, opts.Model, opts.SessionID, opts.Schema, opts.Log
 	switch provider {
 	case "openai":
 		a := NewOpenAI("", apiKey, model, sch)
@@ -140,6 +190,23 @@ func BuildExtractor(provider, apiKey, model, sessionID string, sch *Schema,
 		// json_schema is accepted in real-time mode, so the strict path rides.
 		a := NewOpenAI("https://generativelanguage.googleapis.com/v1beta/openai", apiKey, model, sch)
 		a.Provider, a.Log = provider, log
+		return a, nil
+	case "google-ai-ultra":
+		client := opts.UltraClient
+		if client.ClientID == "" && client.ClientSecret == "" {
+			if resolved, err := ResolveGoogleUltraClient(); err == nil {
+				client = resolved
+			}
+		}
+		var tokens *GoogleUltraTokenSource
+		if opts.OAuthStore != nil {
+			tokens = NewGoogleUltraTokenSource(client, opts.OAuthStore)
+		}
+		a := NewGoogleUltra("", model, sch, tokens)
+		a.Log = log
+		if opts.UserAgent != "" {
+			a.UserAgent = opts.UserAgent
+		}
 		return a, nil
 	case "deepseek":
 		a := NewOpenAI("https://api.deepseek.com", apiKey, model, sch)

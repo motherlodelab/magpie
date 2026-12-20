@@ -99,10 +99,11 @@ func TestDefaultModels(t *testing.T) {
 		"opencode-go":  "glm-5.3",
 		"opencode-zen": "claude-sonnet-4-6",
 		// Phase CC — the spike-locked defaults (plan/newPlan/phase-CC.md).
-		"gemini":   "gemini-3.8-flash",
-		"deepseek": "deepseek-flash",
-		"zai":      "glm-5.4",
-		"kimi":     "kimi-k3.1-pro",
+		"gemini":          "gemini-3.8-flash",
+		"google-ai-ultra": "gemini-3.5-flash-lite",
+		"deepseek":        "deepseek-flash",
+		"zai":             "glm-5.4",
+		"kimi":            "kimi-k3.1-pro",
 		// zai-coding: the GLM Coding Plan tier — same catalog as zai, flat bill.
 		"zai-coding": "glm-5.4",
 	} {
