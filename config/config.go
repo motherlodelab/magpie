@@ -143,6 +143,14 @@ func DefaultModel(provider string) string {
 		return "glm-5.3"
 	case "opencode-zen":
 		return "claude-sonnet-4-6"
+	case "gemini":
+		return "gemini-3.8-flash"
+	case "deepseek":
+		return "deepseek-flash"
+	case "zai":
+		return "glm-5.4"
+	case "kimi":
+		return "kimi-k3.1-pro"
 	default:
 		return "claude-sonnet-5"
 	}
@@ -456,15 +464,25 @@ type Flags struct {
 }
 
 // keyEnvName maps a provider id to its env-var middle: opencode-go → OPENCODE_GO.
+// Ids are [a-z-] only — a dot ("z.ai") would corrupt the name.
 func keyEnvName(provider string) string {
 	return strings.ToUpper(strings.ReplaceAll(provider, "-", "_"))
+}
+
+// KeyEnvVar is the env var APIKey reads for a provider (or search engine):
+// opencode-go → MAGPIE_OPENCODE_GO_API_KEY. The one home for the name —
+// every surface that tells a user where to put a key (set-key's fallback
+// message, the CLI's exit-7 hint, the desktop Keys card) spells this, so a
+// message can never name a variable the lookup does not read.
+func KeyEnvVar(provider string) string {
+	return "MAGPIE_" + keyEnvName(provider) + "_API_KEY"
 }
 
 // llmProviders are the names the generic key tiers (--api-key,
 // MAGPIE_API_KEY) may reach — an allowlist, so a new non-LLM slot fails
 // closed. config is a leaf and can't import extract: config_test's
 // TestLLMProvidersMatchExtract keeps this in step with extract.ProviderNames().
-var llmProviders = []string{"anthropic", "openai", "ollama", "openrouter", "codex", "opencode-go", "opencode-zen"}
+var llmProviders = []string{"anthropic", "openai", "ollama", "openrouter", "codex", "opencode-go", "opencode-zen", "gemini", "deepseek", "zai", "kimi"}
 
 // LLMProviders returns a copy of the generic key's allowlist.
 func LLMProviders() []string { return slices.Clone(llmProviders) }
@@ -478,7 +496,7 @@ func (c Config) APIKey(provider string) string {
 	if c.APIKeyFlag != "" && isLLM(provider) {
 		return c.APIKeyFlag
 	}
-	if v := os.Getenv("MAGPIE_" + keyEnvName(provider) + "_API_KEY"); v != "" {
+	if v := os.Getenv(KeyEnvVar(provider)); v != "" {
 		return v
 	}
 	if v := os.Getenv("MAGPIE_API_KEY"); v != "" && isLLM(provider) {
@@ -493,8 +511,7 @@ func (c Config) APIKey(provider string) string {
 // SetKey stores provider key in the OS keyring.
 func SetKey(provider, key string) error {
 	if err := keyring.Set(keyringService, strings.ToLower(provider), key); err != nil {
-		return fmt.Errorf("no secret service; export MAGPIE_%s_API_KEY instead: %w",
-			keyEnvName(provider), err)
+		return fmt.Errorf("no secret service; export %s instead: %w", KeyEnvVar(provider), err)
 	}
 	return nil
 }

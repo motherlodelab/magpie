@@ -112,7 +112,7 @@ func runDiff(ctx context.Context, rawURL string, o diffOptions) error {
 		APIKeyFor: cfg.APIKey,
 	}, rawURL, scrape.Options{})
 	if err != nil {
-		return keyHint(err)
+		return keyHint(err, "") // markdown-only (no schema → no key), nothing to name
 	}
 	diff, err := scrape.DiffWords(string(snap), res.Markdown)
 	if err != nil {

@@ -14,6 +14,8 @@ func TestProviders_CanonicalSet(t *testing.T) {
 		{"anthropic", true}, {"openai", true}, {"ollama", false},
 		{"openrouter", true}, {"codex", false},
 		{"opencode-go", true}, {"opencode-zen", true},
+		// Phase CC — appended, never inserted: the order is the help text.
+		{"gemini", true}, {"deepseek", true}, {"zai", true}, {"kimi", true},
 	}
 	got := Providers()
 	if len(got) != len(want) {
@@ -25,8 +27,14 @@ func TestProviders_CanonicalSet(t *testing.T) {
 		}
 	}
 	// The seam Providers feeds (help text) must spell the same set.
-	if help := strings.Join(ProviderNames(), "|"); help != "anthropic|openai|ollama|openrouter|codex|opencode-go|opencode-zen" {
+	if help := strings.Join(ProviderNames(), "|"); help != "anthropic|openai|ollama|openrouter|codex|opencode-go|opencode-zen|gemini|deepseek|zai|kimi" {
 		t.Errorf("ProviderNames() = %q", help)
+	}
+	// A copy, not the package's own slice: a caller editing it must not
+	// fork the registry every other surface derives from.
+	got[0].Name = "mutated"
+	if Providers()[0].Name != "anthropic" {
+		t.Error("Providers() handed out the registry slice, not a copy")
 	}
 }
 
@@ -79,6 +87,59 @@ func TestBuildExtractor_ConstructsPerProvider(t *testing.T) {
 		}
 		if _, ok := a.(*AnthropicAdapter); !ok {
 			t.Fatalf("type %T, want *AnthropicAdapter", a)
+		}
+	})
+	// Phase CC: four OpenAI-compatible vendors, each at its own base URL so
+	// page text never lands on another vendor's API, each logging its own id
+	// so llm_calls attributes spend to the real provider. No ExtraHeaders
+	// (no Referer/X-Title equivalent) and no BodyExtra (no routing knob) —
+	// the openrouter-only knobs must not leak onto them.
+	t.Run("openai-compatible-vendors", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, baseURL  string
+			jsonObjectOnly bool
+		}{
+			{"gemini", "https://generativelanguage.googleapis.com/v1beta/openai", false},
+			{"deepseek", "https://api.deepseek.com", true},
+			{"zai", "https://api.z.ai/api/paas/v4", true},
+			{"Kimi", "https://api.moonshot.ai/v1", false}, // raw flag casing normalizes
+		} {
+			a, err := BuildExtractor(tc.name, "k", "m", session, nil, log)
+			if err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			oa, ok := a.(*OpenAIAdapter)
+			if !ok {
+				t.Fatalf("%s: type %T, want *OpenAIAdapter", tc.name, a)
+			}
+			if oa.BaseURL != tc.baseURL {
+				t.Errorf("%s baseURL = %q, want %q", tc.name, oa.BaseURL, tc.baseURL)
+			}
+			if want := strings.ToLower(tc.name); oa.Provider != want {
+				t.Errorf("%s Provider = %q, want %q (ExtractResult.Provider and CostFor would see openai)", tc.name, oa.Provider, want)
+			}
+			if oa.JSONObjectOnly != tc.jsonObjectOnly {
+				t.Errorf("%s JSONObjectOnly = %v, want %v", tc.name, oa.JSONObjectOnly, tc.jsonObjectOnly)
+			}
+			if oa.Log == nil {
+				t.Errorf("%s: Log not attached — llm_calls rows would be lost", tc.name)
+			}
+			if len(oa.ExtraHeaders) != 0 || len(oa.BodyExtra) != 0 {
+				t.Errorf("%s: openrouter-only knobs leaked: ExtraHeaders=%v BodyExtra=%v", tc.name, oa.ExtraHeaders, oa.BodyExtra)
+			}
+			if oa.SessionID != "" {
+				t.Errorf("%s: SessionID = %q, want empty (only Zen/Go bill by session header)", tc.name, oa.SessionID)
+			}
+			if got := oa.Name(); got != strings.ToLower(tc.name) {
+				t.Errorf("%s Name() = %q", tc.name, got)
+			}
+		}
+		// Every new row is a keyed one, so a keyless run fails closed
+		// (exit 7) instead of silently spending or defaulting.
+		for _, name := range []string{"gemini", "deepseek", "zai", "kimi"} {
+			if !NeedsAPIKey(name) {
+				t.Errorf("NeedsAPIKey(%q) = false, want true", name)
+			}
 		}
 	})
 	t.Run("zen-routing-and-session", func(t *testing.T) {
@@ -136,8 +197,14 @@ func TestBuildExtractor_ConstructsPerProvider(t *testing.T) {
 		if !errors.Is(err, ErrUnknownProvider) {
 			t.Fatalf("err = %v, want ErrUnknownProvider", err)
 		}
-		if !strings.Contains(err.Error(), "anthropic") {
-			t.Errorf("error should name a known provider: %v", err)
+		// US-10: a typo names the full valid set, in canonical order, so the
+		// mistake self-corrects — and it is the registry's own spelling.
+		want := strings.Join(ProviderNames(), "|")
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error should name the valid set %q: %v", want, err)
+		}
+		if !strings.Contains(err.Error(), "\"gpt5-turbo\"") {
+			t.Errorf("error should echo the typo: %v", err)
 		}
 	})
 }

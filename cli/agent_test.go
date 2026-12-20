@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/motherlodelab/magpie/scrape"
+	"github.com/zalando/go-keyring"
 )
 
 func TestBatch_MixedExit0(t *testing.T) {
@@ -313,6 +314,7 @@ func TestProvider_Unknown(t *testing.T) {
 
 func TestAutoProviders_Order(t *testing.T) {
 	testEnv(t, "cache.db")
+	keyring.MockInit() // keyless by construction, whatever a SetKey test stored before
 	for _, k := range []string{"MAGPIE_ANTHROPIC_API_KEY", "MAGPIE_OPENAI_API_KEY", "MAGPIE_OPENROUTER_API_KEY", "MAGPIE_OPENCODE_ZEN_API_KEY", "MAGPIE_OPENCODE_GO_API_KEY", "MAGPIE_API_KEY"} {
 		t.Setenv(k, "")
 	}

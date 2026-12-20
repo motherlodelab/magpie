@@ -156,7 +156,9 @@ func runResearch(ctx context.Context, question string, o researchOptions) error 
 	case err != nil && ctx.Err() != nil:
 		return fmt.Errorf("research: stopped — facts kept in run %s", rep.RunID)
 	case err != nil:
-		return keyHint(err)
+		// The missing key may be the judge's or a search backend's (the
+		// error names which), so the generic hint is the honest one.
+		return keyHint(err, "")
 	}
 	if o.JSON {
 		doc, merr := marshalOut(rep, "research")

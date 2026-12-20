@@ -20,7 +20,9 @@ type Provider struct {
 var ErrUnknownProvider = errors.New("extract: unknown provider")
 
 // providers is the canonical set, in ProviderHelp order: the same names
-// every surface (cli flags, MCP, desktop Settings) must offer.
+// every surface (cli flags, MCP, desktop Settings) must offer. Append only:
+// the order is an observable surface (help text, the Settings picker), so
+// existing positions never move.
 var providers = []Provider{
 	{Name: "anthropic", NeedsKey: true},
 	{Name: "openai", NeedsKey: true},
@@ -29,6 +31,10 @@ var providers = []Provider{
 	{Name: "codex", NeedsKey: false},
 	{Name: "opencode-go", NeedsKey: true},
 	{Name: "opencode-zen", NeedsKey: true},
+	{Name: "gemini", NeedsKey: true},
+	{Name: "deepseek", NeedsKey: true},
+	{Name: "zai", NeedsKey: true},
+	{Name: "kimi", NeedsKey: true},
 }
 
 // UsageMap shapes one TokenUsage for the JSON envelopes the CLI and MCP
@@ -124,6 +130,29 @@ func BuildExtractor(provider, apiKey, model, sessionID string, sch *Schema,
 		return a, nil
 	case "opencode-go", "opencode-zen":
 		return buildZenExtractor(provider, apiKey, model, sessionID, sch, log)
+	case "gemini":
+		// Google's OpenAI compatibility layer (AI Studio API key — a
+		// Gemini Advanced / Google One subscription has no API surface).
+		// json_schema is accepted in real-time mode, so the strict path rides.
+		a := NewOpenAI("https://generativelanguage.googleapis.com/v1beta/openai", apiKey, model, sch)
+		a.Provider, a.Log = provider, log
+		return a, nil
+	case "deepseek":
+		a := NewOpenAI("https://api.deepseek.com", apiKey, model, sch)
+		a.Provider, a.Log, a.JSONObjectOnly = provider, log, true
+		return a, nil
+	case "zai":
+		// Pay-as-you-go endpoint; the GLM Coding Plan has its own base
+		// (non-goal here). response_format is json_object on GLM-5.4/5.3.
+		a := NewOpenAI("https://api.z.ai/api/paas/v4", apiKey, model, sch)
+		a.Provider, a.Log, a.JSONObjectOnly = provider, log, true
+		return a, nil
+	case "kimi":
+		// Moonshot's intl endpoint (the CN base is a non-goal); json_schema
+		// strict output is documented on K3, so the strict path rides.
+		a := NewOpenAI("https://api.moonshot.ai/v1", apiKey, model, sch)
+		a.Provider, a.Log = provider, log
+		return a, nil
 	case "codex":
 		a := NewCodexExec(model, sch, log)
 		if err := a.Preflight(); err != nil {

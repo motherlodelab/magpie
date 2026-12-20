@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/motherlodelab/magpie/config"
@@ -57,8 +58,18 @@ func closeDB(db *store.DB) {
 }
 
 // setKeyHint is the single home for the API-key setup hint, shared by
-// the pre-flight checks and the pipeline error path.
-const setKeyHint = "set via --api-key flag, MAGPIE_* env, or `magpie config set-key`"
+// the pre-flight checks and the pipeline error path. A provider from the
+// registry names the exact env var its lookup reads (config.KeyEnvVar —
+// the same name set-key's fallback message spells), so a keyless run is
+// self-explanatory. "" (no provider in scope), "auto" and a typo get the
+// generic form: naming a variable nothing reads from would mislead.
+func setKeyHint(provider string) string {
+	provider = strings.ToLower(provider)
+	if slices.Contains(extract.ProviderNames(), provider) {
+		return fmt.Sprintf("set via --api-key flag, %s env, or `magpie config set-key %s`", config.KeyEnvVar(provider), provider)
+	}
+	return "set via --api-key flag, MAGPIE_* env, or `magpie config set-key`"
+}
 
 // scrapeDeps builds the pipeline Deps over db with the CLI extractor
 // wiring. Shared so batch's goroutine fan-out uses the exact same
@@ -74,19 +85,19 @@ func scrapeDeps(db *store.DB, cfg config.Config) scrape.Deps {
 }
 
 // missingKeyErr builds the pre-flight missing-key failure. It wraps
-// scrape.ErrMissingKey so exitFor decides the code (7) — the message
-// matches the historical text exactly.
+// scrape.ErrMissingKey so exitFor decides the code (7).
 func missingKeyErr(provider string) error {
-	return fmt.Errorf("%w for %s: %s", scrape.ErrMissingKey, provider, setKeyHint)
+	return fmt.Errorf("%w for %s: %s", scrape.ErrMissingKey, provider, setKeyHint(provider))
 }
 
 // keyHint attaches the set-key hint to a missing-key error from the
 // pipeline (which already names the provider), preserving the chain so
 // exitFor still maps it to 7. All other errors pass through unchanged —
 // their messages self-describe (quality, cost ceiling, robots, SSRF).
-func keyHint(err error) error {
+// provider is the one the command resolved ("" when none is in scope).
+func keyHint(err error, provider string) error {
 	if errors.Is(err, scrape.ErrMissingKey) {
-		return fmt.Errorf("%w: %s", err, setKeyHint)
+		return fmt.Errorf("%w: %s", err, setKeyHint(provider))
 	}
 	return err
 }

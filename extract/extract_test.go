@@ -23,7 +23,10 @@ type fakeProvider struct {
 	// headers parallels bodies: one cloned header map per call, so the
 	// session/Referer/UA wire contract is assertable.
 	headers []http.Header
-	status  int
+	// paths parallels bodies: "METHOD /path" per call, so a provider's
+	// route (/chat/completions vs /v1/messages) is assertable on the wire.
+	paths  []string
+	status int
 }
 
 func newFakeProvider(t *testing.T, script ...string) (*httptest.Server, *fakeProvider) {
@@ -46,6 +49,7 @@ func newFakeProvider(t *testing.T, script ...string) (*httptest.Server, *fakePro
 		fp.calls++
 		fp.bodies = append(fp.bodies, string(body))
 		fp.headers = append(fp.headers, r.Header.Clone())
+		fp.paths = append(fp.paths, r.Method+" "+r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(fp.status)
 		idx := min(fp.calls-1, len(fp.script)-1)
@@ -70,13 +74,32 @@ func (f *fakeProvider) lastHeader(key string) string {
 
 func (f *fakeProvider) lastBody(t *testing.T) map[string]any {
 	t.Helper()
+	return f.body(t, f.callCount()-1)
+}
+
+// body decodes the recorded request body of call i (0-based).
+func (f *fakeProvider) body(t *testing.T, i int) map[string]any {
+	t.Helper()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if i < 0 || i >= len(f.bodies) {
+		t.Fatalf("call %d not recorded (%d calls)", i, len(f.bodies))
+	}
 	var m map[string]any
-	if err := json.Unmarshal([]byte(f.bodies[len(f.bodies)-1]), &m); err != nil {
+	if err := json.Unmarshal([]byte(f.bodies[i]), &m); err != nil {
 		t.Fatalf("request body not JSON: %v", err)
 	}
 	return m
+}
+
+// lastPath is "METHOD /path" of the most recent call.
+func (f *fakeProvider) lastPath() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.paths) == 0 {
+		return ""
+	}
+	return f.paths[len(f.paths)-1]
 }
 
 func openAIEnvelope(raw string) string {
