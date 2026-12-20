@@ -227,7 +227,7 @@ var providerPricing = map[string]Pricing{
 	"gemini":     {Billing: BillingMetered, Note: "AI Studio API key, metered per token at the rates below (the Flash promo ends Dec 31 2026).", Models: groupModels("google")},
 	"deepseek":   {Billing: BillingMetered, Note: "API key, metered per token — peak rates (off-peak is half).", Models: groupModels("deepseek")},
 	"zai":        {Billing: BillingMetered, Note: "API key, pay-as-you-go, metered per token at the rates below.", Models: groupModels("zai")},
-	"zai-coding": {Billing: BillingFlat, Note: "The GLM Coding Plan subscription (the Pi / Claude Code tier) — nothing is booked per call and cost caps don't apply. z.ai limits the plan to its listed tools; magpie is not on that list, so use is at your own risk. Models: glm-5.4, glm-5.3, glm-5.3-flash."},
+	"zai-coding": {Billing: BillingFlat, Note: "Use your GLM Coding Plan key — the one Pi or Claude Code uses; plan keys and pay-as-you-go keys are not interchangeable. Nothing is booked per call and cost caps don't apply. z.ai limits the plan to its listed tools; magpie is not on that list, so use is at your own risk. Models: glm-5.4, glm-5.3, glm-5.3-flash."},
 	"kimi":       {Billing: BillingMetered, Note: "API key, pay-as-you-go, metered per token at the rates below. K3.1 Pro always reasons; reasoning tokens bill as output.", Models: groupModels("kimi")},
 	"openrouter": {Billing: BillingUsage,
 		Note:   "Any catalogue model (vendor/model). The provider-reported cost of each call is booked; the row below is only the fallback when it is absent.",

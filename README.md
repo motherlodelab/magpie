@@ -540,7 +540,7 @@ keyring > config file.
 ### Providers
 
 `--provider` takes
-`anthropic|openai|ollama|openrouter|codex|opencode-go|opencode-zen|gemini|deepseek|zai|kimi|zai-coding`
+`anthropic|openai|ollama|openrouter|codex|opencode-go|opencode-zen|gemini|deepseek|zai|zai-coding|kimi`
 (the list is derived from the one registry in `extract/providers.go`, so the
 CLI, MCP and desktop Settings never disagree).
 

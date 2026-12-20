@@ -759,7 +759,7 @@ func TestZen_SessionHeaders(t *testing.T) {
 // BuildExtractor accepts, the second that the registry is the phase-CC set.
 func TestProviderHelp_ListsAll(t *testing.T) {
 	resetGlobals()
-	ids := []string{"anthropic", "openai", "ollama", "openrouter", "codex", "opencode-go", "opencode-zen", "gemini", "deepseek", "zai", "kimi", "zai-coding"}
+	ids := []string{"anthropic", "openai", "ollama", "openrouter", "codex", "opencode-go", "opencode-zen", "gemini", "deepseek", "zai", "zai-coding", "kimi"}
 	if got := strings.Join(extract.ProviderNames(), "|"); got != strings.Join(ids, "|") {
 		t.Fatalf("extract.ProviderNames() = %q, want the phase-CC set %q", got, ids)
 	}

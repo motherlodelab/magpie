@@ -34,11 +34,11 @@ var providers = []Provider{
 	{Name: "gemini", NeedsKey: true},
 	{Name: "deepseek", NeedsKey: true},
 	{Name: "zai", NeedsKey: true},
-	{Name: "kimi", NeedsKey: true},
 	// zai-coding rides the GLM Coding Plan subscription (the Pi/Claude Code
-	// tier) on its documented endpoint — a flat-rate sibling of `zai`, chosen
-	// by name so nobody lands on a plan-bound key by accident.
+	// tier) on its documented endpoint — a flat-rate sibling of `zai`, kept
+	// adjacent to it and named so nobody lands on a plan-bound key by accident.
 	{Name: "zai-coding", NeedsKey: true},
+	{Name: "kimi", NeedsKey: true},
 }
 
 // UsageMap shapes one TokenUsage for the JSON envelopes the CLI and MCP
