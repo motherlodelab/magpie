@@ -153,17 +153,21 @@ type ExtractResult struct {
 
 ### 3.2 Structured-output strategy per provider
 
-As of 2026 all three providers offer grammar-constrained (sampling-level) JSON enforcement, but via different mechanisms:
+As of 2026 every provider here makes the model emit JSON, but by two mechanisms of very different strength — grammar-constrained `json_schema` where the API has it, and the softer `json_object` (valid JSON, shape only as prompted) elsewhere:
 
 | Provider | Mechanism | Notes |
 |---|---|---|
 | **OpenAI** | Native **Structured Outputs** (`response_format` with `strict:true`, `additionalProperties:false`, all fields required) | Cleanest; <0.1% malformed rate. First call per schema has 200–400ms grammar-compile penalty, then cached. |
 | **Anthropic** | **JSON outputs** — `output_config: {"format": {"type": "json_schema", "schema": ...}}` on `/v1/messages` (GA as of Sept 2026, no beta header). Do **not** force a tool call: `tool_choice` `tool`/`any` returns 400 on Claude Fable 5.1. | Requires every object have `additionalProperties:false` and full `required`; no numeric/length constraints. Claude Opus 5 / Sonnet 5 / Haiku 4.5. |
 | **Ollama (local)** | `format` = JSON schema (llama.cpp GBNF grammar) | Weaker guarantee on small models → always run the repair loop. |
+| **Gemini** (`gemini`) | OpenAI compatibility layer, `response_format` `json_schema` (real-time mode; the Batch API rejects it) | Same portable schema subset as OpenAI. AI Studio API key only — a Gemini Advanced / Google One subscription has no API surface. |
+| **DeepSeek** (`deepseek`) | `response_format: {"type":"json_object"}` — **no** `json_schema` mode | `json_object` promises "is JSON", not "which JSON": the adapter embeds the schema doc in the user prompt (`JSONObjectOnly`), and the validator + repair loop enforce the shape. Unparseable output may come back as blank `content` with `finish_reason: stop` — the repair loop retries it. |
+| **z.ai** (`zai`) | `json_object`, supported on GLM-5.4 / 5.3-Flash / 5.3 only | Same downgrade as DeepSeek (schema in prompt). Pay-as-you-go endpoint; the GLM Coding Plan endpoint is a sibling provider for another day. |
+| **Kimi / Moonshot** (`kimi`) | `response_format` `json_schema` with `strict: true` (documented on K3.1 Pro / K3) | Rides the OpenAI strict path unchanged. K3.1 Pro always reasons (`reasoning_effort` default `max`); reasoning tokens bill as output. International endpoint only. |
 
 **Portable schema subset** (the intersection that works everywhere): plain objects, `required` fields, nullable-instead-of-optional (`["type","null"]`), enums, no numeric bounds you depend on, no discriminated unions (OpenAI bans them). The synthesizer emits only this subset.
 
-**Decision:** provider adapters each translate the user schema into their native strict mode; never rely on prompt-only JSON.
+**Decision:** provider adapters each translate the user schema into their native strict mode; never rely on prompt-only JSON. Where an API has no `json_schema` mode (DeepSeek, z.ai), the adapter sends `json_object` **and** puts the schema in the prompt — prompt-plus-mode, never prompt alone — and the validator + repair loop stay the enforcement.
 
 ### 3.3 Retry/repair loop for invalid JSON
 
@@ -656,7 +660,7 @@ magpie
 ├── scrape <url>              Fetch→clean→extract a single URL
 │     --schema <file>         JSON Schema (yaml/json); omit → cleaned markdown only
 │     --render auto|static|browser   (default auto)
-│     --provider anthropic|openai|ollama
+│     --provider anthropic|openai|ollama|openrouter|codex|opencode-go|opencode-zen|gemini|deepseek|zai|kimi
 │     --model <name>
 │     --no-cache              Bypass selector cache
 │     --out <file>            Output path (default stdout)

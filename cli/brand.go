@@ -40,6 +40,8 @@ func runBrand(ctx context.Context, rawURL string, o brandOptions) error {
 	}
 	defer func() { _ = db.Close() }() //nolint:errcheck // end of command; close error unactionable
 
+	// Markdown-only: scrape.Options{} carries no schema, so no key is ever
+	// asked for — the hint stays wired for uniformity, with no provider to name.
 	res, err := scrape.BrandPage(ctx, scrape.Deps{
 		DB: db,
 		ExtractorFor: func(p, key, m string, s *extract.Schema, runID string) (extract.Extractor, error) {
@@ -48,7 +50,7 @@ func runBrand(ctx context.Context, rawURL string, o brandOptions) error {
 		APIKeyFor: cfg.APIKey,
 	}, rawURL)
 	if err != nil {
-		return keyHint(err)
+		return keyHint(err, "")
 	}
 	doc, merr := marshalOut(map[string]any{
 		"url": res.URL, "final_url": res.FinalURL, "title": res.Title,

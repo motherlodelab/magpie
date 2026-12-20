@@ -12,3 +12,14 @@ routing" section). Repo-private entries stay in this file.
 - [failure] Crawl-pipeline tests with small fixture HTML silently launch real Chrome per page: JS-required heuristic (fetch/detect.go) scores visible<200chars +2, <3 links +1; NeedsBrowser(>=2) escalates to rod (~3.2s/page). Fix: wrap fixture with a prose pad (<p>+repeated prose</p> before </body>, AFTER </main>) — score drops to <=1. Precedent: TestCrawl_QualityCountedNotCached.
 
 - [2026-10-16] FIXED scroll top/bottom crash (commit 29b6218, local ahead-1 UNPUSHED, binary ~/.local/bin/magpie rebuilt): rod Eval wraps every expr as `(expr).apply(this, arguments)` (page_eval.go formatToJSFunc) so Eval args must BE function expressions; bare statements (window.scrollTo...) returned undefined → "Cannot read properties of undefined (reading 'apply')" on every page. Both verbs now arrow-wrapped; README eval-js example (was the exact crashing statement) fixed; regression test TestScrollAndEvalJS_Verbs (-tags browser). Found live while writing magpie-content row 61 (infinite scroll). Gap noted, unfixed: no CLI flag wires fetch.FetchRequest.Timeout (browser budget pinned 20s).
+- 2026-12-20 Phase CC (11 LLM providers): `gemini`, `deepseek`, `zai`, `kimi` ride `OpenAIAdapter`
+  via base-URL switch; ids are `[a-z-]` only (hence `zai`), rows appended — the registry order is
+  the help text. `OpenAIAdapter.JSONObjectOnly=true` (deepseek, zai) = `response_format
+  {type:json_object}` + schema doc appended to the user prompt (`withSchemaInPrompt`);
+  PromptText sends no response_format either way. `config.KeyEnvVar(p)` is the one home for
+  `MAGPIE_<P>_API_KEY` (APIKey, set-key's fallback message and the CLI's exit-7/search hints
+  use it). `cli` and `config` tests mock the keyring in `main_test.go` — keep it:
+  a SetKey test against the real Secret Service pollutes the operator's keys. `AutoProviderOrder`
+  (scrape/prompt.go) intentionally does NOT include the new vendors (curated fallback ladder).
+  Live smoke (CC.8) still owed by the operator; watch Gemini `strict:true` acceptance and Kimi's
+  always-on reasoning tokens.

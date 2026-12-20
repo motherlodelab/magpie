@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 
+	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/scrape"
 
 	"github.com/spf13/cobra"
@@ -46,7 +46,7 @@ func runSearch(ctx context.Context, query, provider string, limit, scrapeTop int
 		Provider: provider, Limit: limit, ScrapeTop: scrapeTop,
 	})
 	if errors.Is(err, scrape.ErrMissingKey) { // QA ST9: --api-key and MAGPIE_API_KEY are LLM keys — name the engine's own
-		return fmt.Errorf("%w: set MAGPIE_%s_API_KEY or `magpie config set-key %s`", err, strings.ToUpper(provider), provider)
+		return fmt.Errorf("%w: set %s or `magpie config set-key %s`", err, config.KeyEnvVar(provider), provider)
 	}
 	if err != nil {
 		return err // exitFor owns the code mapping (missing key → 7)

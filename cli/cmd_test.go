@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -15,8 +16,10 @@ import (
 	"testing"
 
 	"github.com/motherlodelab/magpie/config"
+	"github.com/motherlodelab/magpie/extract"
 
 	"github.com/spf13/cobra"
+	"github.com/zalando/go-keyring"
 )
 
 func resetGlobals() {
@@ -556,6 +559,10 @@ func TestProvider_UnknownErrors(t *testing.T) {
 	if codeOf(err) != 2 {
 		t.Errorf("exit = %d, want 2", codeOf(err))
 	}
+	// US-10: the message names the full valid set, in the registry's order.
+	if want := strings.Join(extract.ProviderNames(), "|"); !strings.Contains(err.Error(), want) {
+		t.Errorf("error = %q, want it to name the valid set %q", err.Error(), want)
+	}
 }
 
 func TestProvider_CodexNeedsNoKey(t *testing.T) {
@@ -595,6 +602,10 @@ func TestProvider_DefaultModels(t *testing.T) {
 		{"codex", "gpt-5.2"},
 		{"opencode-go", "glm-5.3"},
 		{"opencode-zen", "claude-sonnet-4-6"},
+		{"gemini", "gemini-3.8-flash"},
+		{"deepseek", "deepseek-flash"},
+		{"zai", "glm-5.4"},
+		{"kimi", "kimi-k3.1-pro"},
 	} {
 		if got := config.DefaultModel(tc.provider); got != tc.want {
 			t.Errorf("DefaultModel(%q) = %q, want %q", tc.provider, got, tc.want)
@@ -602,16 +613,31 @@ func TestProvider_DefaultModels(t *testing.T) {
 	}
 }
 
+// TestSetKey_DashMessage — US-4: set-key's fallback message names the
+// exact env var the lookup reads (dash→underscore), for every keyed
+// provider. Runs against the in-memory keyring TestMain installed: the
+// write+read path round-trips, and the failure message is asserted by
+// making the keyring fail on demand — never the operator's real one.
 func TestSetKey_DashMessage(t *testing.T) {
-	if err := config.SetKey("opencode-go", "bogus"); err != nil {
-		if !strings.Contains(err.Error(), "MAGPIE_OPENCODE_GO_API_KEY") {
-			t.Errorf("SetKey error = %q, want dash-to-underscore env name", err.Error())
+	t.Setenv("MAGPIE_API_KEY", "") // the generic tier would otherwise answer — and a failure would print it
+	for p, env := range map[string]string{
+		"opencode-go": "MAGPIE_OPENCODE_GO_API_KEY",
+		"gemini":      "MAGPIE_GEMINI_API_KEY", "deepseek": "MAGPIE_DEEPSEEK_API_KEY",
+		"zai": "MAGPIE_ZAI_API_KEY", "kimi": "MAGPIE_KIMI_API_KEY",
+	} {
+		t.Setenv(env, "")
+		if err := config.SetKey(p, "k-"+p); err != nil {
+			t.Fatalf("SetKey(%s): %v", p, err)
 		}
-	}
-	// Read path uses the same transform (white-box: env name is the contract).
-	t.Setenv("MAGPIE_OPENCODE_GO_API_KEY", "k")
-	if got := (config.Config{}).APIKey("opencode-go"); got != "k" {
-		t.Errorf("APIKey(opencode-go) = %q, want env hit (dash→underscore)", got)
+		if got := (config.Config{}).APIKey(p); got != "k-"+p {
+			t.Errorf("APIKey(%s) = %q, want the keyring value (dash→underscore slot)", p, got)
+		}
+		keyring.MockInitWithError(errors.New("no secret service"))
+		err := config.SetKey(p, "x")
+		keyring.MockInit() // fresh empty mock for every test after this one
+		if err == nil || !strings.Contains(err.Error(), env) {
+			t.Errorf("SetKey(%s) error = %v, want it to name %s", p, err, env)
+		}
 	}
 }
 
@@ -709,9 +735,17 @@ func TestZen_SessionHeaders(t *testing.T) {
 	}
 }
 
+// TestProviderHelp_ListsAll — US-1: every command carrying --provider
+// spells the full registry, in canonical order, on every surface. The
+// expected string is derived from the registry itself AND pinned to the
+// literal 11-id list: the first proves help cannot drift from what
+// BuildExtractor accepts, the second that the registry is the phase-CC set.
 func TestProviderHelp_ListsAll(t *testing.T) {
 	resetGlobals()
-	ids := []string{"anthropic", "openai", "ollama", "openrouter", "codex", "opencode-go", "opencode-zen"}
+	ids := []string{"anthropic", "openai", "ollama", "openrouter", "codex", "opencode-go", "opencode-zen", "gemini", "deepseek", "zai", "kimi"}
+	if got := strings.Join(extract.ProviderNames(), "|"); got != strings.Join(ids, "|") {
+		t.Fatalf("extract.ProviderNames() = %q, want the phase-CC set %q", got, ids)
+	}
 	root := rootCmd()
 	usages := map[string]string{}
 	for _, c := range root.Commands() {
@@ -724,15 +758,15 @@ func TestProviderHelp_ListsAll(t *testing.T) {
 			}
 		}
 	}
-	for _, cmd := range []string{"scrape", "crawl", "extract", "cache heal", "research"} {
+	// Every command that carries --provider (summarize adds |auto for its ladder).
+	for _, cmd := range []string{"scrape", "crawl", "extract", "cache heal", "research", "summarize"} {
 		u, ok := usages[cmd]
 		if !ok {
 			t.Fatalf("no --provider flag found on %s (have %v)", cmd, usages)
 		}
-		for _, id := range ids {
-			if !strings.Contains(u, id) {
-				t.Errorf("%s --provider help missing %q (got %q)", cmd, id, u)
-			}
+		// The whole list, in order — not just membership.
+		if !strings.Contains(u, strings.Join(ids, "|")) {
+			t.Errorf("%s --provider help does not spell the registry in canonical order (got %q)", cmd, u)
 		}
 	}
 }

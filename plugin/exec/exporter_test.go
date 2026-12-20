@@ -103,6 +103,30 @@ func TestExport_FailureAttribution(t *testing.T) {
 	}
 }
 
+// TestExport_BrokenPipeQuotesStderr pins the encode-error path. A child that
+// dies before reading stdin surfaces as EPIPE, and its stderr must still be
+// quoted — the diagnosis is in the child's last words. The first record is
+// larger than the pipe buffer, so the write cannot complete before the
+// non-reading child exits: the branch runs on every scheduling, unlike the
+// small-record case above where the pipe buffer usually absorbs the write
+// and the exit-status path reports instead.
+func TestExport_BrokenPipeQuotesStderr(t *testing.T) {
+	out := tempPath(t, "export.jsonl")
+	exp := &pluginExec.Exporter{Cmd: helperExporter(t, out, true)}
+	records := make(chan map[string]any, 1)
+	records <- map[string]any{"blob": strings.Repeat("x", 1<<20)}
+	close(records)
+	err := exp.Export(context.Background(), records)
+	if err == nil {
+		t.Fatal("Export(child that never reads stdin) = nil, want loud error")
+	}
+	for _, want := range []string{"encode stdin", "boom: downstream exploded", os.Args[0]} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q lacks %q (broken-pipe path must quote the child's stderr)", err, want)
+		}
+	}
+}
+
 func TestExport_SpawnFailure(t *testing.T) {
 	exp := &pluginExec.Exporter{Cmd: []string{"magpie-definitely-missing-binary-xyz"}}
 	err := exp.Export(context.Background(), feed([]map[string]any{{"a": "b"}}))

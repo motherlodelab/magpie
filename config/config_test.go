@@ -11,7 +11,18 @@ import (
 
 	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/extract"
+	"github.com/zalando/go-keyring"
 )
+
+// TestMain swaps the OS keyring for go-keyring's in-memory mock for the whole
+// config test binary. APIKey's last tier reads the real Secret Service, so on
+// a desktop session Redacted()/APIKey would otherwise read the operator's
+// keyring (cli and scrape mock it for the same reason). Never a read of the
+// real one; a test that needs the lookup to miss finds an empty mock.
+func TestMain(m *testing.M) {
+	keyring.MockInit()
+	os.Exit(m.Run())
+}
 
 func isolatedXDG(t *testing.T) string {
 	t.Helper()
@@ -87,10 +98,110 @@ func TestDefaultModels(t *testing.T) {
 		"codex":        "gpt-5.2",
 		"opencode-go":  "glm-5.3",
 		"opencode-zen": "claude-sonnet-4-6",
+		// Phase CC — the spike-locked defaults (plan/newPlan/phase-CC.md).
+		"gemini":   "gemini-3.8-flash",
+		"deepseek": "deepseek-flash",
+		"zai":      "glm-5.4",
+		"kimi":     "kimi-k3.1-pro",
 	} {
 		if got := config.DefaultModel(provider); got != want {
 			t.Errorf("DefaultModel(%q) = %q, want %q", provider, got, want)
 		}
+	}
+}
+
+// TestDefaultModels_Priced — US-8/US-11: no provider falls through to the
+// anthropic default, and every default a metered provider lands on is in
+// the price table (extract/prices.go), so --max-cost meters real spend from
+// the first call instead of the warned fallback. Flat and keyless providers
+// (codex, opencode-go, ollama) cost 0 by policy and may be unpriced.
+func TestDefaultModels_Priced(t *testing.T) {
+	for _, p := range extract.ProviderNames() {
+		m := config.DefaultModel(p)
+		if m == "claude-sonnet-5" && p != "anthropic" {
+			t.Errorf("DefaultModel(%q) fell through to the anthropic default %q", p, m)
+		}
+		if extract.IsFlatRateProvider(p) || !extract.NeedsAPIKey(p) {
+			continue
+		}
+		if extract.InputPrice(m) <= 0 {
+			t.Errorf("DefaultModel(%q) = %q has no priceTable row — caps would run on the fallback", p, m)
+		}
+		// …and the per-provider view a tooltip shows lists it — except Zen,
+		// whose default is a Claude model: its tooltip lists only Zen-exclusive
+		// ids and points to the vendor providers for the shared families.
+		if p == "opencode-zen" {
+			continue
+		}
+		listed := false
+		for _, row := range extract.ProviderPricing(p).Models {
+			listed = listed || row.Model == m
+		}
+		if !listed {
+			t.Errorf("DefaultModel(%q) = %q is priced but missing from ProviderPricing(%q).Models", p, m, p)
+		}
+	}
+}
+
+// TestKeyEnvVar — US-4: the env var every hint names is the one APIKey
+// reads, derived from the id alone. Ids are [a-z-] only (hence "zai", not
+// "z.ai"), so the name can never carry a dot.
+func TestKeyEnvVar(t *testing.T) {
+	for p, want := range map[string]string{
+		"opencode-go": "MAGPIE_OPENCODE_GO_API_KEY",
+		"zai":         "MAGPIE_ZAI_API_KEY",
+		"gemini":      "MAGPIE_GEMINI_API_KEY",
+		"deepseek":    "MAGPIE_DEEPSEEK_API_KEY",
+		"kimi":        "MAGPIE_KIMI_API_KEY",
+	} {
+		if got := config.KeyEnvVar(p); got != want {
+			t.Errorf("KeyEnvVar(%q) = %q, want %q", p, got, want)
+		}
+	}
+	for _, p := range extract.ProviderNames() {
+		if v := config.KeyEnvVar(p); strings.ContainsAny(v, ".") || !strings.HasPrefix(v, "MAGPIE_") || !strings.HasSuffix(v, "_API_KEY") {
+			t.Errorf("KeyEnvVar(%q) = %q, not a well-formed MAGPIE_*_API_KEY name", p, v)
+		}
+	}
+	// The read path uses the same home: set the named var, read it back.
+	isolatedXDG(t)
+	t.Setenv(config.KeyEnvVar("zai"), "z-key")
+	if got := (config.Config{}).APIKey("zai"); got != "z-key" {
+		t.Errorf("APIKey(zai) = %q, want the value of %s", got, config.KeyEnvVar("zai"))
+	}
+}
+
+// TestSaveExtractProvider_RoundTrip — US-11: a new provider id survives a
+// Save → Load round-trip byte-stable (the desktop Settings picker writes
+// exactly this path).
+func TestSaveExtractProvider_RoundTrip(t *testing.T) {
+	for _, p := range []string{"gemini", "deepseek", "zai", "kimi"} {
+		dir := isolatedXDG(t)
+		t.Setenv(config.KeyEnvVar(p), "") // an exported specific key would win the lookup below
+		path := filepath.Join(dir, "magpie", "config.yaml")
+		model := config.DefaultModel(p)
+		if err := config.Save(path, func(c *config.Config) error {
+			c.ExtractProvider, c.Model = p, model
+			return nil
+		}); err != nil {
+			t.Fatalf("%s: Save: %v", p, err)
+		}
+		cfg, err := config.Load(path)
+		if err != nil {
+			t.Fatalf("%s: Load: %v", p, err)
+		}
+		if cfg.ExtractProvider != p || cfg.Model != model {
+			t.Errorf("round-trip = %s/%s, want %s/%s", cfg.ExtractProvider, cfg.Model, p, model)
+		}
+		if !strings.Contains(mustRead(t, path), "extract_provider: "+p+"\n") {
+			t.Errorf("%s: file lost the id:\n%s", p, mustRead(t, path))
+		}
+		// The generic key tier reaches it: the allowlist carries the id.
+		t.Setenv("MAGPIE_API_KEY", "generic")
+		if !slices.Contains(config.LLMProviders(), p) || (config.Config{}).APIKey(p) != "generic" {
+			t.Errorf("%s: generic MAGPIE_API_KEY tier does not reach the provider", p)
+		}
+		t.Setenv("MAGPIE_API_KEY", "")
 	}
 }
 

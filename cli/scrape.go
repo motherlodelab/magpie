@@ -195,7 +195,7 @@ func runScrape(ctx context.Context, rawURL string, o scrapeOptions) error {
 		CaptureXHR: o.CaptureXHR, CDP: o.CDP,
 	})
 	if err != nil {
-		return keyHint(err) // exitFor owns the code mapping
+		return keyHint(err, provider) // exitFor owns the code mapping
 	}
 	// Screenshot owns its whole output contract in one place: --out
 	// writes the raw PNG; without it the base64 rides in a JSON envelope

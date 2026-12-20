@@ -13,15 +13,6 @@ type TokenUsage struct {
 	USDEstimate      float64
 }
 
-// prices: USD per 1M tokens in/out. Treat as data — re-confirm at build.
-var priceTable = map[string][2]float64{
-	"claude-opus-5":    {5.00, 25.00},
-	"claude-sonnet-5":  {2.00, 10.00},
-	"claude-haiku-4-5": {1.00, 5.00},
-	"gpt-4o-mini":      {0.15, 0.60},
-	"gpt-5-nano":       {0.05, 0.40},
-}
-
 // EstimateCost computes USD for a model + token counts.
 // Unknown model → warning + 0, never blocks.
 func EstimateCost(model string, prompt, completion int) float64 {

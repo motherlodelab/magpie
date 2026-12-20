@@ -7,9 +7,9 @@ import (
 	"os"
 )
 
-// OpenAIAdapter serves OpenAI, Ollama, OpenRouter, and OpenCode Zen/Go chat
-// models (base-URL switch) via the chat-completions response_format
-// json_schema path.
+// OpenAIAdapter serves OpenAI, Ollama, OpenRouter, OpenCode Zen/Go, Gemini,
+// DeepSeek, z.ai and Kimi chat models (base-URL switch) via the
+// chat-completions response_format path.
 type OpenAIAdapter struct {
 	BaseURL string
 	APIKey  string
@@ -25,7 +25,19 @@ type OpenAIAdapter struct {
 	BodyExtra map[string]any
 	// SessionID sets x-opencode-session when non-empty (Zen/Go require it).
 	SessionID string
-	schema    *Schema
+	// JSONObjectOnly downgrades the schema path for providers whose
+	// chat-completions API documents response_format {"type":"json_object"}
+	// but not json_schema (DeepSeek, z.ai). Two effects, both guarded on a
+	// schema doc being present, so PromptText is untouched: the wire
+	// response_format carries no schema, and the schema doc rides the user
+	// prompt instead (json_object promises "is JSON", not "which JSON";
+	// both vendors require the shape spelled out in the prompt). It is a
+	// softer guarantee than json_schema — DeepSeek even returns blank
+	// content for output it cannot read as JSON — so the validator + repair
+	// loop stay the enforcement. Not expressible via BodyExtra: that merges
+	// unconditionally and would force json_object onto plain-text calls.
+	JSONObjectOnly bool
+	schema         *Schema
 }
 
 func NewOpenAI(baseURL, apiKey, model string, sch *Schema) *OpenAIAdapter {
@@ -112,6 +124,25 @@ func strictOK(v any) bool {
 }
 
 func (o *OpenAIAdapter) promptOnce(ctx context.Context, system, user string, doc any) (string, TokenUsage, error) {
+	var responseFormat map[string]any
+	if doc != nil {
+		if o.JSONObjectOnly {
+			responseFormat = map[string]any{"type": "json_object"}
+			var err error
+			if user, err = withSchemaInPrompt(user, doc); err != nil {
+				return "", TokenUsage{}, err
+			}
+		} else {
+			responseFormat = map[string]any{
+				"type": "json_schema",
+				"json_schema": map[string]any{
+					"name":   "magpie",
+					"strict": strictOK(doc),
+					"schema": doc,
+				},
+			}
+		}
+	}
 	body := map[string]any{
 		"model": o.Model,
 		"messages": []any{
@@ -119,15 +150,8 @@ func (o *OpenAIAdapter) promptOnce(ctx context.Context, system, user string, doc
 			map[string]any{"role": "user", "content": user},
 		},
 	}
-	if doc != nil {
-		body["response_format"] = map[string]any{
-			"type": "json_schema",
-			"json_schema": map[string]any{
-				"name":   "magpie",
-				"strict": strictOK(doc),
-				"schema": doc,
-			},
-		}
+	if responseFormat != nil {
+		body["response_format"] = responseFormat
 	}
 	for k, v := range o.BodyExtra {
 		body[k] = v
@@ -177,4 +201,20 @@ func (o *OpenAIAdapter) promptOnce(ctx context.Context, system, user string, doc
 		return "", usage, &truncError{"response truncated (finish_reason=length)"}
 	}
 	return env.Choices[0].Message.Content, usage, nil
+}
+
+// withSchemaInPrompt appends the schema doc to the user prompt for
+// JSONObjectOnly adapters. Compact JSON — every call (first attempt and
+// each repair) carries it, so it costs the fewest tokens that still spell
+// out every field name and type. The system prompt already says "JSON",
+// which DeepSeek's and z.ai's json_object mode require.
+// ponytail: the doc goes in as-is, x-magpie hints and $schema included, the
+// same document the json_schema wire path sends; strip them here if a live
+// smoke shows a model echoing the hints or the tokens mattering.
+func withSchemaInPrompt(user string, doc any) (string, error) {
+	b, err := json.Marshal(doc)
+	if err != nil {
+		return "", fmt.Errorf("extract: marshal schema for prompt: %w", err)
+	}
+	return user + "\n\nJSON schema — emit ONLY one JSON object that validates against it:\n" + string(b), nil
 }
