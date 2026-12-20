@@ -200,3 +200,21 @@ What the build found beyond the plan's deliverables list — each reversible, ea
 6. **`AutoProviderOrder` (scrape/prompt.go) is deliberately unchanged** — it is a curated
    fallback preference for `--provider auto`, not a registry copy; the four new vendors
    are opt-in until someone wants them in the auto ladder.
+7. **priceTable re-confirmed and completed (2026-12-20, operator request).** The table had 9
+   rows; every vendor's current per-token catalogue was re-read from its own pricing page
+   (sources in `extract/prices.go`) and the table now holds ~98 ids: OpenAI 24 (+ the Zen-served
+   codex ids), Anthropic 14, Google 12, DeepSeek 3, z.ai 9, Kimi 3, OpenRouter's default, and
+   Zen's own 18. Booking rules are stated once in the file header (higher list rate across
+   promo/peak and providers; standard prompt-size tier; no speed tiers; retired/limited models
+   omitted). Notable before/after: `gpt-5.2` (the codex default, $1.75/$14 direct) and Zen's
+   `claude-sonnet-4-6` default took the $2/$10 fallback — the former under-counted output by 40%.
+   `TestDefaultModels_Priced` is now registry-wide: every metered provider's default has a row.
+8. **`extract.ProviderPricing(provider)` — the per-provider view for tooltips.** The data is
+   ordered per-vendor groups (flagship first); `priceTable` is derived from them (same id in two
+   groups → higher rate per component, the rule above expressed as data). The API returns
+   `{Billing metered|usage|flat|local, Note, Models}` for every registry provider; Zen lists
+   only its exclusive ids and points to the vendor providers for the shared families (its
+   catalogue overlaps them at list price; duplicating 40 rows would drift). The desktop shows it
+   as each provider chip's / the footer select's tooltip (`ProviderDTO.pricing`, desktop branch
+   `pricing-tooltip`) — that desktop change needs the core tag + pin bump first, like the
+   `apiKeyEnv` delegation.

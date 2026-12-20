@@ -111,24 +111,34 @@ func TestDefaultModels(t *testing.T) {
 }
 
 // TestDefaultModels_Priced — US-8/US-11: no provider falls through to the
-// anthropic default, and every Phase CC default is in the price table, so
-// --max-cost meters real spend from the first call instead of the warned
-// fallback. (openrouter is costed from usage.cost and opencode-zen's
-// sonnet-4-6 predates the table — both ride QA R1's fallback by design,
-// covered by TestCostFor_Unpriced; not this phase's to change.)
+// anthropic default, and every default a metered provider lands on is in
+// the price table (extract/prices.go), so --max-cost meters real spend from
+// the first call instead of the warned fallback. Flat and keyless providers
+// (codex, opencode-go, ollama) cost 0 by policy and may be unpriced.
 func TestDefaultModels_Priced(t *testing.T) {
 	for _, p := range extract.ProviderNames() {
 		m := config.DefaultModel(p)
 		if m == "claude-sonnet-5" && p != "anthropic" {
 			t.Errorf("DefaultModel(%q) fell through to the anthropic default %q", p, m)
 		}
-	}
-	for _, p := range []string{"gemini", "deepseek", "zai", "kimi"} {
-		if !extract.NeedsAPIKey(p) || extract.IsFlatRateProvider(p) {
-			t.Errorf("%s is a keyed, metered provider; the pricing check below assumes it", p)
+		if extract.IsFlatRateProvider(p) || !extract.NeedsAPIKey(p) {
+			continue
 		}
-		if m := config.DefaultModel(p); extract.InputPrice(m) <= 0 {
+		if extract.InputPrice(m) <= 0 {
 			t.Errorf("DefaultModel(%q) = %q has no priceTable row — caps would run on the fallback", p, m)
+		}
+		// …and the per-provider view a tooltip shows lists it — except Zen,
+		// whose default is a Claude model: its tooltip lists only Zen-exclusive
+		// ids and points to the vendor providers for the shared families.
+		if p == "opencode-zen" {
+			continue
+		}
+		listed := false
+		for _, row := range extract.ProviderPricing(p).Models {
+			listed = listed || row.Model == m
+		}
+		if !listed {
+			t.Errorf("DefaultModel(%q) = %q is priced but missing from ProviderPricing(%q).Models", p, m, p)
 		}
 	}
 }

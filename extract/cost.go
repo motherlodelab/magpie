@@ -13,25 +13,6 @@ type TokenUsage struct {
 	USDEstimate      float64
 }
 
-// prices: USD per 1M tokens in/out. Treat as data — re-confirm at build.
-// Where a vendor has two rates (promo/peak), the higher one is booked: a cap
-// that over-estimates never lets a run overspend.
-var priceTable = map[string][2]float64{
-	"claude-opus-5":    {5.00, 25.00},
-	"claude-sonnet-5":  {2.00, 10.00},
-	"claude-haiku-4-5": {1.00, 5.00},
-	"gpt-4o-mini":      {0.15, 0.60},
-	"gpt-5-nano":       {0.05, 0.40},
-	// Phase CC (2026-12-20): gemini-3.8-flash books its post-promo rate
-	// (0.75/3.75 through Dec 31 2026, 1.50/7.50 from Jan 1 2027); deepseek-flash
-	// books peak (off-peak is half); kimi-k3.1-pro's cache-write tokens bill
-	// at the input rate, so prompt_tokens × input is exact.
-	"gemini-3.8-flash": {1.50, 7.50},
-	"deepseek-flash":   {0.30, 1.20},
-	"glm-5.4":          {1.40, 4.40},
-	"kimi-k3.1-pro":    {2.00, 10.00},
-}
-
 // EstimateCost computes USD for a model + token counts.
 // Unknown model → warning + 0, never blocks.
 func EstimateCost(model string, prompt, completion int) float64 {

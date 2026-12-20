@@ -337,7 +337,7 @@ func TestParseSchema_NoExternalRefs(t *testing.T) {
 // caps and the desktop budget still trip. Flat, local and :free stay 0.
 func TestCostFor_Unpriced(t *testing.T) {
 	u := extract.TokenUsage{PromptTokens: 1_000_000, CompletionTokens: 100_000}
-	if c := extract.CostFor("anthropic", "claude-sonnet-4-5", u); c != 3 {
+	if c := extract.CostFor("anthropic", "claude-sonnet-9-9", u); c != 3 { // an id no vendor will ever price
 		t.Errorf("unpriced anthropic = %v, want the 3.00 fallback (2 in + 1 out)", c)
 	}
 	for _, pm := range [][2]string{{"ollama", "qwen3:8b"}, {"codex", "gpt-5-codex"}, {"openrouter", "x/y:free"}} {
