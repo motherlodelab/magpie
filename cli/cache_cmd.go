@@ -159,8 +159,8 @@ func runCacheHeal(cmd *cobra.Command, _ []string) error {
 		model = modelFlag
 	}
 	key := cfg.APIKey(provider)
-	if key == "" && extract.NeedsAPIKey(provider) {
-		return missingKeyErr(provider)
+	if err := preflightProviderAuth(provider, key); err != nil {
+		return err
 	}
 	db, err := openCmdDB(cfg)
 	if err != nil {

@@ -212,8 +212,8 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 	var sch *extract.Schema
 	if !o.Corpus {
 		key = cfg.APIKey(provider)
-		if key == "" && extract.NeedsAPIKey(provider) {
-			return missingKeyErr(provider)
+		if err := preflightProviderAuth(provider, key); err != nil {
+			return err
 		}
 		var lerr error
 		sch, lerr = extract.LoadSchema(cfg.Schema)

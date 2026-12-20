@@ -36,6 +36,9 @@ type Deps struct {
 	DB           *store.DB
 	ExtractorFor func(provider, key, model string, sch *extract.Schema, runID string) (extract.Extractor, error)
 	APIKeyFor    func(provider string) string
+	// OAuthPreflight validates OAuth provider readiness (client configured
+	// + stored credential readable) with zero network I/O. Nil = skip.
+	OAuthPreflight func(provider string) error
 	// Fetcher serves raw-URL fetches and vertical sub-fetches; nil =
 	// NewStaticFetcher() (production default; tests inject a fake).
 	Fetcher vertical.Fetcher
@@ -419,6 +422,12 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 	if key == "" && extract.NeedsAPIKey(provider) {
 		er = 0 // nothing was attempted — config error, not a page error
 		return base, fmt.Errorf("scrape: provider %s: %w", provider, ErrMissingKey)
+	}
+	if extract.NeedsOAuth(provider) && d.OAuthPreflight != nil {
+		if err := d.OAuthPreflight(provider); err != nil {
+			er = 0 // nothing was attempted — config/auth error, not a page error
+			return base, fmt.Errorf("scrape: provider %s: %w", provider, err)
+		}
 	}
 	ex, err := d.ExtractorFor(provider, key, model, o.Schema, runID)
 	if err != nil {

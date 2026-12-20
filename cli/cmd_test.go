@@ -603,6 +603,7 @@ func TestProvider_DefaultModels(t *testing.T) {
 		{"opencode-go", "glm-5.3"},
 		{"opencode-zen", "claude-sonnet-4-6"},
 		{"gemini", "gemini-3.8-flash"},
+		{"google-ai-ultra", "gemini-3.5-flash-lite"},
 		{"deepseek", "deepseek-flash"},
 		{"zai", "glm-5.4"},
 		{"kimi", "kimi-k3.1-pro"},
@@ -759,7 +760,7 @@ func TestZen_SessionHeaders(t *testing.T) {
 // BuildExtractor accepts, the second that the registry is the phase-CC set.
 func TestProviderHelp_ListsAll(t *testing.T) {
 	resetGlobals()
-	ids := []string{"anthropic", "openai", "ollama", "openrouter", "codex", "opencode-go", "opencode-zen", "gemini", "deepseek", "zai", "zai-coding", "kimi"}
+	ids := []string{"anthropic", "openai", "ollama", "openrouter", "codex", "opencode-go", "opencode-zen", "gemini", "google-ai-ultra", "deepseek", "zai", "zai-coding", "kimi"}
 	if got := strings.Join(extract.ProviderNames(), "|"); got != strings.Join(ids, "|") {
 		t.Fatalf("extract.ProviderNames() = %q, want the phase-CC set %q", got, ids)
 	}

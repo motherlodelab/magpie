@@ -1,6 +1,7 @@
 package extract_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/motherlodelab/magpie/extract"
@@ -83,5 +84,9 @@ func TestProviderPricing(t *testing.T) {
 	}
 	if got := extract.ProviderPricing("no-such-provider").Billing; got != "unknown" {
 		t.Errorf("ProviderPricing(unknown).Billing = %q, want unknown", got)
+	}
+	u := extract.ProviderPricing("google-ai-ultra")
+	if u.Billing != extract.BillingFlat || len(u.Models) != 0 || !strings.Contains(u.Note, "Unpaid Services") {
+		t.Errorf("ProviderPricing(google-ai-ultra) = %+v, want flat, nil models, Unpaid Services note", u)
 	}
 }

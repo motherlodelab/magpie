@@ -67,6 +67,15 @@ func Prompt(ctx context.Context, d Deps, runID string, o PromptOptions) (PromptR
 			}
 			continue // auto pre-filters, but a nil APIKeyFor still guards here
 		}
+		if extract.NeedsOAuth(p) && d.OAuthPreflight != nil {
+			if err := d.OAuthPreflight(p); err != nil {
+				oerr := fmt.Errorf("scrape: provider %s: %w", p, err)
+				if o.Provider != "auto" {
+					return PromptResult{}, oerr
+				}
+				continue
+			}
+		}
 		if err := CheckCostCeiling(d.DB, runID, p, o.Model, o.User, o.MaxCost); err != nil {
 			return PromptResult{}, fmt.Errorf("scrape: %w", err)
 		}

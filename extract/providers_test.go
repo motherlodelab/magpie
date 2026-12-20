@@ -8,28 +8,34 @@ import (
 
 func TestProviders_CanonicalSet(t *testing.T) {
 	want := []struct {
-		name     string
-		needsKey bool
+		name       string
+		needsKey   bool
+		needsOAuth bool
 	}{
-		{"anthropic", true}, {"openai", true}, {"ollama", false},
-		{"openrouter", true}, {"codex", false},
-		{"opencode-go", true}, {"opencode-zen", true},
-		// Phase CC — appended, never inserted: the order is the help text.
-		{"gemini", true}, {"deepseek", true}, {"zai", true},
-		{"zai-coding", true}, // the GLM Coding Plan tier — flat-rate sibling of zai
-		{"kimi", true},
+		{"anthropic", true, false}, {"openai", true, false}, {"ollama", false, false},
+		{"openrouter", true, false}, {"codex", false, false},
+		{"opencode-go", true, false}, {"opencode-zen", true, false},
+		{"gemini", true, false},
+		{"google-ai-ultra", false, true}, // Google AI Ultra plan — OAuth flat-rate sibling of gemini
+		{"deepseek", true, false}, {"zai", true, false},
+		{"zai-coding", true, false}, // the GLM Coding Plan tier — flat-rate sibling of zai
+		{"kimi", true, false},
 	}
 	got := Providers()
 	if len(got) != len(want) {
 		t.Fatalf("Providers() len = %d, want %d", len(got), len(want))
 	}
 	for i, w := range want {
-		if got[i].Name != w.name || got[i].NeedsKey != w.needsKey {
-			t.Errorf("Providers()[%d] = {%s %v}, want {%s %v}", i, got[i].Name, got[i].NeedsKey, w.name, w.needsKey)
+		if got[i].Name != w.name || got[i].NeedsKey != w.needsKey || got[i].NeedsOAuth != w.needsOAuth {
+			t.Errorf("Providers()[%d] = {%s key=%v oauth=%v}, want {%s key=%v oauth=%v}",
+				i, got[i].Name, got[i].NeedsKey, got[i].NeedsOAuth, w.name, w.needsKey, w.needsOAuth)
+		}
+		if NeedsOAuth(w.name) != w.needsOAuth {
+			t.Errorf("NeedsOAuth(%q) = %v, want %v", w.name, NeedsOAuth(w.name), w.needsOAuth)
 		}
 	}
 	// The seam Providers feeds (help text) must spell the same set.
-	if help := strings.Join(ProviderNames(), "|"); help != "anthropic|openai|ollama|openrouter|codex|opencode-go|opencode-zen|gemini|deepseek|zai|zai-coding|kimi" {
+	if help := strings.Join(ProviderNames(), "|"); help != "anthropic|openai|ollama|openrouter|codex|opencode-go|opencode-zen|gemini|google-ai-ultra|deepseek|zai|zai-coding|kimi" {
 		t.Errorf("ProviderNames() = %q", help)
 	}
 	// A copy, not the package's own slice: a caller editing it must not
@@ -193,6 +199,31 @@ func TestBuildExtractor_ConstructsPerProvider(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "codex") {
 			t.Errorf("codex error should name the CLI: %v", err)
+		}
+	})
+	t.Run("google-ai-ultra", func(t *testing.T) {
+		a, err := BuildExtractor("google-ai-ultra", "", "gemini-3.5-flash-lite", session, nil, log)
+		if err != nil {
+			t.Fatalf("google-ai-ultra: %v", err)
+		}
+		ga, ok := a.(*GoogleUltraAdapter)
+		if !ok {
+			t.Fatalf("type %T, want *GoogleUltraAdapter", a)
+		}
+		if ga.Name() != "google-ai-ultra" {
+			t.Errorf("Name() = %q, want google-ai-ultra", ga.Name())
+		}
+		if ga.Log == nil {
+			t.Error("google-ai-ultra: Log not attached")
+		}
+		if NeedsAPIKey("google-ai-ultra") {
+			t.Error("NeedsAPIKey(google-ai-ultra) = true, want false")
+		}
+		if !NeedsOAuth("google-ai-ultra") {
+			t.Error("NeedsOAuth(google-ai-ultra) = false, want true")
+		}
+		if _, _, err := ga.PromptText(t.Context(), "sys", "hi"); !errors.Is(err, ErrNotSignedIn) {
+			t.Errorf("PromptText without store = %v, want ErrNotSignedIn", err)
 		}
 	})
 	t.Run("unknown", func(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/crawl"
+	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/scrape"
 	"github.com/motherlodelab/magpie/vertical"
@@ -51,10 +52,10 @@ func rootCmd() *cobra.Command {
 	}
 	root.PersistentFlags().StringVar(&cfgFile, "config", "", "config file path")
 	root.PersistentFlags().StringVar(&cacheDB, "cache-db", "", "SQLite cache DB path")
-	root.PersistentFlags().Float64Var(&maxCost, "max-cost", 0, "USD cost ceiling (abort before exceeding; flat-rate providers codex, opencode-go exempt)")
+	root.PersistentFlags().Float64Var(&maxCost, "max-cost", 0, "USD cost ceiling (abort before exceeding; flat-rate providers codex, opencode-go, zai-coding, google-ai-ultra exempt)")
 	root.PersistentFlags().StringVar(&apiKey, "api-key", "", "LLM provider API key (overrides env/keyring; never sent to a search engine)")
 	root.PersistentFlags().StringVar(&proxyFile, "proxy-file", "", "proxy pool file: one URL (http|https|socks5) or host:port:user:pass per line; # comments (overrides MAGPIE_PROXY)")
-	root.AddCommand(newScrapeCmd(), newExtractCmd(), newConfigCmd(), newCrawlCmd(), newCacheCmd(), newServeCmd(), newBuildCmd(),
+	root.AddCommand(newScrapeCmd(), newExtractCmd(), newConfigCmd(), newAuthCmd(), newCrawlCmd(), newCacheCmd(), newServeCmd(), newBuildCmd(),
 		newBatchCmd(), newMapCmd(), newSummarizeCmd(), newDiffCmd(), newBrandCmd(), newVerticalCmd(), newSearchCmd(), newWatchCmd(), newInitCmd(), newProfileCmd(), newResearchCmd())
 	return root
 }
@@ -100,7 +101,10 @@ func exitCode(err error) int {
 	switch {
 	case errors.As(err, &oe):
 		code = 2
-	case errors.Is(err, scrape.ErrMissingKey):
+	case errors.Is(err, scrape.ErrMissingKey),
+		errors.Is(err, extract.ErrOAuthNotConfigured),
+		errors.Is(err, extract.ErrNotSignedIn),
+		errors.Is(err, extract.ErrOAuthReauth):
 		code = 7
 	case errors.As(err, &che):
 		// A surviving bot challenge is a page-usability failure, grouped

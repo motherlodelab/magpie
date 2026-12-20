@@ -687,6 +687,7 @@ func TestIsFlatRate(t *testing.T) {
 		{"openai", false}, {"anthropic", false}, {"ollama", false},
 		{"openrouter", false}, {"opencode-zen", false},
 		{"zai-coding", true}, // the GLM Coding Plan subscription
+		{"google-ai-ultra", true},
 	} {
 		if got := extract.IsFlatRateProvider(tc.p); got != tc.want {
 			t.Errorf("IsFlatRateProvider(%q) = %v, want %v", tc.p, got, tc.want)

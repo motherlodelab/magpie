@@ -114,8 +114,8 @@ func runExtract(ctx context.Context, o extractOptions) error {
 		model = "claude-sonnet-5"
 	}
 	key := cfg.APIKey(provider)
-	if provider != "auto" && key == "" && extract.NeedsAPIKey(provider) {
-		return missingKeyErr(provider)
+	if err := preflightProviderAuth(provider, key); err != nil {
+		return err
 	}
 
 	db, err := openCmdDB(cfg)
