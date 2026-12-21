@@ -47,7 +47,9 @@ scoped crawling · zero-LLM verticals · 12-tool MCP server · WASM plugins.
 
 ## Prerequisites
 
-- **Go 1.26+** (single static binary, no CGO, no runtime dependencies)
+- **None for prebuilt binaries** (single static binary, no CGO, no runtime
+  dependencies); **Go 1.26+** if installing via `go install` or building
+  from source
 - **Chrome/Chromium** — only for `--render browser`, screenshots, and
   the `browser` test tag; everything else is pure Go. An installed
   Chrome, Chromium or Edge is used first (a snap Chromium is skipped: its
@@ -57,6 +59,65 @@ scoped crawling · zero-LLM verticals · 12-tool MCP server · WASM plugins.
   cleaning, mapping, crawling, verticals, and brand detection need none
 
 ## Installation
+
+### Shell script (Linux / macOS)
+
+Downloads the matching release archive, verifies its SHA-256 against
+`SHA256SUMS`, and installs `magpie` to `~/.local/bin` (override with
+`MAGPIE_INSTALL_DIR` or pin a version with `MAGPIE_VERSION`):
+
+```bash
+curl -fsSL https://magpiescraper.com/install.sh | sh
+```
+
+### Homebrew (macOS / Linux)
+
+```bash
+brew install motherlodelab/tap/magpie
+```
+
+### Scoop (Windows)
+
+```powershell
+scoop bucket add motherlodelab https://github.com/motherlodelab/scoop-bucket
+scoop install motherlodelab/magpie
+```
+
+### Debian / Ubuntu (`.deb`) and Fedora / RHEL (`.rpm`)
+
+Download the package for your architecture (`amd64` or `arm64`) and
+`SHA256SUMS` from [GitHub Releases](https://github.com/motherlodelab/magpie/releases):
+
+```bash
+sha256sum -c SHA256SUMS --ignore-missing
+sudo dpkg -i magpie_*_linux_amd64.deb     # Debian / Ubuntu
+# or:
+sudo rpm -i magpie_*_linux_amd64.rpm      # Fedora / RHEL
+```
+
+Both packages install `/usr/bin/magpie` alongside bash, zsh, and fish
+shell completions.
+
+### Docker / Podman
+
+```bash
+# Minimal image (Alpine, static binary, non-root)
+docker run --rm ghcr.io/motherlodelab/magpie:latest scrape https://example.com --render static
+
+# Browser image (Debian + Chromium + MAGPIE_CHROME_NO_SANDBOX=1, non-root)
+docker run --rm ghcr.io/motherlodelab/magpie:browser scrape https://example.com --render browser
+```
+
+Versioned tags (`:vX.Y.Z`, `:vX.Y.Z-browser`) are published for every
+release alongside multi-arch manifests (`linux/amd64`, `linux/arm64`).
+
+### Go (`go install`)
+
+```bash
+go install github.com/motherlodelab/magpie/cmd/magpie@latest
+```
+
+### From source
 
 1. Clone the repository:
 
@@ -78,6 +139,7 @@ scoped crawling · zero-LLM verticals · 12-tool MCP server · WASM plugins.
    go test ./...
    ```
 
+Verify any installation with `magpie version` and `magpie doctor`.
 Cross-compile static binaries (Windows / Linux / macOS) with
 `CGO_ENABLED=0` — see [Development](#development).
 
@@ -422,15 +484,21 @@ verified and **twice** stops (exit 1, facts kept in the run). Exit codes:
 #### `magpie serve` — serve the pipeline over MCP
 
 ```bash
-magpie serve                                   # stdio (Claude Desktop)
-magpie serve --transport http --addr 127.0.0.1:8089
+magpie serve                                                  # stdio (Claude Desktop)
+magpie serve --transport http                                 # loopback 127.0.0.1:8080
+MAGPIE_SERVE_TOKEN=... magpie serve --transport http --addr 0.0.0.0:8089
+magpie serve --transport http --addr 0.0.0.0:8089 --token-file /run/secrets/magpie.tok
 ```
 
 | Flag | Values / default | Action |
 | :-- | :-- | :-- |
 | `--transport` | `stdio\|http` (default stdio) | MCP transport (HTTP = stateless Streamable HTTP) |
-| `--addr` | addr (default `:8080`) | HTTP listen address |
+| `--addr` | addr (default `127.0.0.1:8080`) | HTTP listen address; non-loopback binds fail closed (exit 2) without a bearer token |
+| `--token-file` | path | Read Bearer token from file (overrides `MAGPIE_SERVE_TOKEN`; warns if readable by group/others; no bare `--token` flag) |
+| `--allow-origin` | origin URL (repeatable) | Allow additional `Origin` headers beyond loopback origins (foreign `Origin` headers return `403`) |
 
+HTTP mode exposes unauthenticated `GET /healthz` (`200 ok`) alongside `/mcp`
+(and `/` alias) guarded by `Origin` validation and optional Bearer auth.
 `crawl_site` runs synchronously to completion (no background jobs):
 keep MaxPages bounded or use HTTP mode with generous client timeouts.
 See [MCP server](#mcp-server) for the 13-tool list.
@@ -465,14 +533,24 @@ magpie cache heal --domain example.com --schema page.yaml --seed-url https://exa
 #### `magpie config` — manage configuration and API keys
 
 ```bash
-magpie config set-key anthropic   # prompts, stores in OS keyring
-magpie config show                 # resolved config, keys redacted
+magpie config set-key anthropic                # masked TTY prompt, stores in OS keyring
+printf '%s\n' "$KEY" | magpie config set-key anthropic --stdin
+magpie config set max_cost 2.5                 # persist allowlisted setting in config.yaml
+magpie config show                             # resolved config, keys redacted
 ```
 
 | Subcommand | Action |
 | :-- | :-- |
-| `set-key <provider>` | Prompt and store the provider key in the OS keyring |
+| `set-key <provider> [--stdin]` | Prompt (masked on TTY) or read stdin and store the provider key in the OS keyring |
+| `set <key> <value>` | Persist an allowlisted setting (`extract_provider`, `model`, `render`, `format`, `cache_db`, `max_cost`, `no_cache`, `serve_transport`, `serve_addr`, `exporter_cmd`) in `config.yaml` while preserving comments (refuses `api_key` and unknown keys) |
 | `show` | Print resolved config (keys redacted) |
+
+#### `magpie version` — print version and build metadata
+
+```bash
+magpie version       # magpie <version> (<commit>, <os>/<arch>)
+magpie --version     # magpie version <version>
+```
 
 ### Global flags
 
@@ -507,7 +585,8 @@ working where it is — it is never moved. `cache_db` in `config.yaml`,
 | `MAGPIE_MAX_COST` | Default USD cost ceiling |
 | `MAGPIE_SCHEMA` / `MAGPIE_RENDER` / `MAGPIE_FORMAT` / `MAGPIE_OUT` | Defaults for the matching flags |
 | `MAGPIE_CACHE_DB` | Default SQLite cache path |
-| `MAGPIE_SERVE_TRANSPORT` / `MAGPIE_SERVE_ADDR` | Defaults for `serve` |
+| `MAGPIE_SERVE_TRANSPORT` / `MAGPIE_SERVE_ADDR` | Defaults for `serve` (`serve_addr` defaults to `127.0.0.1:8080`) |
+| `MAGPIE_SERVE_TOKEN` | Bearer token for `serve --transport http` (overridden by `--token-file`; required for non-loopback binds) |
 | `MAGPIE_EXPORTER_CMD` | Default for crawl `--exporter-cmd` |
 | `MAGPIE_GOOGLE_ULTRA_CLIENT_ID` / `MAGPIE_GOOGLE_ULTRA_CLIENT_SECRET` | Optional Google Desktop OAuth client credentials for `google-ai-ultra` (env overrides build-time `-ldflags`; requires a Google-allowlisted Desktop app client for `generative-language.peruserquota`) |
 | `MAGPIE_BASE_URL` | Override provider base URL (e.g. local Ollama) |
@@ -718,10 +797,14 @@ ones. `crawl_site` runs synchronously to completion (no background jobs),
 returns a `run_id`, and re-invoking it with that `run_id` reports stored
 status without touching the extractor.
 
-**Agent integrations:** `magpie init --client <claude-code|claude-desktop|cursor>`
+**Agent integrations:** `magpie init --client <claude-code|claude-desktop|cursor|windsurf|vscode|zed|cline|opencode|pi|codex>`
 writes this config for you — it merges the `magpie` stanza into the client's
-existing MCP config (other servers and keys survive; idempotent on re-run;
-no env block, ever). `--client generic` or `--dry-run` just prints the stanza:
+existing MCP config (other servers, keys, and TOML comments survive; existing
+files are backed up once to `<path>.magpie.bak`; idempotent on re-run; no env
+block, ever). Use `magpie init --all` to configure all detected installed
+global clients (`--dry-run` previews without writing), `magpie init --check`
+to verify configured files, binary, and MCP handshake, or `--client generic` to
+print the generic stanza:
 
 ```json
 { "mcpServers": { "magpie": { "command": "/abs/path/to/magpie", "args": ["serve"] } } }

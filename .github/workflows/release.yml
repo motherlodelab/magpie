@@ -1,0 +1,190 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      snapshot:
+        description: "Run a dry-run snapshot build without publishing releases or container images"
+        type: boolean
+        required: false
+        default: true
+
+permissions: {}
+
+jobs:
+  test:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: CGO_ENABLED=0 go build ./...
+      - run: go mod download all
+      - run: go test ./...
+
+  release:
+    needs: test
+    permissions:
+      contents: write
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: anchore/sbom-action/download-syft@v0
+      - name: Run GoReleaser
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          version: "~> v2"
+          args: ${{ (github.event_name == 'workflow_dispatch' && inputs.snapshot) && 'release --snapshot --clean' || 'release --clean' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+      - name: Upload deb & checksums for smoke test
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-deb
+          path: |
+            dist/SHA256SUMS
+            dist/*_linux_amd64.deb
+          if-no-files-found: error
+          retention-days: 1
+
+  smoke-deb:
+    needs: release
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-deb
+          path: dist
+      - name: Verify checksums and .deb install in ubuntu:24.04
+        env:
+          EXPECTED_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+        run: |
+          out_dir="$(mktemp -d)"
+          trap 'rm -rf "$out_dir"' EXIT
+          docker run --rm \
+            -e EXPECTED_VERSION \
+            -v "${PWD}/dist:/dist:ro" \
+            -v "${out_dir}:/out" \
+            ubuntu:24.04 \
+            sh -eu -c '
+              cd /dist
+              sha256sum -c SHA256SUMS --ignore-missing
+              dpkg -i magpie_*_linux_amd64.deb
+              out="$(magpie version)"
+              echo "$out"
+              if [ -n "$EXPECTED_VERSION" ]; then
+                want="${EXPECTED_VERSION#v}"
+                case "$out" in
+                  *"$want"*) ;;
+                  *) echo "expected version $want in: $out" >&2; exit 1 ;;
+                esac
+              fi
+              magpie doctor --json > /out/doctor.json
+              test -f /usr/share/bash-completion/completions/magpie
+              test -f /usr/share/zsh/vendor-completions/_magpie
+              test -f /usr/share/fish/vendor_completions.d/magpie.fish
+            '
+          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert isinstance(d, list) and len(d) >= 7, d' "${out_dir}/doctor.json"
+
+  docker:
+    needs: release
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compute image metadata
+        id: meta
+        run: |
+          is_snapshot="false"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.snapshot }}" = "true" ]; then
+            is_snapshot="true"
+          fi
+
+          if [ "$is_snapshot" = "true" ] || [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            version="dev"
+            tag="snapshot"
+            push="false"
+            prerelease="true"
+          else
+            tag="${GITHUB_REF_NAME}"
+            version="${tag#v}"
+            push="true"
+            case "$tag" in
+              *-*) prerelease="true" ;;
+              *)   prerelease="false" ;;
+            esac
+          fi
+
+          image="ghcr.io/motherlodelab/magpie"
+          {
+            echo "version=${version}"
+            echo "push=${push}"
+            echo "minimal_tags<<EOF"
+            echo "${image}:${tag}"
+            if [ "$prerelease" = "false" ]; then
+              echo "${image}:latest"
+            fi
+            echo "EOF"
+            echo "browser_tags<<EOF"
+            echo "${image}:${tag}-browser"
+            if [ "$prerelease" = "false" ]; then
+              echo "${image}:browser"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        if: steps.meta.outputs.push == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push minimal image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: minimal
+          platforms: linux/amd64,linux/arm64
+          push: ${{ steps.meta.outputs.push == 'true' }}
+          tags: ${{ steps.meta.outputs.minimal_tags }}
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Build and push browser image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: browser
+          platforms: linux/amd64,linux/arm64
+          push: ${{ steps.meta.outputs.push == 'true' }}
+          tags: ${{ steps.meta.outputs.browser_tags }}
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

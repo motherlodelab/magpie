@@ -1097,3 +1097,217 @@ func TestCrawl_CorpusCLIViolations(t *testing.T) {
 		}
 	}
 }
+
+// --- H0-T02 (F-03): masked set-key, config set, version ---
+
+func TestSetKey_TTYMasked(t *testing.T) {
+	testEnv(t, "cache.db")
+	t.Setenv("MAGPIE_ANTHROPIC_API_KEY", "")
+	t.Setenv("MAGPIE_API_KEY", "")
+	keyring.MockInit()
+	t.Cleanup(keyring.MockInit)
+
+	origRead, origIsTTY := readPasswordFn, isTerminalFn
+	t.Cleanup(func() {
+		readPasswordFn, isTerminalFn = origRead, origIsTTY
+		resetGlobals()
+	})
+
+	called := false
+	isTerminalFn = func(int) bool { return true }
+	readPasswordFn = func(int) ([]byte, error) {
+		called = true
+		return []byte("sk-test-123\n"), nil
+	}
+
+	resetGlobals()
+	root := rootCmd()
+	root.SetArgs([]string{"config", "set-key", "anthropic"})
+	var execErr error
+	stdout, stderr := captureOutput(t, func() {
+		execErr = root.Execute()
+	})
+	if execErr != nil {
+		t.Fatalf("config set-key TTY: %v", execErr)
+	}
+	if !called {
+		t.Error("expected readPasswordFn to be called on TTY")
+	}
+	if got := (config.Config{}).APIKey("anthropic"); got != "sk-test-123" {
+		t.Errorf("stored key = %q, want sk-test-123", got)
+	}
+	if strings.Contains(stdout, "sk-test-123") || strings.Contains(stderr, "sk-test-123") {
+		t.Errorf("key leaked to output: stdout=%q stderr=%q", stdout, stderr)
+	}
+}
+
+func TestSetKey_StdinPipe(t *testing.T) {
+	testEnv(t, "cache.db")
+	t.Setenv("MAGPIE_OPENAI_API_KEY", "")
+	t.Setenv("MAGPIE_API_KEY", "")
+	keyring.MockInit()
+	t.Cleanup(keyring.MockInit)
+
+	withStdin := func(t *testing.T, data string, fn func()) {
+		t.Helper()
+		oldIn := os.Stdin
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.WriteString(data); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		os.Stdin = r
+		defer func() {
+			os.Stdin = oldIn
+			if err := r.Close(); err != nil {
+				t.Errorf("close stdin pipe: %v", err)
+			}
+		}()
+		fn()
+	}
+
+	// --stdin trims \r\n and stores key.
+	resetGlobals()
+	var err error
+	withStdin(t, "  sk-pipe-456\r\n", func() {
+		root := rootCmd()
+		root.SetArgs([]string{"config", "set-key", "--stdin", "openai"})
+		stdout, stderr := captureOutput(t, func() {
+			err = root.Execute()
+		})
+		if strings.Contains(stdout, "sk-pipe-456") || strings.Contains(stderr, "sk-pipe-456") {
+			t.Errorf("key leaked: stdout=%q stderr=%q", stdout, stderr)
+		}
+	})
+	if err != nil {
+		t.Fatalf("config set-key --stdin: %v", err)
+	}
+	if got := (config.Config{}).APIKey("openai"); got != "sk-pipe-456" {
+		t.Errorf("stored key = %q, want sk-pipe-456", got)
+	}
+
+	// Non-TTY stdin auto-detection without --stdin also reads piped stdin.
+	origIsTTY := isTerminalFn
+	isTerminalFn = func(int) bool { return false }
+	t.Cleanup(func() { isTerminalFn = origIsTTY })
+	resetGlobals()
+	withStdin(t, "sk-notty-789\n", func() {
+		root := rootCmd()
+		root.SetArgs([]string{"config", "set-key", "openai"})
+		captureOutput(t, func() {
+			err = root.Execute()
+		})
+	})
+	if err != nil {
+		t.Fatalf("config set-key non-TTY: %v", err)
+	}
+	if got := (config.Config{}).APIKey("openai"); got != "sk-notty-789" {
+		t.Errorf("stored non-TTY key = %q, want sk-notty-789", got)
+	}
+
+	// Empty stdin exits 2.
+	resetGlobals()
+	withStdin(t, "   \r\n", func() {
+		root := rootCmd()
+		root.SetArgs([]string{"config", "set-key", "--stdin", "openai"})
+		captureOutput(t, func() {
+			err = root.Execute()
+		})
+	})
+	if codeOf(err) != 2 {
+		t.Errorf("empty --stdin exit = %d (err=%v), want 2", codeOf(err), err)
+	}
+	resetGlobals()
+}
+
+func TestConfigSet_CLI(t *testing.T) {
+	testEnv(t, "cache.db")
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	initial := "# operator comment\nextract_provider: openai\n"
+	if err := os.WriteFile(cfgPath, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(resetGlobals)
+
+	// Valid typed set persists and preserves comments.
+	resetGlobals()
+	root := rootCmd()
+	root.SetArgs([]string{"--config", cfgPath, "config", "set", "max_cost", "2.5"})
+	var err error
+	captureOutput(t, func() {
+		err = root.Execute()
+	})
+	if err != nil {
+		t.Fatalf("config set max_cost 2.5: %v", err)
+	}
+	raw := string(mustRead(t, cfgPath))
+	if !strings.Contains(raw, "# operator comment") {
+		t.Errorf("config set lost comment:\n%s", raw)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil || cfg.MaxCost != 2.5 {
+		t.Fatalf("Load after config set: max_cost=%v err=%v, want 2.5", cfg.MaxCost, err)
+	}
+
+	before := string(mustRead(t, cfgPath))
+	for _, args := range [][]string{
+		{"--config", cfgPath, "config", "set", "max_cost", "-1"},
+		{"--config", cfgPath, "config", "set", "api_key", "foo"},
+		{"--config", cfgPath, "config", "set", "unknown_key", "bar"},
+	} {
+		resetGlobals()
+		r := rootCmd()
+		r.SetArgs(args)
+		captureOutput(t, func() {
+			err = r.Execute()
+		})
+		if codeOf(err) != 2 {
+			t.Errorf("args %v exit = %d (err=%v), want 2", args, codeOf(err), err)
+		}
+		if got := string(mustRead(t, cfgPath)); got != before {
+			t.Fatalf("args %v mutated file:\nbefore=%q\nafter=%q", args, before, got)
+		}
+	}
+}
+
+func TestVersion_CmdAndFlag(t *testing.T) {
+	orig := Version
+	t.Cleanup(func() {
+		Version = orig
+		resetGlobals()
+	})
+	Version = "0.2.0-test"
+
+	resetGlobals()
+	root1 := rootCmd()
+	root1.SetArgs([]string{"--version"})
+	var err error
+	out1, _ := captureOutput(t, func() {
+		err = root1.Execute()
+	})
+	if err != nil {
+		t.Fatalf("--version: %v", err)
+	}
+	if !strings.Contains(out1, "0.2.0-test") {
+		t.Errorf("--version output = %q, want 0.2.0-test", out1)
+	}
+
+	resetGlobals()
+	root2 := rootCmd()
+	root2.SetArgs([]string{"version"})
+	out2, _ := captureOutput(t, func() {
+		err = root2.Execute()
+	})
+	if err != nil {
+		t.Fatalf("version cmd: %v", err)
+	}
+	if !strings.Contains(out2, "magpie 0.2.0-test (") {
+		t.Errorf("version output = %q, want magpie 0.2.0-test (...)", out2)
+	}
+}

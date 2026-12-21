@@ -238,6 +238,62 @@ func RedactProxy(u *url.URL) string {
 	return u.Host
 }
 
+// ProxyStatus describes a validated MAGPIE_PROXY(_FILE) configuration
+// with credentials redacted.
+type ProxyStatus struct {
+	Configured bool
+	Source     string // "MAGPIE_PROXY_FILE"|"MAGPIE_PROXY"|""
+	Count      int
+	Strategy   string
+	Endpoints  []string
+}
+
+// ValidateProxyEnv validates MAGPIE_PROXY_FILE, MAGPIE_PROXY, and
+// MAGPIE_PROXY_STRATEGY using the fetch pool parser, without mutating
+// poolCache or exposing credentials in errors or returned endpoints.
+func ValidateProxyEnv(file, single, strategy string) (ProxyStatus, error) {
+	file = strings.TrimSpace(file)
+	single = strings.TrimSpace(single)
+	strategy = strings.TrimSpace(strategy)
+	if file == "" && single == "" {
+		return ProxyStatus{}, nil
+	}
+	if file != "" {
+		p, err := buildPool(file, "", strategy)
+		if err != nil {
+			return ProxyStatus{}, err
+		}
+		ends := make([]string, len(p.entries))
+		for i, e := range p.entries {
+			ends[i] = RedactProxy(e.u)
+		}
+		return ProxyStatus{
+			Configured: true,
+			Source:     "MAGPIE_PROXY_FILE",
+			Count:      len(p.entries),
+			Strategy:   p.strategy,
+			Endpoints:  ends,
+		}, nil
+	}
+	e, err := parsePoolLine(single)
+	if err != nil {
+		return ProxyStatus{}, fmt.Errorf("%w: invalid MAGPIE_PROXY: want %s", ErrProxyConfig, ProxyHelp)
+	}
+	if strategy == "" {
+		strategy = "round-robin"
+	}
+	if strategy != "round-robin" && strategy != "sticky-host" {
+		return ProxyStatus{}, fmt.Errorf("fetch: MAGPIE_PROXY_STRATEGY %q must be round-robin|sticky-host: %w", strategy, ErrProxyConfig)
+	}
+	return ProxyStatus{
+		Configured: true,
+		Source:     "MAGPIE_PROXY",
+		Count:      1,
+		Strategy:   strategy,
+		Endpoints:  []string{RedactProxy(e.u)},
+	}, nil
+}
+
 // poolCache memoizes the parsed pool keyed by the full env
 // configuration. Keyed per env VALUE (not per process) so tests that
 // point MAGPIE_PROXY_FILE at different temp files get isolated pools.

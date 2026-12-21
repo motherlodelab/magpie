@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"runtime"
 	"time"
 
 	"github.com/go-rod/rod"
@@ -40,6 +41,65 @@ type RodFetcher struct {
 
 // lookPath finds an installed Chrome/Edge (a test seam over rod's list).
 var lookPath = launcher.LookPath
+
+// containerMarkers are sentinel files created by Docker/Podman runtimes.
+var containerMarkers = []string{"/.dockerenv", "/run/.containerenv"}
+
+// BrowserInfo reports offline browser availability without launching or
+// downloading Chromium.
+type BrowserInfo struct {
+	Found       bool   `json:"found"`
+	Source      string `json:"source"` // "system"|"managed"|""
+	Path        string `json:"path"`
+	InContainer bool   `json:"in_container"`
+	NoSandbox   bool   `json:"no_sandbox"`
+}
+
+// BrowserStatus checks whether a usable browser is already installed
+// (system Chrome/Edge or Rod's managed Chromium) using only filesystem
+// checks — zero network calls, zero browser launches or downloads.
+func BrowserStatus() BrowserInfo {
+	info := BrowserInfo{
+		InContainer: inContainer(),
+		NoSandbox:   os.Getenv("MAGPIE_CHROME_NO_SANDBOX") == "1",
+	}
+	if p := installedBrowser(); p != "" {
+		info.Found = true
+		info.Source = "system"
+		info.Path = p
+		return info
+	}
+	if p := launcher.NewBrowser().BinPath(); isExecutableFile(p) {
+		info.Found = true
+		info.Source = "managed"
+		info.Path = p
+		return info
+	}
+	return info
+}
+
+func inContainer() bool {
+	for _, p := range containerMarkers {
+		if _, err := os.Stat(p); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func isExecutableFile(path string) bool {
+	if path == "" {
+		return false
+	}
+	fi, err := os.Stat(path)
+	if err != nil || fi.IsDir() {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return true
+	}
+	return fi.Mode().Perm()&0o111 != 0
+}
 
 // NewRodFetcher constructs without launching (launch is lazy), with the
 // same SSRF resolution as NewStaticFetcher.

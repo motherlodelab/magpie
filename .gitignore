@@ -1,4 +1,6 @@
 /magpie
+/dist/
+/completions/
 /tmp/
 *.test
 *.out

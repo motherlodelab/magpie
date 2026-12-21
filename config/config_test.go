@@ -435,7 +435,7 @@ func TestConfigShow_HasPhase3Keys(t *testing.T) {
 		t.Fatal(err)
 	}
 	red := cfg.Redacted()
-	for _, k := range []string{"serve_transport", "serve_addr", "exporter_cmd"} {
+	for _, k := range []string{"serve_transport", "serve_addr", "exporter_cmd", "no_cache"} {
 		if _, ok := red[k]; !ok {
 			t.Errorf("Redacted() missing %q", k)
 		}
@@ -596,5 +596,132 @@ func TestLegacyAndDataDBPath(t *testing.T) {
 	}
 	if got := config.DataDBPath(); strings.HasPrefix(got, filepath.Join(root, "cache")) {
 		t.Errorf("DataDBPath() = %s is under the cache dir", got)
+	}
+}
+
+func TestDefaultConfig_ServeAddrLoopback(t *testing.T) {
+	isolatedXDG(t)
+	cfg := config.DefaultConfig()
+	if cfg.ServeAddr != "127.0.0.1:8080" {
+		t.Fatalf("DefaultConfig().ServeAddr = %q, want 127.0.0.1:8080", cfg.ServeAddr)
+	}
+}
+
+func TestSave_AllAllowlistedKeys(t *testing.T) {
+	dir := isolatedXDG(t)
+	path := writeInitial(t, dir, `# user header comment
+extract_provider: anthropic
+# keep this comment
+custom_unknown: {keep: true}
+`)
+
+	err := config.Save(path, func(c *config.Config) error {
+		c.ExtractProvider = "openai"
+		c.Model = "gpt-4o-mini"
+		c.Render = "static"
+		c.Format = "jsonl"
+		c.CacheDB = filepath.Join(dir, "custom.db")
+		c.MaxCost = 2.5
+		c.NoCache = true
+		c.ServeTransport = "http"
+		c.ServeAddr = "127.0.0.1:9090"
+		c.ExporterCmd = "jq -c ."
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	raw := mustRead(t, path)
+	for _, want := range []string{
+		"# user header comment",
+		"# keep this comment",
+		"custom_unknown",
+		"keep: true",
+	} {
+		if !strings.Contains(raw, want) {
+			t.Errorf("Save lost %q\nfile:\n%s", want, raw)
+		}
+	}
+
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.ExtractProvider != "openai" ||
+		cfg.Model != "gpt-4o-mini" ||
+		cfg.Render != "static" ||
+		cfg.Format != "jsonl" ||
+		cfg.CacheDB != filepath.Join(dir, "custom.db") ||
+		cfg.MaxCost != 2.5 ||
+		!cfg.NoCache ||
+		cfg.ServeTransport != "http" ||
+		cfg.ServeAddr != "127.0.0.1:9090" ||
+		cfg.ExporterCmd != "jq -c ." {
+		t.Errorf("round-trip mismatch: got %+v", cfg)
+	}
+}
+
+func TestSave_RejectsSecretAndUnknown(t *testing.T) {
+	dir := isolatedXDG(t)
+	path := writeInitial(t, dir, "# keep comments\nextract_provider: openai\n")
+	before := mustRead(t, path)
+
+	for _, tc := range []struct {
+		key, val string
+	}{
+		{"api_key", "sk-secret"},
+		{"bogus_key", "foo"},
+		{"max_cost", "-1"},
+		{"max_cost", "notanumber"},
+		{"no_cache", "maybe"},
+		{"serve_transport", "grpc"},
+		{"render", "headless"},
+		{"format", "xml"},
+		{"extract_provider", "unknown-llm"},
+		{"serve_addr", "not-an-addr"},
+		{"serve_addr", "127.0.0.1:"},
+		{"serve_addr", "127.0.0.1:http"},
+		{"serve_addr", "127.0.0.1:70000"},
+		{"serve_addr", "127.0.0.1:-1"},
+	} {
+		err := config.Set(path, tc.key, tc.val)
+		if err == nil {
+			t.Errorf("Set(%q, %q) = nil, want error", tc.key, tc.val)
+		}
+		if !errors.Is(err, config.ErrInvalid) {
+			t.Errorf("Set(%q, %q) err = %v, want errors.Is(config.ErrInvalid)", tc.key, tc.val, err)
+		}
+		if got := mustRead(t, path); got != before {
+			t.Fatalf("Set(%q, %q) mutated file:\nbefore=%q\nafter=%q", tc.key, tc.val, before, got)
+		}
+	}
+
+	// Vacuity guard: valid Set succeeds and preserves comments.
+	if err := config.Set(path, "max_cost", "2"); err != nil {
+		t.Fatalf("Set(max_cost, 2): %v", err)
+	}
+	if rawWhole := mustRead(t, path); strings.Contains(rawWhole, "!!float") || !strings.Contains(rawWhole, "max_cost: 2\n") {
+		t.Errorf("whole-number max_cost YAML should omit !!float, got:\n%s", rawWhole)
+	}
+	if err := config.Set(path, "max_cost", "3.25"); err != nil {
+		t.Fatalf("Set(max_cost, 3.25): %v", err)
+	}
+	if rawFrac := mustRead(t, path); strings.Contains(rawFrac, "!!float") || !strings.Contains(rawFrac, "max_cost: 3.25\n") {
+		t.Errorf("fractional max_cost YAML should omit !!float, got:\n%s", rawFrac)
+	}
+	if err := config.Set(path, "no_cache", "true"); err != nil {
+		t.Fatalf("Set(no_cache, true): %v", err)
+	}
+	after := mustRead(t, path)
+	if !strings.Contains(after, "# keep comments") {
+		t.Errorf("Set lost comments:\n%s", after)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.MaxCost != 3.25 || !cfg.NoCache {
+		t.Errorf("Set round-trip: max_cost=%v no_cache=%v, want 3.25 true", cfg.MaxCost, cfg.NoCache)
 	}
 }

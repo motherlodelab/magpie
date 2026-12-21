@@ -877,3 +877,35 @@ func (d *DB) Pragma(name string) (int, error) {
 	}
 	return v, nil
 }
+
+// QuickCheck runs SQLite's PRAGMA quick_check and returns nil only when
+// SQLite reports "ok".
+func (d *DB) QuickCheck() error {
+	rows, err := d.db.Query(`PRAGMA quick_check`)
+	if err != nil {
+		return fmt.Errorf("store: quick_check: %w", err)
+	}
+	defer func() { _ = rows.Close() }() //nolint:errcheck // read-only; close error unactionable
+	var problems []string
+	seen := 0
+	for rows.Next() {
+		seen++
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			return fmt.Errorf("store: quick_check: %w", err)
+		}
+		if s != "ok" {
+			problems = append(problems, s)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("store: quick_check: %w", err)
+	}
+	if seen == 0 {
+		return fmt.Errorf("store: quick_check: empty result")
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("store: quick_check: %s", strings.Join(problems, "; "))
+	}
+	return nil
+}

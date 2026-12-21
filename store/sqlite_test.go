@@ -839,3 +839,17 @@ func TestOpen_Modes(t *testing.T) {
 		t.Errorf("existing dir mode = %v (%v), want 0755 untouched", fi.Mode().Perm(), err)
 	}
 }
+
+func TestQuickCheck(t *testing.T) {
+	t.Parallel()
+	db := openTempDB(t)
+	if err := db.QuickCheck(); err != nil {
+		t.Fatalf("QuickCheck() on healthy DB = %v, want nil", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close() = %v", err)
+	}
+	if err := db.QuickCheck(); err == nil {
+		t.Fatal("QuickCheck() on closed DB = nil, want error")
+	}
+}

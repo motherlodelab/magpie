@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 
@@ -13,6 +15,8 @@ import (
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/scrape"
 	"github.com/motherlodelab/magpie/store"
+
+	"github.com/spf13/cobra"
 )
 
 // ProviderHelp is the --provider value list, derived from the one home
@@ -35,6 +39,48 @@ func cliUserAgent() string {
 		v = "dev"
 	}
 	return "magpie/" + v
+}
+
+func buildCommit() string {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "unknown"
+	}
+	var rev string
+	var dirty bool
+	for _, s := range bi.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			rev = s.Value
+		case "vcs.modified":
+			dirty = s.Value == "true"
+		}
+	}
+	if rev == "" {
+		return "unknown"
+	}
+	if len(rev) > 7 {
+		rev = rev[:7]
+	}
+	if dirty {
+		rev += "-dirty"
+	}
+	return rev
+}
+
+func newVersionCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "version",
+		Short: "Print version and build metadata",
+		Args:  cobra.NoArgs,
+		Run: func(_ *cobra.Command, _ []string) {
+			v := strings.TrimSpace(Version)
+			if v == "" {
+				v = "dev"
+			}
+			fmt.Printf("magpie %s (%s, %s/%s)\n", v, buildCommit(), runtime.GOOS, runtime.GOARCH)
+		},
+	}
 }
 
 // preflightProviderAuth validates provider credentials pre-I/O: API-key
