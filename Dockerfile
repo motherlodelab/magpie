@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.26.5-alpine AS builder
 
 WORKDIR /src
 
@@ -33,10 +33,8 @@ RUN apt-get update && \
       fonts-noto-color-emoji && \
     rm -rf /var/lib/apt/lists/* && \
     useradd -m -u 10001 -s /usr/sbin/nologin magpie && \
-    install -d -o magpie -g magpie \
-      /home/magpie/.config/magpie \
-      /home/magpie/.local/share/magpie \
-      /home/magpie/.cache/magpie
+    mkdir -p /home/magpie/.config/magpie /home/magpie/.local/share/magpie /home/magpie/.cache/magpie && \
+    chown -R magpie:magpie /home/magpie
 
 COPY --from=builder /out/magpie /usr/local/bin/magpie
 
@@ -61,10 +59,8 @@ LABEL org.opencontainers.image.title="magpie" \
 
 RUN apk add --no-cache ca-certificates && \
     adduser -D -u 10001 -h /home/magpie magpie && \
-    install -d -o magpie -g magpie \
-      /home/magpie/.config/magpie \
-      /home/magpie/.local/share/magpie \
-      /home/magpie/.cache/magpie
+    mkdir -p /home/magpie/.config/magpie /home/magpie/.local/share/magpie /home/magpie/.cache/magpie && \
+    chown -R magpie:magpie /home/magpie
 
 COPY --from=builder /out/magpie /usr/local/bin/magpie
 

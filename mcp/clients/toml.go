@@ -61,9 +61,13 @@ func FormatTOMLSection(section, name string, kv map[string]any) (string, error) 
 	if section == "" || name == "" {
 		return "", fmt.Errorf("toml section and name must be non-empty")
 	}
+	header, err := formatTOMLHeaderParts(section, name)
+	if err != nil {
+		return "", err
+	}
 	keys := orderedTOMLKeys(kv)
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "[%s.%s]\n", formatTOMLKey(section), formatTOMLKey(name))
+	fmt.Fprintf(&sb, "[%s]\n", header)
 	for _, k := range keys {
 		val, err := formatTOMLValue(kv[k])
 		if err != nil {
@@ -72,6 +76,19 @@ func FormatTOMLSection(section, name string, kv map[string]any) (string, error) 
 		fmt.Fprintf(&sb, "%s = %s\n", formatTOMLKey(k), val)
 	}
 	return sb.String(), nil
+}
+
+func formatTOMLHeaderParts(section, name string) (string, error) {
+	segs := strings.Split(section, ".")
+	parts := make([]string, 0, len(segs)+1)
+	for _, seg := range segs {
+		if seg == "" {
+			return "", fmt.Errorf("empty segment in toml section %q", section)
+		}
+		parts = append(parts, formatTOMLKey(seg))
+	}
+	parts = append(parts, formatTOMLKey(name))
+	return strings.Join(parts, "."), nil
 }
 
 func orderedTOMLKeys(kv map[string]any) []string {
@@ -185,7 +202,18 @@ func formatTOMLValue(v any) (string, error) {
 		}
 		return strconv.FormatFloat(val, 'g', -1, 64), nil
 	case json.Number:
-		return val.String(), nil
+		s := val.String()
+		if s == "" || strings.ContainsAny(s, " \t\r\n_xXpP") {
+			return "", fmt.Errorf("invalid json.Number %q", s)
+		}
+		if _, err := strconv.ParseInt(s, 10, 64); err == nil {
+			return s, nil
+		}
+		f, err := strconv.ParseFloat(s, 64)
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return "", fmt.Errorf("invalid json.Number %q", s)
+		}
+		return s, nil
 	default:
 		return "", fmt.Errorf("unsupported TOML value type %T", v)
 	}
@@ -197,17 +225,32 @@ type tomlHeader struct {
 	parts   []string
 }
 
+func detectTOMLLineEnding(raw []byte) string {
+	if bytes.Contains(raw, []byte("\r\n")) {
+		return "\r\n"
+	}
+	return "\n"
+}
+
+func splitTOMLLines(content string) (lines []string, hadTrailingNL bool) {
+	norm := strings.ReplaceAll(content, "\r\n", "\n")
+	hadTrailingNL = strings.HasSuffix(norm, "\n")
+	trimmed := strings.TrimSuffix(norm, "\n")
+	return strings.Split(trimmed, "\n"), hadTrailingNL
+}
+
 func scanTOMLHeaders(path string, lines []string) ([]tomlHeader, error) {
 	var headers []tomlHeader
 	delim := ""
+	bracketDepth := 0
 	for i, rawLine := range lines {
 		line := strings.TrimSuffix(rawLine, "\r")
 		if delim != "" {
-			delim = advanceTOMLMultiline(line, delim)
+			delim, bracketDepth = advanceTOMLState(line, delim, bracketDepth)
 			continue
 		}
 		trimmed := strings.TrimLeft(line, " \t")
-		if strings.HasPrefix(trimmed, "[") {
+		if bracketDepth == 0 && strings.HasPrefix(trimmed, "[") {
 			isArray, parts, err := parseTOMLHeader(trimmed)
 			if err != nil {
 				return nil, fmt.Errorf("clients: parse %s line %d: %w", path, i+1, err)
@@ -215,19 +258,98 @@ func scanTOMLHeaders(path string, lines []string) ([]tomlHeader, error) {
 			headers = append(headers, tomlHeader{line: i, isArray: isArray, parts: parts})
 			continue
 		}
-		delim = advanceTOMLMultiline(line, "")
+		delim, bracketDepth = advanceTOMLState(line, "", bracketDepth)
 	}
 	if delim != "" {
 		return nil, fmt.Errorf("clients: parse %s: unclosed multi-line string", path)
 	}
+	if bracketDepth != 0 {
+		return nil, fmt.Errorf("clients: parse %s: unclosed array", path)
+	}
 	return headers, nil
 }
 
+func checkTOMLConflicts(path string, lines []string, headers []tomlHeader, want []string) error {
+	for _, h := range headers {
+		if h.isArray && slices.Equal(h.parts, want) {
+			return fmt.Errorf("clients: %s: conflicting [[%s]] array-of-tables definition", path, strings.Join(want, "."))
+		}
+	}
+
+	headerByLine := make(map[int][]string, len(headers))
+	for _, h := range headers {
+		headerByLine[h.line] = h.parts
+	}
+
+	var currentTable []string
+	delim := ""
+	bracketDepth := 0
+	for i, rawLine := range lines {
+		line := strings.TrimSuffix(rawLine, "\r")
+		if delim != "" {
+			delim, bracketDepth = advanceTOMLState(line, delim, bracketDepth)
+			continue
+		}
+		if parts, isHeader := headerByLine[i]; isHeader {
+			currentTable = parts
+			continue
+		}
+		if bracketDepth == 0 && !slices.Equal(currentTable, want) {
+			trimmed := strings.TrimLeft(line, " \t")
+			if trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+				if keyParts, ok := parseTOMLDottedKeyAssignment(trimmed); ok {
+					full := make([]string, 0, len(currentTable)+len(keyParts))
+					full = append(full, currentTable...)
+					full = append(full, keyParts...)
+					if pathsConflict(full, want) {
+						return fmt.Errorf("clients: %s line %d: conflicting definition %q for [%s]", path, i+1, strings.Join(full, "."), strings.Join(want, "."))
+					}
+				}
+			}
+		}
+		delim, bracketDepth = advanceTOMLState(line, "", bracketDepth)
+	}
+	return nil
+}
+
+func pathsConflict(full, want []string) bool {
+	if slices.Equal(full, want) {
+		return true
+	}
+	if len(full) > len(want) && slices.Equal(full[:len(want)], want) {
+		return true
+	}
+	if len(full) < len(want) && slices.Equal(want[:len(full)], full) {
+		return true
+	}
+	return false
+}
+
+func parseTOMLDottedKeyAssignment(trimmed string) ([]string, bool) {
+	s := trimmed
+	var parts []string
+	for {
+		s = strings.TrimLeft(s, " \t")
+		seg, rest, ok, err := parseTOMLKeySegment(s)
+		if err != nil || !ok {
+			return nil, false
+		}
+		parts = append(parts, seg)
+		s = strings.TrimLeft(rest, " \t")
+		if strings.HasPrefix(s, ".") {
+			s = s[1:]
+			continue
+		}
+		if strings.HasPrefix(s, "=") {
+			return parts, true
+		}
+		return nil, false
+	}
+}
+
 func spliceTOMLTable(path string, raw []byte, section, name string, blockLines []string) ([]byte, error) {
-	content := string(raw)
-	hadTrailingNL := strings.HasSuffix(content, "\n")
-	trimmedContent := strings.TrimSuffix(content, "\n")
-	lines := strings.Split(trimmedContent, "\n")
+	eol := detectTOMLLineEnding(raw)
+	lines, _ := splitTOMLLines(string(raw))
 
 	headers, err := scanTOMLHeaders(path, lines)
 	if err != nil {
@@ -235,6 +357,10 @@ func spliceTOMLTable(path string, raw []byte, section, name string, blockLines [
 	}
 
 	want := append(strings.Split(section, "."), name)
+	if err := checkTOMLConflicts(path, lines, headers, want); err != nil {
+		return nil, err
+	}
+
 	matchIdx := -1
 	for hi, h := range headers {
 		if !h.isArray && slices.Equal(h.parts, want) {
@@ -247,36 +373,35 @@ func spliceTOMLTable(path string, raw []byte, section, name string, blockLines [
 
 	if matchIdx >= 0 {
 		start := headers[matchIdx].line
-		end := len(lines)
-		bodyEnd := end
+		bodyEnd := len(lines)
 		if matchIdx+1 < len(headers) {
-			end = headers[matchIdx+1].line
-			// Keep any blank separator lines immediately before the next table
-			// untouched so replacing the section stays idempotent.
-			bodyEnd = end
-			for bodyEnd > start+1 && strings.TrimSpace(lines[bodyEnd-1]) == "" {
-				bodyEnd--
+			// Keep blank separator lines and contiguous header comments
+			// immediately before the next table untouched.
+			bodyEnd = headers[matchIdx+1].line
+			for bodyEnd > start+1 {
+				t := strings.TrimSpace(lines[bodyEnd-1])
+				if t == "" || strings.HasPrefix(t, "#") {
+					bodyEnd--
+					continue
+				}
+				break
 			}
 		}
 		outLines := make([]string, 0, len(lines)-(bodyEnd-start)+len(blockLines))
 		outLines = append(outLines, lines[:start]...)
 		outLines = append(outLines, blockLines...)
 		outLines = append(outLines, lines[bodyEnd:]...)
-		return []byte(strings.Join(outLines, "\n") + "\n"), nil
+		return []byte(strings.Join(outLines, eol) + eol), nil
 	}
 
-	// Not present: preserve existing bytes and append with a blank separator line.
-	var sb strings.Builder
-	sb.WriteString(content)
-	if !hadTrailingNL {
-		sb.WriteByte('\n')
-	}
+	// Not present: preserve existing lines and append with a blank separator line.
+	outLines := make([]string, 0, len(lines)+1+len(blockLines))
+	outLines = append(outLines, lines...)
 	if len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) != "" {
-		sb.WriteByte('\n')
+		outLines = append(outLines, "")
 	}
-	sb.WriteString(strings.Join(blockLines, "\n"))
-	sb.WriteByte('\n')
-	return []byte(sb.String()), nil
+	outLines = append(outLines, blockLines...)
+	return []byte(strings.Join(outLines, eol) + eol), nil
 }
 
 // readTOMLCommand extracts the "command" string from [section.name] in raw.
@@ -285,7 +410,7 @@ func readTOMLCommand(path string, raw []byte, section, name string) (string, boo
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return "", false, nil
 	}
-	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	lines, _ := splitTOMLLines(string(raw))
 	headers, err := scanTOMLHeaders(path, lines)
 	if err != nil {
 		return "", false, err
@@ -309,7 +434,7 @@ func readTOMLCommand(path string, raw []byte, section, name string) (string, boo
 		end = headers[matchIdx+1].line
 	}
 	for i := start; i < end; i++ {
-		line := strings.TrimSpace(strings.TrimSuffix(lines[i], "\r"))
+		line := strings.TrimSpace(lines[i])
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
@@ -322,6 +447,23 @@ func readTOMLCommand(path string, raw []byte, section, name string) (string, boo
 			continue
 		}
 		valStr := strings.TrimLeft(rest[1:], " \t")
+		if strings.HasPrefix(valStr, `"""`) || strings.HasPrefix(valStr, `'''`) {
+			delim := valStr[:3]
+			if d, _ := advanceTOMLState(valStr, "", 0); d != "" {
+				var sb strings.Builder
+				sb.WriteString(valStr)
+				for i+1 < end && d != "" {
+					i++
+					sb.WriteByte('\n')
+					sb.WriteString(lines[i])
+					d, _ = advanceTOMLState(lines[i], d, 0)
+				}
+				if d != "" {
+					return "", true, fmt.Errorf("clients: parse %s line %d: unterminated %s string", path, i+1, delim)
+				}
+				valStr = sb.String()
+			}
+		}
 		cmd, perr := parseTOMLStringValue(valStr)
 		if perr != nil {
 			return "", true, fmt.Errorf("clients: parse %s line %d: %w", path, i+1, perr)
@@ -423,10 +565,14 @@ func parseTOMLStringValue(s string) (string, error) {
 	}
 	var val, rem string
 	var err error
-	switch s[0] {
-	case '"':
+	switch {
+	case strings.HasPrefix(s, `"""`):
+		val, rem, err = parseTOMLMultilineBasicString(s)
+	case strings.HasPrefix(s, `'''`):
+		val, rem, err = parseTOMLMultilineLiteralString(s)
+	case s[0] == '"':
 		val, rem, err = parseTOMLBasicString(s)
-	case '\'':
+	case s[0] == '\'':
 		val, rem, err = parseTOMLLiteralString(s)
 	default:
 		return "", fmt.Errorf("expected quoted string, got %q", s)
@@ -439,6 +585,122 @@ func parseTOMLStringValue(s string) (string, error) {
 		return "", fmt.Errorf("unexpected trailing text %q", tail)
 	}
 	return val, nil
+}
+
+func parseTOMLMultilineBasicString(s string) (string, string, error) {
+	if !strings.HasPrefix(s, `"""`) {
+		return "", "", fmt.Errorf("expected opening \"\"\"")
+	}
+	i := 3
+	if i < len(s) && s[i] == '\r' && i+1 < len(s) && s[i+1] == '\n' {
+		i += 2
+	} else if i < len(s) && s[i] == '\n' {
+		i++
+	}
+	var sb strings.Builder
+	for i < len(s) {
+		if strings.HasPrefix(s[i:], `"""`) {
+			q := 0
+			for i+q < len(s) && s[i+q] == '"' {
+				q++
+			}
+			if q > 5 {
+				return "", "", fmt.Errorf("too many consecutive quotes in multiline basic string")
+			}
+			for range q - 3 {
+				sb.WriteByte('"')
+			}
+			return sb.String(), s[i+q:], nil
+		}
+		if s[i] == '\\' {
+			if i+1 >= len(s) {
+				return "", "", fmt.Errorf("unterminated escape")
+			}
+			// Line-ending backslash trims newline and following whitespace.
+			j := i + 1
+			for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
+				j++
+			}
+			if j < len(s) && (s[j] == '\n' || (s[j] == '\r' && j+1 < len(s) && s[j+1] == '\n')) {
+				for j < len(s) && (s[j] == ' ' || s[j] == '\t' || s[j] == '\r' || s[j] == '\n') {
+					j++
+				}
+				i = j
+				continue
+			}
+			r, next, err := parseTOMLEscape(s, i+1)
+			if err != nil {
+				return "", "", err
+			}
+			sb.WriteRune(r)
+			i = next
+			continue
+		}
+		sb.WriteByte(s[i])
+		i++
+	}
+	return "", "", fmt.Errorf("unterminated multiline basic string")
+}
+
+func parseTOMLMultilineLiteralString(s string) (string, string, error) {
+	if !strings.HasPrefix(s, `'''`) {
+		return "", "", fmt.Errorf("expected opening '''")
+	}
+	i := 3
+	if i < len(s) && s[i] == '\r' && i+1 < len(s) && s[i+1] == '\n' {
+		i += 2
+	} else if i < len(s) && s[i] == '\n' {
+		i++
+	}
+	start := i
+	for i < len(s) {
+		if strings.HasPrefix(s[i:], `'''`) {
+			q := 0
+			for i+q < len(s) && s[i+q] == '\'' {
+				q++
+			}
+			if q > 5 {
+				return "", "", fmt.Errorf("too many consecutive quotes in multiline literal string")
+			}
+			return s[start : i+q-3], s[i+q:], nil
+		}
+		i++
+	}
+	return "", "", fmt.Errorf("unterminated multiline literal string")
+}
+
+func parseTOMLEscape(s string, i int) (rune, int, error) {
+	switch s[i] {
+	case 'b':
+		return '\b', i + 1, nil
+	case 't':
+		return '\t', i + 1, nil
+	case 'n':
+		return '\n', i + 1, nil
+	case 'f':
+		return '\f', i + 1, nil
+	case 'r':
+		return '\r', i + 1, nil
+	case '"':
+		return '"', i + 1, nil
+	case '\\':
+		return '\\', i + 1, nil
+	case 'u', 'U':
+		n := 4
+		if s[i] == 'U' {
+			n = 8
+		}
+		if i+1+n > len(s) {
+			return 0, 0, fmt.Errorf("short unicode escape")
+		}
+		code, err := strconv.ParseUint(s[i+1:i+1+n], 16, 32)
+		if err != nil || !utf8.ValidRune(rune(code)) {
+			return 0, 0, fmt.Errorf("invalid unicode escape")
+		}
+		return rune(code), i + 1 + n, nil
+	default:
+		return 0, 0, fmt.Errorf("unknown escape \\%c", s[i])
+	}
 }
 
 func parseTOMLBasicString(s string) (string, string, error) {
@@ -455,46 +717,12 @@ func parseTOMLBasicString(s string) (string, string, error) {
 			if i+1 >= len(s) {
 				return "", "", fmt.Errorf("unterminated escape")
 			}
-			i++
-			switch s[i] {
-			case 'b':
-				sb.WriteByte('\b')
-				i++
-			case 't':
-				sb.WriteByte('\t')
-				i++
-			case 'n':
-				sb.WriteByte('\n')
-				i++
-			case 'f':
-				sb.WriteByte('\f')
-				i++
-			case 'r':
-				sb.WriteByte('\r')
-				i++
-			case '"':
-				sb.WriteByte('"')
-				i++
-			case '\\':
-				sb.WriteByte('\\')
-				i++
-			case 'u', 'U':
-				n := 4
-				if s[i] == 'U' {
-					n = 8
-				}
-				if i+1+n > len(s) {
-					return "", "", fmt.Errorf("short unicode escape")
-				}
-				code, err := strconv.ParseUint(s[i+1:i+1+n], 16, 32)
-				if err != nil || !utf8.ValidRune(rune(code)) {
-					return "", "", fmt.Errorf("invalid unicode escape")
-				}
-				sb.WriteRune(rune(code))
-				i += 1 + n
-			default:
-				return "", "", fmt.Errorf("unknown escape \\%c", s[i])
+			r, next, err := parseTOMLEscape(s, i+1)
+			if err != nil {
+				return "", "", err
 			}
+			sb.WriteRune(r)
+			i = next
 			continue
 		}
 		sb.WriteByte(c)
@@ -514,7 +742,7 @@ func parseTOMLLiteralString(s string) (string, string, error) {
 	return s[1 : 1+end], s[2+end:], nil
 }
 
-func advanceTOMLMultiline(line, delim string) string {
+func advanceTOMLState(line, delim string, bracketDepth int) (string, int) {
 	for i := 0; i < len(line); {
 		if delim != "" {
 			if delim == `"""` && line[i] == '\\' && i+1 < len(line) {
@@ -522,7 +750,16 @@ func advanceTOMLMultiline(line, delim string) string {
 				continue
 			}
 			if strings.HasPrefix(line[i:], delim) {
-				i += 3
+				q := 0
+				ch := delim[0]
+				for i+q < len(line) && line[i+q] == ch {
+					q++
+				}
+				if q <= 5 {
+					i += q
+				} else {
+					i += 3
+				}
 				delim = ""
 				continue
 			}
@@ -531,7 +768,7 @@ func advanceTOMLMultiline(line, delim string) string {
 		}
 		switch {
 		case line[i] == '#':
-			return ""
+			return "", bracketDepth
 		case strings.HasPrefix(line[i:], `"""`):
 			delim = `"""`
 			i += 3
@@ -559,9 +796,17 @@ func advanceTOMLMultiline(line, delim string) string {
 			if i < len(line) {
 				i++
 			}
+		case line[i] == '[':
+			bracketDepth++
+			i++
+		case line[i] == ']':
+			if bracketDepth > 0 {
+				bracketDepth--
+			}
+			i++
 		default:
 			i++
 		}
 	}
-	return delim
+	return delim, bracketDepth
 }

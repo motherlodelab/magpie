@@ -60,23 +60,43 @@ nfpms:
       - deb
       - rpm
     bindir: /usr/bin
-    contents:
-      - src: completions/magpie.bash
-        dst: /usr/share/bash-completion/completions/magpie
-        file_info:
-          mode: 0644
-      - src: completions/_magpie
-        dst: /usr/share/zsh/site-functions/_magpie
-        file_info:
-          mode: 0644
-      - src: completions/magpie.fish
-        dst: /usr/share/fish/vendor_completions.d/magpie.fish
-        file_info:
-          mode: 0644
-      - src: LICENSE
-        dst: /usr/share/doc/magpie/LICENSE
-        file_info:
-          mode: 0644
+    overrides:
+      deb:
+        contents:
+          - src: completions/magpie.bash
+            dst: /usr/share/bash-completion/completions/magpie
+            file_info:
+              mode: 0644
+          - src: completions/_magpie
+            dst: /usr/share/zsh/vendor-completions/_magpie
+            file_info:
+              mode: 0644
+          - src: completions/magpie.fish
+            dst: /usr/share/fish/vendor_completions.d/magpie.fish
+            file_info:
+              mode: 0644
+          - src: LICENSE
+            dst: /usr/share/doc/magpie/LICENSE
+            file_info:
+              mode: 0644
+      rpm:
+        contents:
+          - src: completions/magpie.bash
+            dst: /usr/share/bash-completion/completions/magpie
+            file_info:
+              mode: 0644
+          - src: completions/_magpie
+            dst: /usr/share/zsh/site-functions/_magpie
+            file_info:
+              mode: 0644
+          - src: completions/magpie.fish
+            dst: /usr/share/fish/vendor_completions.d/magpie.fish
+            file_info:
+              mode: 0644
+          - src: LICENSE
+            dst: /usr/share/doc/magpie/LICENSE
+            file_info:
+              mode: 0644
 
 homebrew_casks:
   - name: magpie
@@ -94,7 +114,13 @@ homebrew_casks:
       bash: completions/magpie.bash
       zsh: completions/_magpie
       fish: completions/magpie.fish
-    skip_upload: auto
+    hooks:
+      post:
+        install_steps: |
+          if OS.mac? && File.executable?("/usr/bin/xattr")
+            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/magpie"]
+          end
+    skip_upload: '{{ if index .Env "HOMEBREW_TAP_TOKEN" }}auto{{ else }}true{{ end }}'
 
 scoops:
   - name: magpie
@@ -108,7 +134,7 @@ scoops:
     homepage: https://magpiescraper.com
     description: Fast, single-binary web scraper for humans and agents
     license: AGPL-3.0-or-later
-    skip_upload: auto
+    skip_upload: '{{ if index .Env "SCOOP_BUCKET_TOKEN" }}auto{{ else }}true{{ end }}'
 
 winget:
   - name: magpie

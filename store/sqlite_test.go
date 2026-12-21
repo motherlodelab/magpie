@@ -846,4 +846,10 @@ func TestQuickCheck(t *testing.T) {
 	if err := db.QuickCheck(); err != nil {
 		t.Fatalf("QuickCheck() on healthy DB = %v, want nil", err)
 	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close() = %v", err)
+	}
+	if err := db.QuickCheck(); err == nil {
+		t.Fatal("QuickCheck() on closed DB = nil, want error")
+	}
 }

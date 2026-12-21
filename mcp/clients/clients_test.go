@@ -65,9 +65,9 @@ func TestConfigPath_AllTenClients(t *testing.T) {
 		{"cursor", filepath.Join(d.Home, ".cursor", "mcp.json"), FormatJSON, "mcpServers", false},
 		{"windsurf", filepath.Join(d.Home, ".codeium", "windsurf", "mcp_config.json"), FormatJSON, "mcpServers", false},
 		{"vscode", filepath.Join(d.CWD, ".vscode", "mcp.json"), FormatJSON, "servers", true},
-		{"zed", filepath.Join(d.ConfigDir, "zed", "settings.json"), FormatJSON, "context_servers", false},
+		{"zed", filepath.Join(xdgConfigDir(d), "zed", "settings.json"), FormatJSON, "context_servers", false},
 		{"cline", filepath.Join(d.ConfigDir, "Code", "User", "globalStorage", "saoudrizwan.claude-dev", "settings", "cline_mcp_settings.json"), FormatJSON, "mcpServers", false},
-		{"opencode", filepath.Join(d.ConfigDir, "opencode", "opencode.json"), FormatJSON, "mcp", false},
+		{"opencode", filepath.Join(xdgConfigDir(d), "opencode", "opencode.json"), FormatJSON, "mcp", false},
 		{"pi", filepath.Join(d.Home, ".pi", "agent", "mcp.json"), FormatJSON, "mcpServers", false},
 		{"codex", filepath.Join(d.Home, ".codex", "config.toml"), FormatTOML, "mcp_servers", false},
 	}
@@ -839,12 +839,312 @@ func TestDetect_OnlyInstalledGlobalClients(t *testing.T) {
 	for _, absent := range []string{
 		filepath.Join(d.ConfigDir, "Claude"),
 		filepath.Join(d.Home, ".codeium"),
-		filepath.Join(d.ConfigDir, "zed"),
-		filepath.Join(d.ConfigDir, "opencode"),
+		filepath.Join(xdgConfigDir(d), "zed"),
+		filepath.Join(xdgConfigDir(d), "opencode"),
 		filepath.Join(d.Home, ".codex"),
 	} {
 		if _, err := os.Stat(absent); !os.IsNotExist(err) {
 			t.Errorf("Detect created %s (stat err %v)", absent, err)
 		}
 	}
+}
+
+func TestXDGConfigDir_DarwinAndNonDarwin(t *testing.T) {
+	d := testDirs(t)
+
+	t.Run("darwin_default_home_dot_config", func(t *testing.T) {
+		t.Setenv("XDG_CONFIG_HOME", "")
+		got := xdgConfigDirForOS("darwin", d)
+		want := filepath.Join(d.Home, ".config")
+		if got != want {
+			t.Fatalf("darwin default = %q, want %q", got, want)
+		}
+		// Zed and OpenCode on macOS resolve under ~/.config, not ~/Library/Application Support.
+		if zed := filepath.Join(got, "zed", "settings.json"); zed != filepath.Join(d.Home, ".config", "zed", "settings.json") {
+			t.Errorf("unexpected zed darwin path %q", zed)
+		}
+		if oc := filepath.Join(got, "opencode", "opencode.json"); oc != filepath.Join(d.Home, ".config", "opencode", "opencode.json") {
+			t.Errorf("unexpected opencode darwin path %q", oc)
+		}
+	})
+
+	t.Run("darwin_respects_xdg_config_home", func(t *testing.T) {
+		custom := filepath.Join(t.TempDir(), "custom-xdg")
+		t.Setenv("XDG_CONFIG_HOME", custom)
+		if got := xdgConfigDirForOS("darwin", d); got != custom {
+			t.Fatalf("darwin XDG_CONFIG_HOME = %q, want %q", got, custom)
+		}
+	})
+
+	t.Run("linux_and_windows_use_config_dir", func(t *testing.T) {
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "ignored"))
+		for _, goos := range []string{"linux", "windows"} {
+			if got := xdgConfigDirForOS(goos, d); got != d.ConfigDir {
+				t.Errorf("%s = %q, want %q", goos, got, d.ConfigDir)
+			}
+		}
+	})
+}
+
+func TestMergeKey_EmptyAndWhitespaceJSONFile(t *testing.T) {
+	t.Parallel()
+	spec, _ := Lookup("cursor")
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"empty", ""},
+		{"whitespace", "  \n\t \r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "mcp.json")
+			writeConfig(t, path, tc.body)
+
+			// CheckConfig treats empty/whitespace JSON as not configured.
+			if cmd, configured, err := CheckConfig(spec, path, "magpie"); err != nil || configured || cmd != "" {
+				t.Fatalf("CheckConfig = (%q, %v, %v), want (\"\", false, nil)", cmd, configured, err)
+			}
+
+			// MergeKey treats empty/whitespace JSON as fresh {}.
+			if err := WriteStdio(spec, path, "magpie", "/opt/magpie"); err != nil {
+				t.Fatalf("WriteStdio on %s JSON: %v", tc.name, err)
+			}
+			gotCmd, configured, err := CheckConfig(spec, path, "magpie")
+			if err != nil || !configured || gotCmd != "/opt/magpie" {
+				t.Errorf("CheckConfig after write = (%q, %v, %v), want (/opt/magpie, true, nil)", gotCmd, configured, err)
+			}
+		})
+	}
+}
+
+func TestMergeTOML_EdgeCases(t *testing.T) {
+	t.Parallel()
+	codexSpec, _ := Lookup("codex")
+
+	t.Run("preserves_crlf_line_endings", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "config.toml")
+		original := "model = \"o3\"\r\n\r\n[mcp_servers.other]\r\ncommand = \"/usr/bin/other\"\r\n"
+		if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Append preserves CRLF.
+		if err := WriteStdio(codexSpec, path, "magpie", "/opt/magpie"); err != nil {
+			t.Fatalf("append CRLF: %v", err)
+		}
+		afterAppend, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(afterAppend, []byte("[mcp_servers.magpie]\r\ncommand = \"/opt/magpie\"\r\nargs = [\"serve\"]\r\n")) {
+			t.Errorf("append lost CRLF:\n%q", afterAppend)
+		}
+		// Ensure no bare LF exists.
+		if bytes.Contains(bytes.ReplaceAll(afterAppend, []byte("\r\n"), nil), []byte("\n")) {
+			t.Errorf("append introduced bare LF:\n%q", afterAppend)
+		}
+
+		// Replace in place preserves CRLF.
+		if err := WriteStdio(codexSpec, path, "magpie", "/new/magpie"); err != nil {
+			t.Fatalf("replace CRLF: %v", err)
+		}
+		afterReplace, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(afterReplace, []byte("[mcp_servers.magpie]\r\ncommand = \"/new/magpie\"\r\nargs = [\"serve\"]\r\n")) {
+			t.Errorf("replace lost CRLF:\n%q", afterReplace)
+		}
+		if bytes.Contains(bytes.ReplaceAll(afterReplace, []byte("\r\n"), nil), []byte("\n")) {
+			t.Errorf("replace introduced bare LF:\n%q", afterReplace)
+		}
+	})
+
+	t.Run("replace_preserves_next_table_header_comment", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "config.toml")
+		original := `[mcp_servers.magpie]
+command = "/old/magpie"
+args = ["old"]
+
+# Important comment for the next table
+# Second comment line
+[mcp_servers.after]
+command = "/usr/bin/after"
+`
+		if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteStdio(codexSpec, path, "magpie", "/fresh/magpie"); err != nil {
+			t.Fatalf("WriteStdio: %v", err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := `[mcp_servers.magpie]
+command = "/fresh/magpie"
+args = ["serve"]
+
+# Important comment for the next table
+# Second comment line
+[mcp_servers.after]
+command = "/usr/bin/after"
+`
+		if string(got) != want {
+			t.Errorf("got:\n%s\nwant:\n%s", got, want)
+		}
+	})
+
+	t.Run("dotted_section_formatted_segment_by_segment", func(t *testing.T) {
+		t.Parallel()
+		block, err := FormatTOMLSection("tools.mcp_servers", "magpie", map[string]any{
+			"command": "/opt/magpie",
+			"args":    []string{"serve"},
+		})
+		if err != nil {
+			t.Fatalf("FormatTOMLSection: %v", err)
+		}
+		if !strings.HasPrefix(block, "[tools.mcp_servers.magpie]\n") {
+			t.Errorf("got header:\n%s\nwant [tools.mcp_servers.magpie]", block)
+		}
+
+		// Round-trip via MergeTOML + readTOMLCommand on dotted section.
+		path := filepath.Join(t.TempDir(), "config.toml")
+		if err := MergeTOML(path, "tools.mcp_servers", "magpie", map[string]any{"command": "/opt/magpie"}); err != nil {
+			t.Fatalf("MergeTOML dotted 1: %v", err)
+		}
+		if err := MergeTOML(path, "tools.mcp_servers", "magpie", map[string]any{"command": "/new/magpie"}); err != nil {
+			t.Fatalf("MergeTOML dotted 2: %v", err)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(string(raw), "[tools.mcp_servers.magpie]") != 1 {
+			t.Errorf("expected single [tools.mcp_servers.magpie], got:\n%s", raw)
+		}
+		cmd, configured, err := readTOMLCommand(path, raw, "tools.mcp_servers", "magpie")
+		if err != nil || !configured || cmd != "/new/magpie" {
+			t.Errorf("readTOMLCommand = (%q, %v, %v), want (/new/magpie, true, nil)", cmd, configured, err)
+		}
+	})
+
+	t.Run("multiline_nested_array_not_misparsed_as_header", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "config.toml")
+		original := `matrix = [
+  [1, 2],
+  [3, 4],
+]
+
+[mcp_servers.other]
+command = "/usr/bin/other"
+`
+		if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteStdio(codexSpec, path, "magpie", "/opt/magpie"); err != nil {
+			t.Fatalf("WriteStdio with nested multiline array: %v", err)
+		}
+		gotExe, configured, err := CheckConfig(codexSpec, path, "magpie")
+		if err != nil || !configured || gotExe != "/opt/magpie" {
+			t.Errorf("CheckConfig = (%q, %v, %v), want (/opt/magpie, true, nil)", gotExe, configured, err)
+		}
+	})
+
+	t.Run("json_number_validation", func(t *testing.T) {
+		t.Parallel()
+		for _, valid := range []json.Number{"42", "-7", "3.14", "1e5"} {
+			if got, err := formatTOMLValue(valid); err != nil || got != string(valid) {
+				t.Errorf("formatTOMLValue(%q) = (%q, %v), want (%q, nil)", valid, got, err, valid)
+			}
+		}
+		for _, bad := range []json.Number{"not-a-number", "1\n[evil]", "NaN", "Inf", "", "0x1p2"} {
+			if got, err := formatTOMLValue(bad); err == nil {
+				t.Errorf("formatTOMLValue(%q) = %q, nil; want error", bad, got)
+			}
+		}
+	})
+
+	t.Run("triple_quoted_toml_string_values", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name string
+			body string
+			want string
+		}{
+			{
+				"single_line_triple_basic",
+				"[mcp_servers.magpie]\ncommand = \"\"\"/opt/magpie\"\"\"\n",
+				"/opt/magpie",
+			},
+			{
+				"single_line_triple_literal",
+				"[mcp_servers.magpie]\ncommand = '''C:\\Program Files\\magpie.exe'''\n",
+				`C:\Program Files\magpie.exe`,
+			},
+			{
+				"multiline_triple_basic",
+				"[mcp_servers.magpie]\ncommand = \"\"\"\n/opt/magpie\"\"\"\n",
+				"/opt/magpie",
+			},
+			{
+				"multiline_triple_literal",
+				"[mcp_servers.magpie]\ncommand = '''\n/opt/magpie'''\n",
+				"/opt/magpie",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				path := filepath.Join(t.TempDir(), "config.toml")
+				writeConfig(t, path, tc.body)
+				got, configured, err := CheckConfig(codexSpec, path, "magpie")
+				if err != nil || !configured || got != tc.want {
+					t.Errorf("CheckConfig = (%q, %v, %v), want (%q, true, nil)", got, configured, err, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("conflicting_dotted_and_inline_definitions_rejected", func(t *testing.T) {
+		t.Parallel()
+		conflicts := []struct {
+			name string
+			body string
+		}{
+			{"top_level_dotted", "mcp_servers.magpie.command = \"/old/magpie\"\n"},
+			{"top_level_inline_entry", "mcp_servers.magpie = { command = \"/old/magpie\", args = [\"serve\"] }\n"},
+			{"top_level_inline_section", "mcp_servers = { magpie = { command = \"/old/magpie\" } }\n"},
+			{"under_section_inline", "[mcp_servers]\nmagpie = { command = \"/old/magpie\", args = [\"serve\"] }\n"},
+			{"under_section_dotted", "[mcp_servers]\nmagpie.command = \"/old/magpie\"\n"},
+			{"array_of_tables", "[[mcp_servers.magpie]]\ncommand = \"/old/magpie\"\n"},
+		}
+		for _, tc := range conflicts {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				path := filepath.Join(t.TempDir(), "config.toml")
+				writeConfig(t, path, tc.body)
+				if err := WriteStdio(codexSpec, path, "magpie", "/opt/magpie"); err == nil {
+					t.Fatalf("want conflict error for %s, got nil", tc.name)
+				}
+				after, err := os.ReadFile(path)
+				if err != nil || string(after) != tc.body {
+					t.Fatalf("file modified on conflict: %q", after)
+				}
+				if _, err := os.Stat(path + ".magpie.bak"); !os.IsNotExist(err) {
+					t.Errorf("backup written on conflict")
+				}
+			})
+		}
+
+		// Vacuity guard: sibling dotted key under mcp_servers does NOT conflict.
+		path := filepath.Join(t.TempDir(), "config.toml")
+		writeConfig(t, path, "[mcp_servers]\nother = { command = \"/usr/bin/other\" }\n")
+		if err := WriteStdio(codexSpec, path, "magpie", "/opt/magpie"); err != nil {
+			t.Fatalf("sibling inline entry should not conflict: %v", err)
+		}
+	})
 }

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/motherlodelab/magpie/clean"
+	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/crawl"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
@@ -39,6 +40,7 @@ func TestExitCode(t *testing.T) {
 		{"private address", fmt.Errorf("fetch: %w", fetch.ErrPrivateAddress), 2},
 		{"vertical mismatch", fmt.Errorf("scrape: vertical reddit: %w", vertical.ErrURLMismatch), 2},
 		{"sitemap-only empty", fmt.Errorf("crawl: %w", crawl.ErrSitemapOnlyEmpty), 3},
+		{"invalid config", fmt.Errorf("config: %w", config.ErrInvalid), 2},
 		{"usage cmdError", fail(3, "crawl: no records extracted"), 3},
 	}
 	for _, tt := range tests {

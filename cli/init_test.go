@@ -222,6 +222,7 @@ func TestInit_MutualExclusion(t *testing.T) {
 		{"init", "--client", "cursor", "--check"},
 		{"init", "--all", "--check"},
 		{"init", "--client", "cursor", "--all", "--check"},
+		{"init", "--check", "--dry-run"},
 	}
 	for _, args := range cases {
 		t.Run(strings.Join(args[1:], "_"), func(t *testing.T) {
@@ -504,6 +505,105 @@ func TestInit_Check_HealthyAndBroken(t *testing.T) {
 		}
 		if !strings.Contains(out, "FAIL cursor") {
 			t.Errorf("stdout missing 'FAIL cursor':\n%s", out)
+		}
+	})
+
+	t.Run("zed_jsonc_skipped_not_broken", func(t *testing.T) {
+		d := clients.Dirs{CWD: t.TempDir(), Home: t.TempDir(), ConfigDir: t.TempDir()}
+		withInitDirs(t, d)
+
+		zedSpec, _ := clients.Lookup("zed")
+		zedPath := zedSpec.Path(d)
+		if err := os.MkdirAll(filepath.Dir(zedPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(zedPath, []byte("{\n  // Zed JSONC comment\n  \"theme\": \"One Dark\"\n}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		resetGlobals()
+		root := rootCmd()
+		root.SetArgs([]string{"init", "--check"})
+		var runErr error
+		out, _ := captureOutput(t, func() {
+			runErr = root.Execute()
+		})
+		if runErr != nil {
+			t.Fatalf("init --check with Zed JSONC failed: %v\nstdout:\n%s", runErr, out)
+		}
+		if !strings.Contains(out, "SKIP zed") || !strings.Contains(out, "JSONC comments (manual config)") {
+			t.Errorf("stdout missing SKIP zed JSONC line:\n%s", out)
+		}
+		if strings.Contains(out, "FAIL zed") {
+			t.Errorf("stdout must not FAIL zed on JSONC:\n%s", out)
+		}
+	})
+
+	t.Run("path_command_magpie_ok", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("posix executable script in PATH")
+		}
+		d := clients.Dirs{CWD: t.TempDir(), Home: t.TempDir(), ConfigDir: t.TempDir()}
+		withInitDirs(t, d)
+
+		binDir := t.TempDir()
+		fakeMagpie := filepath.Join(binDir, "magpie")
+		if err := os.WriteFile(fakeMagpie, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		cursorDir := filepath.Join(d.Home, ".cursor")
+		if err := os.MkdirAll(cursorDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cursorSpec, _ := clients.Lookup("cursor")
+		if err := clients.WriteStdio(cursorSpec, cursorSpec.Path(d), "magpie", "magpie"); err != nil {
+			t.Fatal(err)
+		}
+
+		resetGlobals()
+		root := rootCmd()
+		root.SetArgs([]string{"init", "--check"})
+		var runErr error
+		out, _ := captureOutput(t, func() {
+			runErr = root.Execute()
+		})
+		if runErr != nil {
+			t.Fatalf("init --check with bare PATH command failed: %v\nstdout:\n%s", runErr, out)
+		}
+		if !strings.Contains(out, "OK   cursor") || !strings.Contains(out, ": magpie") {
+			t.Errorf("stdout missing OK cursor for PATH command:\n%s", out)
+		}
+	})
+
+	t.Run("http_url_entry_ok", func(t *testing.T) {
+		d := clients.Dirs{CWD: t.TempDir(), Home: t.TempDir(), ConfigDir: t.TempDir()}
+		withInitDirs(t, d)
+
+		cursorDir := filepath.Join(d.Home, ".cursor")
+		if err := os.MkdirAll(cursorDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cursorSpec, _ := clients.Lookup("cursor")
+		if err := clients.Merge(cursorSpec.Path(d), "magpie", map[string]any{
+			"url": "http://127.0.0.1:8080/mcp",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		resetGlobals()
+		root := rootCmd()
+		root.SetArgs([]string{"init", "--check"})
+		var runErr error
+		out, _ := captureOutput(t, func() {
+			runErr = root.Execute()
+		})
+		if runErr != nil {
+			t.Fatalf("init --check with HTTP URL entry failed: %v\nstdout:\n%s", runErr, out)
+		}
+		if !strings.Contains(out, "OK   cursor") || !strings.Contains(out, ": http") {
+			t.Errorf("stdout missing OK cursor http:\n%s", out)
 		}
 	})
 }

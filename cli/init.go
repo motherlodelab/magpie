@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"runtime"
 	"strings"
 
 	magpiemcp "github.com/motherlodelab/magpie/mcp"
@@ -90,6 +89,9 @@ func runInit(ctx context.Context, o initOptions) error {
 	}
 	if modes > 1 {
 		return fail(2, "init: --client, --all, and --check are mutually exclusive")
+	}
+	if o.Check && o.DryRun {
+		return fail(2, "init: --check and --dry-run cannot be combined")
 	}
 
 	switch {
@@ -200,6 +202,15 @@ func runInitCheck(ctx context.Context) error {
 		path := spec.Path(d)
 		exePath, configured, err := clients.CheckConfig(spec, path, "magpie")
 		if err != nil {
+			if errors.Is(err, clients.ErrJSONC) {
+				fmt.Printf("SKIP %s (%s): JSONC comments (manual config)\n", spec.ID, path)
+				continue
+			}
+			if configured && spec.Format == clients.FormatJSON && hasHTTPURL(path, spec.RootKey, "magpie") {
+				configuredCount++
+				fmt.Printf("OK   %s (%s): http\n", spec.ID, path)
+				continue
+			}
 			fmt.Printf("FAIL %s (%s): %v\n", spec.ID, path, err)
 			broken = true
 			continue
@@ -232,20 +243,6 @@ func runInitCheck(ctx context.Context) error {
 
 	if broken {
 		return fail(1, "init: check failed")
-	}
-	return nil
-}
-
-func checkExecutable(path string) error {
-	fi, err := os.Stat(path)
-	if err != nil {
-		return fmt.Errorf("binary %q not found: %w", path, err)
-	}
-	if fi.IsDir() {
-		return fmt.Errorf("binary %q is a directory", path)
-	}
-	if runtime.GOOS != "windows" && fi.Mode().Perm()&0o111 == 0 {
-		return fmt.Errorf("binary %q is not executable (mode %04o)", path, fi.Mode().Perm())
 	}
 	return nil
 }

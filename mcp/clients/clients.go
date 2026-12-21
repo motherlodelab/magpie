@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -186,7 +187,7 @@ var registry = []Spec{
 		ID:      "zed",
 		Format:  FormatJSON,
 		RootKey: "context_servers",
-		pathFn:  func(d Dirs) string { return filepath.Join(d.ConfigDir, "zed", "settings.json") },
+		pathFn:  func(d Dirs) string { return filepath.Join(xdgConfigDir(d), "zed", "settings.json") },
 		stdioEntry: func(exe string) any {
 			return zedEntry{Command: zedCommand{Path: exe, Args: []string{"serve"}}}
 		},
@@ -206,7 +207,7 @@ var registry = []Spec{
 		ID:      "opencode",
 		Format:  FormatJSON,
 		RootKey: "mcp",
-		pathFn:  func(d Dirs) string { return filepath.Join(d.ConfigDir, "opencode", "opencode.json") },
+		pathFn:  func(d Dirs) string { return filepath.Join(xdgConfigDir(d), "opencode", "opencode.json") },
 		stdioEntry: func(exe string) any {
 			return opencodeEntry{Type: "local", Command: []string{exe, "serve"}, Enabled: true}
 		},
@@ -229,6 +230,22 @@ var registry = []Spec{
 			return map[string]any{"command": exe, "args": []string{"serve"}}
 		},
 	},
+}
+
+// xdgConfigDir resolves the XDG config root used by tools like Zed and OpenCode.
+// On macOS they use $XDG_CONFIG_HOME or ~/.config rather than ~/Library/Application Support.
+func xdgConfigDir(d Dirs) string {
+	return xdgConfigDirForOS(runtime.GOOS, d)
+}
+
+func xdgConfigDirForOS(goos string, d Dirs) string {
+	if goos == "darwin" {
+		if v := os.Getenv("XDG_CONFIG_HOME"); v != "" {
+			return v
+		}
+		return filepath.Join(d.Home, ".config")
+	}
+	return d.ConfigDir
 }
 
 // UserDirs is the real environment: working dir, home, OS config dir.
@@ -417,6 +434,9 @@ func CheckConfig(spec Spec, path, name string) (exePath string, configured bool,
 }
 
 func decodeJSONConfig(path string, raw []byte) (map[string]any, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, nil
+	}
 	var cfg map[string]any
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	// UseNumber keeps the user config's number literals verbatim on the

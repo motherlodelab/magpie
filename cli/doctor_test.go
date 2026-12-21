@@ -392,6 +392,11 @@ func TestDoctor_CLICommandWiring(t *testing.T) {
 	t.Setenv("MAGPIE_PROXY_STRATEGY", "")
 
 	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("HOME", filepath.Join(dir, "home"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "xdg-config"))
+	t.Setenv("APPDATA", "")
+
 	cfgPath := filepath.Join(dir, "config.yaml")
 	dbPath := filepath.Join(dir, "cache.db")
 	if err := os.WriteFile(cfgPath, []byte("extract_provider: ollama\n"), 0o600); err != nil {
@@ -435,5 +440,65 @@ func TestDoctor_CLICommandWiring(t *testing.T) {
 	}
 	if stderr.Len() == 0 {
 		t.Error("expected error output on stderr when doctor fails")
+	}
+}
+
+func TestDoctor_ZedJSONCIsOKNotWarn(t *testing.T) {
+	t.Setenv("MAGPIE_ANTHROPIC_API_KEY", "")
+	t.Setenv("MAGPIE_API_KEY", "")
+
+	var out bytes.Buffer
+	deps, _ := newHealthyDoctorDeps(t, &out)
+	dirs, err := deps.mcpDirs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	zedSpec, ok := clients.Lookup("zed")
+	if !ok {
+		t.Fatal("zed spec missing")
+	}
+	zedPath := zedSpec.Path(dirs)
+	if err := os.MkdirAll(filepath.Dir(zedPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(zedPath, []byte("{\n  // Zed comment\n  \"theme\": \"One Dark\"\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := runDoctor(deps, true); err != nil {
+		t.Fatalf("runDoctor error = %v", err)
+	}
+	checks := decodeDoctorChecks(t, out.String())
+	c := findCheck(t, checks, "mcp_clients")
+	if c.Status != "ok" {
+		t.Errorf("mcp_clients with Zed JSONC = %+v, want status ok (not warn/fail)", c)
+	}
+	if strings.Contains(c.Fix, "magpie init --client zed") {
+		t.Errorf("mcp_clients must not suggest magpie init --client zed on JSONC: %+v", c)
+	}
+}
+
+func TestDoctor_ConfigCommentAPIKeyNotWarn(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("posix perms only")
+	}
+	t.Setenv("MAGPIE_ANTHROPIC_API_KEY", "")
+	t.Setenv("MAGPIE_API_KEY", "")
+
+	var out bytes.Buffer
+	deps, _ := newHealthyDoctorDeps(t, &out)
+	if err := os.WriteFile(deps.cfgPath, []byte("# api_key: sk-commented-out\nextract_provider: anthropic\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(deps.cfgPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := runDoctor(deps, true); err != nil {
+		t.Fatalf("runDoctor error = %v", err)
+	}
+	checks := decodeDoctorChecks(t, out.String())
+	if c := findCheck(t, checks, "config"); c.Status != "ok" {
+		t.Errorf("commented # api_key should not warn: %+v", c)
 	}
 }

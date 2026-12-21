@@ -254,8 +254,13 @@ func applyKey(c *Config, key, value string) error {
 			return fmt.Errorf("%w: serve_transport %q must be stdio|http", ErrInvalid, value)
 		}
 	case "serve_addr":
-		if _, _, err := net.SplitHostPort(value); err != nil {
+		_, port, err := net.SplitHostPort(value)
+		if err != nil {
 			return fmt.Errorf("%w: serve_addr %q: %v", ErrInvalid, value, err)
+		}
+		p, perr := strconv.Atoi(port)
+		if perr != nil || p < 0 || p > 65535 {
+			return fmt.Errorf("%w: serve_addr %q: port %q must be 0-65535", ErrInvalid, value, port)
 		}
 		c.ServeAddr = value
 	case "exporter_cmd":
@@ -349,7 +354,7 @@ func syncMappingFields(root *yaml.Node, before, after Config, forceKey string) {
 		setMappingScalar(root, "cache_db", "!!str", after.CacheDB)
 	}
 	if after.MaxCost != before.MaxCost || forceKey == "max_cost" {
-		setMappingScalar(root, "max_cost", "!!float", strconv.FormatFloat(after.MaxCost, 'g', -1, 64))
+		setMappingScalar(root, "max_cost", "", strconv.FormatFloat(after.MaxCost, 'g', -1, 64))
 	}
 	if after.NoCache != before.NoCache || forceKey == "no_cache" {
 		setMappingScalar(root, "no_cache", "!!bool", strconv.FormatBool(after.NoCache))
@@ -662,6 +667,7 @@ func (c Config) Redacted() map[string]any {
 		"format":           c.Format,
 		"cache_db":         c.CacheDB,
 		"max_cost":         c.MaxCost,
+		"no_cache":         c.NoCache,
 		"serve_transport":  c.ServeTransport,
 		"serve_addr":       c.ServeAddr,
 		"exporter_cmd":     c.ExporterCmd,

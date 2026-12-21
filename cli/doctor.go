@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/motherlodelab/magpie/store"
 
 	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
 )
 
 type doctorCheck struct {
@@ -249,7 +251,7 @@ func checkConfig(deps doctorDeps) (doctorCheck, config.Config) {
 	}
 	applyOverrides(&cfg)
 
-	if fi.Mode().Perm()&0o077 != 0 && strings.Contains(string(raw), "api_key") {
+	if runtime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0 && hasYAMLAPIKey(raw) {
 		return doctorCheck{
 			Name:   "config",
 			Status: "warn",
@@ -460,6 +462,7 @@ func checkMCPClients(deps doctorDeps) doctorCheck {
 	}
 
 	var okClients []string
+	var skippedJSONC []string
 	var issues []string
 	var brokenNames []string
 
@@ -477,6 +480,10 @@ func checkMCPClients(deps doctorDeps) doctorCheck {
 			continue
 		}
 		if err != nil {
+			if errors.Is(err, clients.ErrJSONC) {
+				skippedJSONC = append(skippedJSONC, t.Name)
+				continue
+			}
 			if configured && spec.Format == clients.FormatJSON && hasHTTPURL(t.Path, spec.RootKey, "magpie") {
 				okClients = append(okClients, t.Name+" (http)")
 				continue
@@ -498,6 +505,9 @@ func checkMCPClients(deps doctorDeps) doctorCheck {
 		if len(okClients) > 0 {
 			detail += fmt.Sprintf(" (ok: %s)", strings.Join(okClients, ", "))
 		}
+		if len(skippedJSONC) > 0 {
+			detail += fmt.Sprintf(" (skipped JSONC: %s)", strings.Join(skippedJSONC, ", "))
+		}
 		fix := "fix the MCP client config or re-run `magpie init --client <name>`"
 		if len(brokenNames) > 0 {
 			fix = fmt.Sprintf("re-run `magpie init --client %s`", brokenNames[0])
@@ -510,10 +520,21 @@ func checkMCPClients(deps doctorDeps) doctorCheck {
 		}
 	}
 	if len(okClients) > 0 {
+		detail := fmt.Sprintf("configured: %s", strings.Join(okClients, ", "))
+		if len(skippedJSONC) > 0 {
+			detail += fmt.Sprintf(" (skipped JSONC: %s)", strings.Join(skippedJSONC, ", "))
+		}
 		return doctorCheck{
 			Name:   "mcp_clients",
 			Status: "ok",
-			Detail: fmt.Sprintf("configured: %s", strings.Join(okClients, ", ")),
+			Detail: detail,
+		}
+	}
+	if len(skippedJSONC) > 0 {
+		return doctorCheck{
+			Name:   "mcp_clients",
+			Status: "ok",
+			Detail: fmt.Sprintf("none configured (skipped JSONC: %s)", strings.Join(skippedJSONC, ", ")),
 		}
 	}
 	return doctorCheck{
@@ -521,6 +542,41 @@ func checkMCPClients(deps doctorDeps) doctorCheck {
 		Status: "ok",
 		Detail: "none configured",
 	}
+}
+
+func hasYAMLAPIKey(raw []byte) bool {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return false
+	}
+	return nodeHasAPIKey(&doc)
+}
+
+func nodeHasAPIKey(n *yaml.Node) bool {
+	if n == nil {
+		return false
+	}
+	if n.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k := strings.ToLower(strings.TrimSpace(n.Content[i].Value))
+			if k == "api_key" || strings.HasSuffix(k, "_api_key") {
+				v := n.Content[i+1]
+				if v.Kind == yaml.ScalarNode && v.Tag != "!!null" && strings.TrimSpace(v.Value) != "" {
+					return true
+				}
+			}
+			if nodeHasAPIKey(n.Content[i+1]) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, c := range n.Content {
+		if nodeHasAPIKey(c) {
+			return true
+		}
+	}
+	return false
 }
 
 func hasHTTPURL(path, rootKey, name string) bool {
@@ -538,17 +594,26 @@ func hasHTTPURL(path, rootKey, name string) bool {
 	return strings.TrimSpace(u) != ""
 }
 
-func executableExists(cmd string) bool {
+func checkExecutable(cmd string) error {
 	if strings.ContainsRune(cmd, os.PathSeparator) || strings.ContainsRune(cmd, '/') {
 		fi, err := os.Stat(cmd)
-		if err != nil || fi.IsDir() {
-			return false
+		if err != nil {
+			return fmt.Errorf("binary %q not found: %w", cmd, err)
 		}
-		if runtime.GOOS == "windows" {
-			return true
+		if fi.IsDir() {
+			return fmt.Errorf("binary %q is a directory", cmd)
 		}
-		return fi.Mode().Perm()&0o111 != 0
+		if runtime.GOOS != "windows" && fi.Mode().Perm()&0o111 == 0 {
+			return fmt.Errorf("binary %q is not executable (mode %04o)", cmd, fi.Mode().Perm())
+		}
+		return nil
 	}
-	_, err := exec.LookPath(cmd)
-	return err == nil
+	if _, err := exec.LookPath(cmd); err != nil {
+		return fmt.Errorf("binary %q not found in PATH: %w", cmd, err)
+	}
+	return nil
+}
+
+func executableExists(cmd string) bool {
+	return checkExecutable(cmd) == nil
 }

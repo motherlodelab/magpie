@@ -435,7 +435,7 @@ func TestConfigShow_HasPhase3Keys(t *testing.T) {
 		t.Fatal(err)
 	}
 	red := cfg.Redacted()
-	for _, k := range []string{"serve_transport", "serve_addr", "exporter_cmd"} {
+	for _, k := range []string{"serve_transport", "serve_addr", "exporter_cmd", "no_cache"} {
 		if _, ok := red[k]; !ok {
 			t.Errorf("Redacted() missing %q", k)
 		}
@@ -680,6 +680,10 @@ func TestSave_RejectsSecretAndUnknown(t *testing.T) {
 		{"format", "xml"},
 		{"extract_provider", "unknown-llm"},
 		{"serve_addr", "not-an-addr"},
+		{"serve_addr", "127.0.0.1:"},
+		{"serve_addr", "127.0.0.1:http"},
+		{"serve_addr", "127.0.0.1:70000"},
+		{"serve_addr", "127.0.0.1:-1"},
 	} {
 		err := config.Set(path, tc.key, tc.val)
 		if err == nil {
@@ -694,8 +698,17 @@ func TestSave_RejectsSecretAndUnknown(t *testing.T) {
 	}
 
 	// Vacuity guard: valid Set succeeds and preserves comments.
+	if err := config.Set(path, "max_cost", "2"); err != nil {
+		t.Fatalf("Set(max_cost, 2): %v", err)
+	}
+	if rawWhole := mustRead(t, path); strings.Contains(rawWhole, "!!float") || !strings.Contains(rawWhole, "max_cost: 2\n") {
+		t.Errorf("whole-number max_cost YAML should omit !!float, got:\n%s", rawWhole)
+	}
 	if err := config.Set(path, "max_cost", "3.25"); err != nil {
 		t.Fatalf("Set(max_cost, 3.25): %v", err)
+	}
+	if rawFrac := mustRead(t, path); strings.Contains(rawFrac, "!!float") || !strings.Contains(rawFrac, "max_cost: 3.25\n") {
+		t.Errorf("fractional max_cost YAML should omit !!float, got:\n%s", rawFrac)
 	}
 	if err := config.Set(path, "no_cache", "true"); err != nil {
 		t.Fatalf("Set(no_cache, true): %v", err)

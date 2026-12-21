@@ -20,22 +20,28 @@ import (
 func TestValidateServeBind(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		name     string
-		addr     string
-		token    string
-		wantCode int
+		name          string
+		addr          string
+		token         string
+		wantCode      int
+		wantTokenHint bool
 	}{
-		{"loopback ipv4 no token", "127.0.0.1:8080", "", 0},
-		{"loopback localhost no token", "localhost:8080", "", 0},
-		{"loopback ipv6 no token", "[::1]:8080", "", 0},
-		{"wildcard empty host no token", ":8080", "", 2},
-		{"wildcard 0.0.0.0 no token", "0.0.0.0:8080", "", 2},
-		{"wildcard ipv6 no token", "[::]:8080", "", 2},
-		{"lan ip no token", "192.168.1.10:8080", "", 2},
-		{"wildcard empty host with token", ":8080", "secret-tok", 0},
-		{"wildcard 0.0.0.0 with token", "0.0.0.0:8080", "secret-tok", 0},
-		{"lan ip with token", "192.168.1.10:8080", "secret-tok", 0},
-		{"malformed addr", "not-a-host-port", "secret-tok", 2},
+		{"loopback ipv4 no token", "127.0.0.1:8080", "", 0, false},
+		{"loopback localhost no token", "localhost:8080", "", 0, false},
+		{"loopback uppercase LOCALHOST no token", "LOCALHOST:8080", "", 0, false},
+		{"loopback ipv6 no token", "[::1]:8080", "", 0, false},
+		{"ipv6 zone id no token fails closed", "[::1%lo]:8080", "", 2, true},
+		{"ipv6 zone id with token", "[::1%lo]:8080", "secret-tok", 0, false},
+		{"empty port no token", "127.0.0.1:", "", 2, false},
+		{"empty port with token", "127.0.0.1:", "secret-tok", 2, false},
+		{"wildcard empty host no token", ":8080", "", 2, true},
+		{"wildcard 0.0.0.0 no token", "0.0.0.0:8080", "", 2, true},
+		{"wildcard ipv6 no token", "[::]:8080", "", 2, true},
+		{"lan ip no token", "192.168.1.10:8080", "", 2, true},
+		{"wildcard empty host with token", ":8080", "secret-tok", 0, false},
+		{"wildcard 0.0.0.0 with token", "0.0.0.0:8080", "secret-tok", 0, false},
+		{"lan ip with token", "192.168.1.10:8080", "secret-tok", 0, false},
+		{"malformed addr", "not-a-host-port", "secret-tok", 2, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -44,7 +50,7 @@ func TestValidateServeBind(t *testing.T) {
 			if got := codeOf(err); got != tc.wantCode {
 				t.Fatalf("validateServeBind(%q, %q) code = %d (err=%v), want %d", tc.addr, tc.token, got, err, tc.wantCode)
 			}
-			if tc.wantCode == 2 && tc.token == "" && strings.Contains(tc.addr, ":") {
+			if tc.wantTokenHint {
 				msg := err.Error()
 				if !strings.Contains(msg, "MAGPIE_SERVE_TOKEN") || !strings.Contains(msg, "--token-file") {
 					t.Errorf("error %q must mention both MAGPIE_SERVE_TOKEN and --token-file", msg)
@@ -141,6 +147,71 @@ func TestServeHTTP_AuthAndOrigin(t *testing.T) {
 	}
 	if resp := doMCP("/mcp", "Bearer "+tok, "https://other.example"); resp.StatusCode != http.StatusForbidden {
 		t.Errorf("other non-allowed origin status = %d, want 403", resp.StatusCode)
+	}
+
+	// Origin: null, malformed/userinfo/path/query/fragment loopback origins -> 403.
+	for _, badOrigin := range []string{
+		"null",
+		"http://evil.com@localhost/path?q=1",
+		"http://localhost:3000/path",
+		"http://localhost:3000?q=1",
+		"http://localhost:3000#frag",
+		"http:localhost",
+	} {
+		if resp := doMCP("/mcp", "Bearer "+tok, badOrigin); resp.StatusCode != http.StatusForbidden {
+			t.Errorf("bad origin %q status = %d, want 403", badOrigin, resp.StatusCode)
+		}
+	}
+
+	// Empty Origin header and multiple Origin headers -> 403.
+	for _, tc := range []struct {
+		name    string
+		origins []string
+	}{
+		{"empty_origin", []string{""}},
+		{"empty_then_evil", []string{"", "https://evil.example"}},
+		{"loopback_then_evil", []string{"http://localhost:3000", "https://evil.example"}},
+	} {
+		req, err := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(initBody))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Authorization", "Bearer "+tok)
+		for _, o := range tc.origins {
+			req.Header.Add("Origin", o)
+		}
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := resp.Body.Close(); err != nil {
+			t.Errorf("close body: %v", err)
+		}
+		if resp.StatusCode != http.StatusForbidden {
+			t.Errorf("%s (%v) status = %d, want 403", tc.name, tc.origins, resp.StatusCode)
+		}
+	}
+
+	// DNS rebinding protection: non-localhost Host header arriving over loopback -> 403.
+	reqRebind, err := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(initBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqRebind.Host = "evil.example:8080"
+	reqRebind.Header.Set("Content-Type", "application/json")
+	reqRebind.Header.Set("Accept", "application/json, text/event-stream")
+	reqRebind.Header.Set("Authorization", "Bearer "+tok)
+	respRebind, err := ts.Client().Do(reqRebind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := respRebind.Body.Close(); err != nil {
+		t.Errorf("close body: %v", err)
+	}
+	if respRebind.StatusCode != http.StatusForbidden {
+		t.Errorf("DNS rebinding Host=evil.example:8080 status = %d, want 403", respRebind.StatusCode)
 	}
 
 	// Tokenless (loopback) server still enforces Origin guard while allowing unauthenticated MCP.
@@ -249,6 +320,20 @@ func TestServeTokenFile(t *testing.T) {
 	// Missing file fails exit 2.
 	if _, err := resolveServeToken(filepath.Join(dir, "missing"), &errBuf); codeOf(err) != 2 {
 		t.Errorf("missing file code = %d (err=%v), want 2", codeOf(err), err)
+	}
+
+	// Directory fails exit 2.
+	if _, err := resolveServeToken(dir, &errBuf); codeOf(err) != 2 {
+		t.Errorf("directory token-file code = %d (err=%v), want 2", codeOf(err), err)
+	}
+
+	// Oversized file (>64 KiB) fails exit 2.
+	fBig := filepath.Join(dir, "big")
+	if err := os.WriteFile(fBig, bytes.Repeat([]byte("a"), 64*1024+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveServeToken(fBig, &errBuf); codeOf(err) != 2 {
+		t.Errorf("oversized file code = %d (err=%v), want 2", codeOf(err), err)
 	}
 }
 

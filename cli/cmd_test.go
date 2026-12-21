@@ -1105,6 +1105,7 @@ func TestSetKey_TTYMasked(t *testing.T) {
 	t.Setenv("MAGPIE_ANTHROPIC_API_KEY", "")
 	t.Setenv("MAGPIE_API_KEY", "")
 	keyring.MockInit()
+	t.Cleanup(keyring.MockInit)
 
 	origRead, origIsTTY := readPasswordFn, isTerminalFn
 	t.Cleanup(func() {
@@ -1145,6 +1146,7 @@ func TestSetKey_StdinPipe(t *testing.T) {
 	t.Setenv("MAGPIE_OPENAI_API_KEY", "")
 	t.Setenv("MAGPIE_API_KEY", "")
 	keyring.MockInit()
+	t.Cleanup(keyring.MockInit)
 
 	withStdin := func(t *testing.T, data string, fn func()) {
 		t.Helper()

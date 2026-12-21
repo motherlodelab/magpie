@@ -12,13 +12,12 @@ on:
         required: false
         default: true
 
-permissions:
-  contents: write
-  packages: write
-  id-token: write
+permissions: {}
 
 jobs:
   test:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -33,6 +32,9 @@ jobs:
 
   release:
     needs: test
+    permissions:
+      contents: write
+      id-token: write
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -64,6 +66,8 @@ jobs:
 
   smoke-deb:
     needs: release
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -75,9 +79,12 @@ jobs:
         env:
           EXPECTED_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
         run: |
+          out_dir="$(mktemp -d)"
+          trap 'rm -rf "$out_dir"' EXIT
           docker run --rm \
             -e EXPECTED_VERSION \
             -v "${PWD}/dist:/dist:ro" \
+            -v "${out_dir}:/out" \
             ubuntu:24.04 \
             sh -eu -c '
               cd /dist
@@ -92,14 +99,18 @@ jobs:
                   *) echo "expected version $want in: $out" >&2; exit 1 ;;
                 esac
               fi
-              magpie doctor --json
+              magpie doctor --json > /out/doctor.json
               test -f /usr/share/bash-completion/completions/magpie
-              test -f /usr/share/zsh/site-functions/_magpie
+              test -f /usr/share/zsh/vendor-completions/_magpie
               test -f /usr/share/fish/vendor_completions.d/magpie.fish
             '
+          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert isinstance(d, list) and len(d) >= 7, d' "${out_dir}/doctor.json"
 
   docker:
     needs: release
+    permissions:
+      contents: read
+      packages: write
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
