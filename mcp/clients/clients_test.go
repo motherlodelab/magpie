@@ -28,7 +28,7 @@ func testDirs(t *testing.T) Dirs {
 
 func writeConfig(t *testing.T, path, contents string) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(contents), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -48,30 +48,61 @@ func readJSON(t *testing.T, path string) map[string]any {
 
 const siblingConfigJSON = `{"other":{"enabled":true},"mcpServers":{"other":{"command":"x","args":["-y"]}}}`
 
-// ---- ConfigPath ----
+// ---- Registry & ConfigPath ----
 
-func TestConfigPath_Table(t *testing.T) {
+func TestConfigPath_AllTenClients(t *testing.T) {
+	t.Parallel()
 	d := testDirs(t)
 	cases := []struct {
-		client string
-		want   string
+		client        string
+		wantPath      string
+		wantFormat    Format
+		wantRootKey   string
+		projectScoped bool
 	}{
-		{"claude-code", filepath.Join(d.CWD, ".mcp.json")},
-		{"claude-desktop", filepath.Join(d.ConfigDir, "Claude", "claude_desktop_config.json")},
-		{"cursor", filepath.Join(d.Home, ".cursor", "mcp.json")},
+		{"claude-code", filepath.Join(d.CWD, ".mcp.json"), FormatJSON, "mcpServers", true},
+		{"claude-desktop", filepath.Join(d.ConfigDir, "Claude", "claude_desktop_config.json"), FormatJSON, "mcpServers", false},
+		{"cursor", filepath.Join(d.Home, ".cursor", "mcp.json"), FormatJSON, "mcpServers", false},
+		{"windsurf", filepath.Join(d.Home, ".codeium", "windsurf", "mcp_config.json"), FormatJSON, "mcpServers", false},
+		{"vscode", filepath.Join(d.CWD, ".vscode", "mcp.json"), FormatJSON, "servers", true},
+		{"zed", filepath.Join(d.ConfigDir, "zed", "settings.json"), FormatJSON, "context_servers", false},
+		{"cline", filepath.Join(d.ConfigDir, "Code", "User", "globalStorage", "saoudrizwan.claude-dev", "settings", "cline_mcp_settings.json"), FormatJSON, "mcpServers", false},
+		{"opencode", filepath.Join(d.ConfigDir, "opencode", "opencode.json"), FormatJSON, "mcp", false},
+		{"pi", filepath.Join(d.Home, ".pi", "agent", "mcp.json"), FormatJSON, "mcpServers", false},
+		{"codex", filepath.Join(d.Home, ".codex", "config.toml"), FormatTOML, "mcp_servers", false},
 	}
-	for _, tc := range cases {
+
+	names := Names()
+	if len(names) != len(cases) {
+		t.Fatalf("Names() len = %d, want %d (%v)", len(names), len(cases), names)
+	}
+
+	for i, tc := range cases {
+		if names[i] != tc.client {
+			t.Errorf("Names()[%d] = %q, want %q", i, names[i], tc.client)
+		}
+		spec, ok := Lookup(tc.client)
+		if !ok {
+			t.Fatalf("Lookup(%q) = false", tc.client)
+		}
+		if spec.Format != tc.wantFormat || spec.RootKey != tc.wantRootKey || spec.ProjectScoped != tc.projectScoped {
+			t.Errorf("%s spec = %+v, want format=%q rootKey=%q projectScoped=%v", tc.client, spec, tc.wantFormat, tc.wantRootKey, tc.projectScoped)
+		}
 		got, err := ConfigPath(tc.client, d)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.client, err)
 		}
-		if got != tc.want {
-			t.Errorf("%s = %q, want %q", tc.client, got, tc.want)
+		if got != tc.wantPath {
+			t.Errorf("%s = %q, want %q", tc.client, got, tc.wantPath)
 		}
 	}
+
 	for _, client := range []string{"nope", "generic"} { // generic is the CLI's print-only mode, not a file
+		if _, ok := Lookup(client); ok {
+			t.Errorf("Lookup(%q) = true, want false", client)
+		}
 		_, err := ConfigPath(client, d)
-		want := `clients: unknown client "` + client + `" (valid: claude-code, claude-desktop, cursor)`
+		want := `clients: unknown client "` + client + `" (valid: ` + strings.Join(Names(), ", ") + `)`
 		if err == nil || err.Error() != want {
 			t.Errorf("ConfigPath(%q) err = %v, want %q", client, err, want)
 		}
@@ -81,6 +112,7 @@ func TestConfigPath_Table(t *testing.T) {
 // ---- Merge: fresh file ----
 
 func TestMerge_FreshFile(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), ".mcp.json")
 	if err := Merge(path, "magpie", stanza{Command: "/opt/magpie", Args: []string{"serve"}}); err != nil {
 		t.Fatal(err)
@@ -107,6 +139,7 @@ func TestMerge_FreshFile(t *testing.T) {
 }
 
 func TestMerge_NullServers(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), ".mcp.json")
 	writeConfig(t, path, `{"mcpServers":null,"keep":1}`)
 	if err := Merge(path, "magpie", stanza{Command: "x", Args: []string{"serve"}}); err != nil {
@@ -122,6 +155,7 @@ func TestMerge_NullServers(t *testing.T) {
 }
 
 func TestMerge_CreatedFilePerms(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("posix perms only")
 	}
@@ -133,7 +167,7 @@ func TestMerge_CreatedFilePerms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Mode().Perm() != 0600 {
+	if fi.Mode().Perm() != 0o600 {
 		t.Errorf("perms = %v, want 0600 (sibling configs hold API keys)", fi.Mode().Perm())
 	}
 }
@@ -142,6 +176,7 @@ func TestMerge_CreatedFilePerms(t *testing.T) {
 // replaced via temp + rename (a crash can't leave it half-written), keeps
 // its mode, and a symlinked config stays a symlink.
 func TestMerge_AtomicKeepsModeAndLink(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("posix perms + symlinks")
 	}
@@ -182,6 +217,7 @@ func TestMerge_AtomicKeepsModeAndLink(t *testing.T) {
 // ---- Merge: preserve + overwrite ----
 
 func TestMerge_PreservesSibling(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), ".mcp.json")
 	writeConfig(t, path, siblingConfigJSON)
 	before := readJSON(t, path)
@@ -208,6 +244,7 @@ func TestMerge_PreservesSibling(t *testing.T) {
 }
 
 func TestMerge_ExistingEntryOverwritten(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), ".mcp.json")
 	writeConfig(t, path, `{"mcpServers":{"magpie":{"command":"stale","args":["old"]},"other":{"command":"x"}}}`)
 	if err := Merge(path, "magpie", stanza{Command: "/new/magpie", Args: []string{"serve"}}); err != nil {
@@ -227,6 +264,7 @@ func TestMerge_ExistingEntryOverwritten(t *testing.T) {
 // TestMerge_Name: the entry lands under the caller's name — the desktop
 // writes "magpie-desktop" so a CLI "magpie" entry survives (D6).
 func TestMerge_Name(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "mcp.json")
 	if err := Merge(path, "x", map[string]string{"url": "u"}); err != nil {
 		t.Fatal(err)
@@ -243,6 +281,7 @@ func TestMerge_Name(t *testing.T) {
 // ---- Merge: hostile shapes ----
 
 func TestMerge_ServersNotObject(t *testing.T) {
+	t.Parallel()
 	for _, body := range []string{`{"mcpServers":"nope"}`, `{"mcpServers":3}`} {
 		path := filepath.Join(t.TempDir(), "claude_desktop_config.json")
 		writeConfig(t, path, body)
@@ -257,12 +296,16 @@ func TestMerge_ServersNotObject(t *testing.T) {
 		if err != nil || !bytes.Equal(sentinel, now) {
 			t.Fatalf("body %s: file mutated on error: before %q, after %q (err %v)", body, sentinel, now, err)
 		}
+		if _, err := os.Stat(path + ".magpie.bak"); !os.IsNotExist(err) {
+			t.Fatalf("body %s: backup written on refused merge", body)
+		}
 	}
 }
 
 // TestMerge_MissingDirNotCreated: Merge never creates a client's config
 // folder — the desktop turns this into "doesn't look installed".
 func TestMerge_MissingDirNotCreated(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), ".cursor")
 	if err := Merge(filepath.Join(dir, "mcp.json"), "x", map[string]string{"url": "u"}); err == nil {
 		t.Fatal("want an error writing into a missing folder")
@@ -275,6 +318,7 @@ func TestMerge_MissingDirNotCreated(t *testing.T) {
 // ---- Merge: idempotence ----
 
 func TestMerge_IdempotentRerun(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), ".mcp.json")
 	st := stanza{Command: "/opt/magpie", Args: []string{"serve"}}
 	if err := Merge(path, "magpie", st); err != nil {
@@ -299,6 +343,7 @@ func TestMerge_IdempotentRerun(t *testing.T) {
 // ---- Merge: user numbers survive the round-trip (trust boundary) ----
 
 func TestMerge_UserNumbersVerbatim(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), ".mcp.json")
 	writeConfig(t, path, `{"big":12345678901234567890,"mcpServers":{"other":{"command":"x","maxTokens":123456789012345678}}}`)
 	if err := Merge(path, "magpie", stanza{Command: "x", Args: []string{"serve"}}); err != nil {
@@ -318,6 +363,7 @@ func TestMerge_UserNumbersVerbatim(t *testing.T) {
 // ---- Merge: perms preserved on existing file ----
 
 func TestMerge_ExistingFilePermsPreserved(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("posix perms only")
 	}
@@ -330,17 +376,15 @@ func TestMerge_ExistingFilePermsPreserved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Mode().Perm() != 0644 {
+	if fi.Mode().Perm() != 0o644 {
 		t.Errorf("perms = %v, want preserved 0644", fi.Mode().Perm())
 	}
 }
 
 // ---- Merge: the user's own file is kept once (QA §3, K5) ----
 
-// The first merge into an existing config keeps the user's bytes as
-// <path>.magpie.bak (same mode); later merges never overwrite it, so the
-// backup is always the user's file, not a magpie write.
 func TestMerge_BackupOnce(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "claude_desktop_config.json")
 	writeConfig(t, path, siblingConfigJSON)
 	if err := os.Chmod(path, 0o644); err != nil { // umask-proof
@@ -376,11 +420,431 @@ func TestMerge_BackupOnce(t *testing.T) {
 
 // Nothing of the user's existed, so there is nothing to back up.
 func TestMerge_FreshFileNoBackup(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), ".mcp.json")
 	if err := Merge(path, "magpie", stanza{Command: "x", Args: []string{"serve"}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(path + ".magpie.bak"); !os.IsNotExist(err) {
 		t.Errorf("fresh file got a backup (stat err %v)", err)
+	}
+}
+
+// ---- MergeKey / WriteStdio / CheckConfig: all 9 JSON clients ----
+
+func TestMergeKey_AllJSONClients(t *testing.T) {
+	t.Parallel()
+	const exePath = "/opt/bin/magpie"
+	const exePath2 = "/usr/local/bin/magpie"
+
+	jsonClients := []struct {
+		id        string
+		wantShape map[string]any
+	}{
+		{"claude-code", map[string]any{"command": exePath, "args": []any{"serve"}}},
+		{"claude-desktop", map[string]any{"command": exePath, "args": []any{"serve"}}},
+		{"cursor", map[string]any{"command": exePath, "args": []any{"serve"}}},
+		{"windsurf", map[string]any{"command": exePath, "args": []any{"serve"}}},
+		{"vscode", map[string]any{"type": "stdio", "command": exePath, "args": []any{"serve"}}},
+		{"zed", map[string]any{"command": map[string]any{"path": exePath, "args": []any{"serve"}}}},
+		{"cline", map[string]any{"command": exePath, "args": []any{"serve"}}},
+		{"opencode", map[string]any{"type": "local", "command": []any{exePath, "serve"}, "enabled": true}},
+		{"pi", map[string]any{"command": exePath, "args": []any{"serve"}}},
+	}
+
+	for _, tc := range jsonClients {
+		t.Run(tc.id, func(t *testing.T) {
+			t.Parallel()
+			spec, ok := Lookup(tc.id)
+			if !ok {
+				t.Fatalf("Lookup(%q) = false", tc.id)
+			}
+
+			// 1. Missing parent dir refused (for clients whose config lives in a subdir).
+			dMissing := testDirs(t)
+			missingPath := spec.Path(dMissing)
+			if filepath.Dir(missingPath) != dMissing.CWD {
+				if err := WriteStdio(spec, missingPath, "magpie", exePath); err == nil {
+					t.Fatalf("want error writing into missing dir %s", filepath.Dir(missingPath))
+				}
+				if _, err := os.Stat(filepath.Dir(missingPath)); !os.IsNotExist(err) {
+					t.Fatalf("WriteStdio created missing dir %s", filepath.Dir(missingPath))
+				}
+			}
+
+			// 2. Fresh file + CheckConfig.
+			dFresh := testDirs(t)
+			freshPath := spec.Path(dFresh)
+			if err := os.MkdirAll(filepath.Dir(freshPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if _, configured, err := CheckConfig(spec, freshPath, "magpie"); err != nil || configured {
+				t.Fatalf("CheckConfig on absent file = (_, %v, %v), want false/nil", configured, err)
+			}
+			if err := WriteStdio(spec, freshPath, "magpie", exePath); err != nil {
+				t.Fatalf("fresh WriteStdio: %v", err)
+			}
+			cfg := readJSON(t, freshPath)
+			root, ok := cfg[spec.RootKey].(map[string]any)
+			if !ok {
+				t.Fatalf("root key %q missing or wrong type: %#v", spec.RootKey, cfg)
+			}
+			if !reflect.DeepEqual(root["magpie"], tc.wantShape) {
+				t.Errorf("%s entry = %#v, want %#v", tc.id, root["magpie"], tc.wantShape)
+			}
+			gotExe, configured, err := CheckConfig(spec, freshPath, "magpie")
+			if err != nil || !configured || gotExe != exePath {
+				t.Errorf("CheckConfig = (%q, %v, %v), want (%q, true, nil)", gotExe, configured, err, exePath)
+			}
+
+			// 3. Existing file: preserve sibling, top-level key, big int, .magpie.bak byte-equal across 2 merges.
+			dExist := testDirs(t)
+			existPath := spec.Path(dExist)
+			if err := os.MkdirAll(filepath.Dir(existPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			original := []byte(`{"big":12345678901234567890,"url":"https://example.com","` + spec.RootKey + `":{"sibling":{"command":"other"}}}`)
+			if err := os.WriteFile(existPath, original, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := WriteStdio(spec, existPath, "magpie", exePath); err != nil {
+				t.Fatalf("merge 1: %v", err)
+			}
+			raw1, err := os.ReadFile(existPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(raw1, []byte("12345678901234567890")) {
+				t.Errorf("large integer rewritten: %s", raw1)
+			}
+			after1 := readJSON(t, existPath)
+			if _, ok := after1[spec.RootKey].(map[string]any)["sibling"]; !ok {
+				t.Errorf("sibling server dropped: %#v", after1)
+			}
+			bak1, err := os.ReadFile(existPath + ".magpie.bak")
+			if err != nil || !bytes.Equal(bak1, original) {
+				t.Fatalf("backup after merge 1 = %q (%v), want %q", bak1, err, original)
+			}
+
+			// Second merge with new exe updates config, keeps .magpie.bak byte-identical to original.
+			if err := WriteStdio(spec, existPath, "magpie", exePath2); err != nil {
+				t.Fatalf("merge 2: %v", err)
+			}
+			bak2, err := os.ReadFile(existPath + ".magpie.bak")
+			if err != nil || !bytes.Equal(bak2, original) {
+				t.Fatalf("backup after merge 2 mutated: %q (%v)", bak2, err)
+			}
+			gotExe2, configured, err := CheckConfig(spec, existPath, "magpie")
+			if err != nil || !configured || gotExe2 != exePath2 {
+				t.Errorf("CheckConfig after merge 2 = (%q, %v, %v), want (%q, true, nil)", gotExe2, configured, err, exePath2)
+			}
+		})
+	}
+}
+
+// ---- Zed JSONC comment refusal ----
+
+func TestMergeKey_ZedJSONCCommentRefusal(t *testing.T) {
+	t.Parallel()
+	zedSpec, ok := Lookup("zed")
+	if !ok {
+		t.Fatal("zed spec missing")
+	}
+
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"line_comment", "{\n  // Zed user settings\n  \"theme\": \"One Dark\"\n}\n"},
+		{"block_comment", "{\n  /* block comment */\n  \"theme\": \"One Dark\"\n}\n"},
+		{"trailing_comment", "{\"theme\": \"One Dark\"}\n// trailing comment\n"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "settings.json")
+			original := []byte(tc.body)
+			if err := os.WriteFile(path, original, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			err := WriteStdio(zedSpec, path, "magpie", "/opt/magpie")
+			if err == nil {
+				t.Fatal("want error for JSONC file, got nil")
+			}
+			if !errors.Is(err, ErrJSONC) {
+				t.Errorf("err = %v, want errors.Is(err, ErrJSONC)", err)
+			}
+			after, rerr := os.ReadFile(path)
+			if rerr != nil || !bytes.Equal(after, original) {
+				t.Fatalf("file modified on JSONC refusal: before=%q after=%q (err=%v)", original, after, rerr)
+			}
+			if _, serr := os.Stat(path + ".magpie.bak"); !os.IsNotExist(serr) {
+				t.Errorf(".magpie.bak was written on JSONC refusal (stat err=%v)", serr)
+			}
+		})
+	}
+
+	// Vacuity guard: valid JSON containing "https://..." inside a string literal succeeds.
+	validPath := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(validPath, []byte(`{"homepage":"https://example.com","theme":"One Dark"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteStdio(zedSpec, validPath, "magpie", "/opt/magpie"); err != nil {
+		t.Fatalf("valid JSON with URL string failed: %v", err)
+	}
+}
+
+// ---- MergeTOML / Codex ----
+
+func TestMergeTOML_Codex(t *testing.T) {
+	t.Parallel()
+	codexSpec, ok := Lookup("codex")
+	if !ok {
+		t.Fatal("codex spec missing")
+	}
+
+	t.Run("fresh_file_and_windows_escaping", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "config.toml")
+		winExe := `C:\Program Files\Magpie\magpie.exe`
+		if err := WriteStdio(codexSpec, path, "magpie", winExe); err != nil {
+			t.Fatalf("WriteStdio: %v", err)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "[mcp_servers.magpie]\ncommand = \"C:\\\\Program Files\\\\Magpie\\\\magpie.exe\"\nargs = [\"serve\"]\n"
+		if string(raw) != want {
+			t.Errorf("got:\n%s\nwant:\n%s", raw, want)
+		}
+		if _, err := os.Stat(path + ".magpie.bak"); !os.IsNotExist(err) {
+			t.Errorf("fresh TOML got a backup")
+		}
+		if runtime.GOOS != "windows" {
+			fi, err := os.Stat(path)
+			if err != nil || fi.Mode().Perm() != 0o600 {
+				t.Errorf("fresh TOML perms = %v (%v), want 0600", fi.Mode().Perm(), err)
+			}
+		}
+		gotExe, configured, err := CheckConfig(codexSpec, path, "magpie")
+		if err != nil || !configured || gotExe != winExe {
+			t.Errorf("CheckConfig = (%q, %v, %v), want (%q, true, nil)", gotExe, configured, err, winExe)
+		}
+	})
+
+	t.Run("existing_preserves_comments_and_siblings_idempotent_and_backup", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "config.toml")
+		original := `# User Codex settings
+model = "o3"
+
+[mcp_servers.other]
+# keep this comment
+command = "/usr/bin/other"
+args = ["--stdio"]
+`
+		if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS != "windows" {
+			if err := os.Chmod(path, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if err := WriteStdio(codexSpec, path, "magpie", "/opt/magpie"); err != nil {
+			t.Fatalf("merge 1: %v", err)
+		}
+		after1, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, mustHave := range []string{
+			"# User Codex settings",
+			`model = "o3"`,
+			"[mcp_servers.other]",
+			"# keep this comment",
+			`command = "/usr/bin/other"`,
+			"[mcp_servers.magpie]",
+			`command = "/opt/magpie"`,
+			`args = ["serve"]`,
+		} {
+			if !strings.Contains(string(after1), mustHave) {
+				t.Errorf("missing %q in:\n%s", mustHave, after1)
+			}
+		}
+		bak1, err := os.ReadFile(path + ".magpie.bak")
+		if err != nil || string(bak1) != original {
+			t.Fatalf("backup 1 = %q (%v), want %q", bak1, err, original)
+		}
+
+		// Idempotent re-run produces identical bytes and does not duplicate header.
+		if err := WriteStdio(codexSpec, path, "magpie", "/opt/magpie"); err != nil {
+			t.Fatalf("merge 2: %v", err)
+		}
+		after2, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(after1, after2) {
+			t.Errorf("re-run not idempotent:\nfirst:\n%s\nsecond:\n%s", after1, after2)
+		}
+		if strings.Count(string(after2), "[mcp_servers.magpie]") != 1 {
+			t.Errorf("duplicate [mcp_servers.magpie] header:\n%s", after2)
+		}
+
+		// Update with new path keeps .magpie.bak byte-equal to original.
+		if err := WriteStdio(codexSpec, path, "magpie", "/new/magpie"); err != nil {
+			t.Fatalf("merge 3: %v", err)
+		}
+		bak3, err := os.ReadFile(path + ".magpie.bak")
+		if err != nil || string(bak3) != original {
+			t.Fatalf("backup 3 mutated: %q (%v)", bak3, err)
+		}
+		gotExe, configured, err := CheckConfig(codexSpec, path, "magpie")
+		if err != nil || !configured || gotExe != "/new/magpie" {
+			t.Errorf("CheckConfig = (%q, %v, %v), want (/new/magpie, true, nil)", gotExe, configured, err)
+		}
+	})
+
+	t.Run("replace_middle_section_preserves_following_table", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "config.toml")
+		original := `# top
+model = "o3"
+
+[mcp_servers.magpie]
+command = "/old/magpie"
+args = ["old"]
+
+[mcp_servers.after]
+command = "/usr/bin/after"
+args = ["run"]
+`
+		if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteStdio(codexSpec, path, "magpie", "/fresh/magpie"); err != nil {
+			t.Fatalf("WriteStdio: %v", err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := `# top
+model = "o3"
+
+[mcp_servers.magpie]
+command = "/fresh/magpie"
+args = ["serve"]
+
+[mcp_servers.after]
+command = "/usr/bin/after"
+args = ["run"]
+`
+		if string(got) != want {
+			t.Errorf("got:\n%s\nwant:\n%s", got, want)
+		}
+	})
+
+	t.Run("multiline_string_not_mistaken_for_header", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "config.toml")
+		original := `[notes]
+text = """
+[mcp_servers.magpie]
+not a real header
+"""
+`
+		if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteStdio(codexSpec, path, "magpie", "/opt/magpie"); err != nil {
+			t.Fatalf("WriteStdio: %v", err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(got), "not a real header") {
+			t.Errorf("multiline string content clobbered:\n%s", got)
+		}
+		gotExe, configured, err := CheckConfig(codexSpec, path, "magpie")
+		if err != nil || !configured || gotExe != "/opt/magpie" {
+			t.Errorf("CheckConfig = (%q, %v, %v), want (/opt/magpie, true, nil)", gotExe, configured, err)
+		}
+	})
+
+	t.Run("missing_dir_refused", func(t *testing.T) {
+		t.Parallel()
+		dir := filepath.Join(t.TempDir(), ".codex")
+		if err := WriteStdio(codexSpec, filepath.Join(dir, "config.toml"), "magpie", "/opt/magpie"); err == nil {
+			t.Fatal("want error writing TOML into missing dir")
+		}
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("MergeTOML created missing dir %s", dir)
+		}
+	})
+
+	t.Run("duplicate_section_refused_without_modifying", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "config.toml")
+		original := "[mcp_servers.magpie]\ncommand = \"a\"\n\n[mcp_servers.magpie]\ncommand = \"b\"\n"
+		if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteStdio(codexSpec, path, "magpie", "/opt/magpie"); err == nil {
+			t.Fatal("want error on duplicate [mcp_servers.magpie]")
+		}
+		after, err := os.ReadFile(path)
+		if err != nil || string(after) != original {
+			t.Fatalf("file modified on duplicate section error")
+		}
+		if _, err := os.Stat(path + ".magpie.bak"); !os.IsNotExist(err) {
+			t.Errorf("backup written on refused TOML merge")
+		}
+	})
+}
+
+// ---- Detect ----
+
+func TestDetect_OnlyInstalledGlobalClients(t *testing.T) {
+	t.Parallel()
+	d := testDirs(t)
+
+	// Create parent dirs for cursor, pi, and project-scoped vscode.
+	for _, dir := range []string{
+		filepath.Join(d.Home, ".cursor"),
+		filepath.Join(d.Home, ".pi", "agent"),
+		filepath.Join(d.CWD, ".vscode"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got := Detect(d)
+	ids := make([]string, len(got))
+	for i, s := range got {
+		ids[i] = s.ID
+	}
+	want := []string{"cursor", "pi"}
+	if !reflect.DeepEqual(ids, want) {
+		t.Fatalf("Detect() = %v, want %v", ids, want)
+	}
+
+	// Ensure Detect never created any uninstalled client directory.
+	for _, absent := range []string{
+		filepath.Join(d.ConfigDir, "Claude"),
+		filepath.Join(d.Home, ".codeium"),
+		filepath.Join(d.ConfigDir, "zed"),
+		filepath.Join(d.ConfigDir, "opencode"),
+		filepath.Join(d.Home, ".codex"),
+	} {
+		if _, err := os.Stat(absent); !os.IsNotExist(err) {
+			t.Errorf("Detect created %s (stat err %v)", absent, err)
+		}
 	}
 }
