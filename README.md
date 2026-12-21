@@ -422,15 +422,21 @@ verified and **twice** stops (exit 1, facts kept in the run). Exit codes:
 #### `magpie serve` — serve the pipeline over MCP
 
 ```bash
-magpie serve                                   # stdio (Claude Desktop)
-magpie serve --transport http --addr 127.0.0.1:8089
+magpie serve                                                  # stdio (Claude Desktop)
+magpie serve --transport http                                 # loopback 127.0.0.1:8080
+MAGPIE_SERVE_TOKEN=... magpie serve --transport http --addr 0.0.0.0:8089
+magpie serve --transport http --addr 0.0.0.0:8089 --token-file /run/secrets/magpie.tok
 ```
 
 | Flag | Values / default | Action |
 | :-- | :-- | :-- |
 | `--transport` | `stdio\|http` (default stdio) | MCP transport (HTTP = stateless Streamable HTTP) |
-| `--addr` | addr (default `:8080`) | HTTP listen address |
+| `--addr` | addr (default `127.0.0.1:8080`) | HTTP listen address; non-loopback binds fail closed (exit 2) without a bearer token |
+| `--token-file` | path | Read Bearer token from file (overrides `MAGPIE_SERVE_TOKEN`; warns if readable by group/others; no bare `--token` flag) |
+| `--allow-origin` | origin URL (repeatable) | Allow additional `Origin` headers beyond loopback origins (foreign `Origin` headers return `403`) |
 
+HTTP mode exposes unauthenticated `GET /healthz` (`200 ok`) alongside `/mcp`
+(and `/` alias) guarded by `Origin` validation and optional Bearer auth.
 `crawl_site` runs synchronously to completion (no background jobs):
 keep MaxPages bounded or use HTTP mode with generous client timeouts.
 See [MCP server](#mcp-server) for the 13-tool list.
@@ -465,14 +471,24 @@ magpie cache heal --domain example.com --schema page.yaml --seed-url https://exa
 #### `magpie config` — manage configuration and API keys
 
 ```bash
-magpie config set-key anthropic   # prompts, stores in OS keyring
-magpie config show                 # resolved config, keys redacted
+magpie config set-key anthropic                # masked TTY prompt, stores in OS keyring
+printf '%s\n' "$KEY" | magpie config set-key anthropic --stdin
+magpie config set max_cost 2.5                 # persist allowlisted setting in config.yaml
+magpie config show                             # resolved config, keys redacted
 ```
 
 | Subcommand | Action |
 | :-- | :-- |
-| `set-key <provider>` | Prompt and store the provider key in the OS keyring |
+| `set-key <provider> [--stdin]` | Prompt (masked on TTY) or read stdin and store the provider key in the OS keyring |
+| `set <key> <value>` | Persist an allowlisted setting (`extract_provider`, `model`, `render`, `format`, `cache_db`, `max_cost`, `no_cache`, `serve_transport`, `serve_addr`, `exporter_cmd`) in `config.yaml` while preserving comments (refuses `api_key` and unknown keys) |
 | `show` | Print resolved config (keys redacted) |
+
+#### `magpie version` — print version and build metadata
+
+```bash
+magpie version       # magpie <version> (<commit>, <os>/<arch>)
+magpie --version     # magpie version <version>
+```
 
 ### Global flags
 
@@ -507,7 +523,8 @@ working where it is — it is never moved. `cache_db` in `config.yaml`,
 | `MAGPIE_MAX_COST` | Default USD cost ceiling |
 | `MAGPIE_SCHEMA` / `MAGPIE_RENDER` / `MAGPIE_FORMAT` / `MAGPIE_OUT` | Defaults for the matching flags |
 | `MAGPIE_CACHE_DB` | Default SQLite cache path |
-| `MAGPIE_SERVE_TRANSPORT` / `MAGPIE_SERVE_ADDR` | Defaults for `serve` |
+| `MAGPIE_SERVE_TRANSPORT` / `MAGPIE_SERVE_ADDR` | Defaults for `serve` (`serve_addr` defaults to `127.0.0.1:8080`) |
+| `MAGPIE_SERVE_TOKEN` | Bearer token for `serve --transport http` (overridden by `--token-file`; required for non-loopback binds) |
 | `MAGPIE_EXPORTER_CMD` | Default for crawl `--exporter-cmd` |
 | `MAGPIE_GOOGLE_ULTRA_CLIENT_ID` / `MAGPIE_GOOGLE_ULTRA_CLIENT_SECRET` | Optional Google Desktop OAuth client credentials for `google-ai-ultra` (env overrides build-time `-ldflags`; requires a Google-allowlisted Desktop app client for `generative-language.peruserquota`) |
 | `MAGPIE_BASE_URL` | Override provider base URL (e.g. local Ollama) |

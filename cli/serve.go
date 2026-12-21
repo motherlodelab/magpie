@@ -2,10 +2,19 @@ package cli
 
 import (
 	"context"
+	"crypto/subtle"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
 
 	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/extract"
@@ -13,12 +22,20 @@ import (
 	"github.com/motherlodelab/magpie/scrape"
 	"github.com/motherlodelab/magpie/store"
 
+	"github.com/modelcontextprotocol/go-sdk/auth"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/cobra"
 )
 
+const defaultServeAddr = "127.0.0.1:8080"
+
 func newServeCmd() *cobra.Command {
-	var transport, addr string
+	var (
+		transport    string
+		addr         string
+		tokenFile    string
+		allowOrigins []string
+	)
 	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Serve the pipeline over MCP (stdio or Streamable HTTP)",
@@ -31,19 +48,30 @@ crawl_site runs synchronously to completion (no background jobs): keep
 MaxPages bounded or use HTTP mode, and set generous client timeouts for
 large crawls.
 
-HTTP mode is stateless (no sticky sessions needed).`,
+HTTP mode is stateless (no sticky sessions needed) and binds loopback
+(127.0.0.1:8080) by default. Binding a non-loopback address requires a
+bearer token via --token-file or MAGPIE_SERVE_TOKEN.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runServe(cmd.Context(), serveOptions{Transport: transport, Addr: addr})
+			return runServe(cmd.Context(), serveOptions{
+				Transport:    transport,
+				Addr:         addr,
+				TokenFile:    tokenFile,
+				AllowOrigins: allowOrigins,
+			})
 		},
 	}
 	cmd.Flags().StringVar(&transport, "transport", "", "stdio|http (default stdio)")
-	cmd.Flags().StringVar(&addr, "addr", "", "HTTP listen addr (default :8080)")
+	cmd.Flags().StringVar(&addr, "addr", "", "HTTP listen addr (default "+defaultServeAddr+")")
+	cmd.Flags().StringVar(&tokenFile, "token-file", "", "file containing Bearer token for HTTP mode (overrides MAGPIE_SERVE_TOKEN)")
+	cmd.Flags().StringArrayVar(&allowOrigins, "allow-origin", nil, "additional Origin header value to allow in HTTP mode (repeatable)")
 	return cmd
 }
 
 type serveOptions struct {
-	Transport string
-	Addr      string
+	Transport    string
+	Addr         string
+	TokenFile    string
+	AllowOrigins []string
 }
 
 func runServe(ctx context.Context, o serveOptions) error {
@@ -71,7 +99,18 @@ func runServe(ctx context.Context, o serveOptions) error {
 	}
 	addr := cfg.ServeAddr
 	if addr == "" {
-		addr = ":8080"
+		addr = defaultServeAddr
+	}
+
+	var token string
+	if transport == "http" {
+		token, err = resolveServeToken(o.TokenFile, os.Stderr)
+		if err != nil {
+			return err
+		}
+		if err := validateServeBind(addr, token); err != nil {
+			return err
+		}
 	}
 
 	db, err := store.Open(cfg.CacheDB)
@@ -93,17 +132,21 @@ func runServe(ctx context.Context, o serveOptions) error {
 		DefaultProvider: provider, DefaultModel: model, MaxCost: cfg.MaxCost,
 	})
 
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	if transport == "http" {
-		// Stateless handler (confirmed StreamableHTTPOptions.Stateless on the
-		// pinned SDK): no sticky sessions, plain ListenAndServe.
-		handler := sdk.NewStreamableHTTPHandler(func(_ *http.Request) *sdk.Server {
-			return srv
-		}, &sdk.StreamableHTTPOptions{Stateless: true})
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			return fmt.Errorf("serve: %w", err)
+		}
+		httpSrv := &http.Server{
+			Addr:              addr,
+			Handler:           newServeHTTPHandler(srv, token, o.AllowOrigins),
+			ReadHeaderTimeout: 10 * time.Second,
+		}
 		fmt.Fprintf(os.Stderr, "magpie: serving MCP over http on %s\n", addr)
-		if err := http.ListenAndServe(addr, handler); err != nil { //nolint:gosec // addr is operator-configured
+		if err := serveHTTP(ctx, httpSrv, ln); err != nil {
 			return fmt.Errorf("serve: %w", err)
 		}
 		return nil
@@ -112,4 +155,123 @@ func runServe(ctx context.Context, o serveOptions) error {
 		return fmt.Errorf("serve: %w", err)
 	}
 	return nil
+}
+
+// resolveServeToken resolves the HTTP bearer token: --token-file > MAGPIE_SERVE_TOKEN.
+// Missing or empty --token-file fails with exit 2; group/world-readable files warn on stderr.
+func resolveServeToken(tokenFile string, stderr io.Writer) (string, error) {
+	if tokenFile != "" {
+		raw, err := os.ReadFile(tokenFile)
+		if err != nil {
+			return "", fail(2, "serve: read --token-file %s: %v", tokenFile, err)
+		}
+		if fi, serr := os.Stat(tokenFile); serr == nil && fi.Mode().Perm()&0o077 != 0 && stderr != nil {
+			_, _ = fmt.Fprintf(stderr, "warning: token file %s is readable by others; chmod 0600\n", tokenFile) //nolint:errcheck // best-effort stderr warning
+		}
+		tok := strings.TrimSpace(string(raw))
+		if tok == "" {
+			return "", fail(2, "serve: --token-file %s is empty", tokenFile)
+		}
+		return tok, nil
+	}
+	return strings.TrimSpace(os.Getenv("MAGPIE_SERVE_TOKEN")), nil
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	if host == "" {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
+}
+
+// validateServeBind refuses non-loopback HTTP binds unless a bearer token is configured.
+func validateServeBind(addr, token string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fail(2, "serve: invalid --addr %q: %v", addr, err)
+	}
+	if !isLoopbackHost(host) && token == "" {
+		return fail(2, "serve: refusing to bind non-loopback address %q without a bearer token (set MAGPIE_SERVE_TOKEN or pass --token-file)", addr)
+	}
+	return nil
+}
+
+func originGuard(allowOrigins []string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			origin := r.Header.Get("Origin")
+			if origin == "" || slices.Contains(allowOrigins, origin) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if u, err := url.Parse(origin); err == nil && (u.Scheme == "http" || u.Scheme == "https") && isLoopbackHost(u.Hostname()) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			http.Error(w, "forbidden origin", http.StatusForbidden)
+		})
+	}
+}
+
+func newServeHTTPHandler(srv *sdk.Server, token string, allowOrigins []string) http.Handler {
+	var mcpHandler http.Handler = sdk.NewStreamableHTTPHandler(func(_ *http.Request) *sdk.Server {
+		return srv
+	}, &sdk.StreamableHTTPOptions{Stateless: true})
+
+	if token != "" {
+		want := []byte(token)
+		verify := func(_ context.Context, got string, _ *http.Request) (*auth.TokenInfo, error) {
+			if subtle.ConstantTimeCompare([]byte(got), want) != 1 {
+				return nil, auth.ErrInvalidToken
+			}
+			return &auth.TokenInfo{}, nil
+		}
+		// Static bearer tokens carry no exp claim; without AllowMissingExpiration every request 401s.
+		mcpHandler = auth.RequireBearerToken(verify, &auth.RequireBearerTokenOptions{
+			AllowMissingExpiration: true,
+		})(mcpHandler)
+	}
+	mcpHandler = originGuard(allowOrigins)(mcpHandler)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok")) //nolint:errcheck // best-effort health probe response
+	})
+	mux.Handle("/mcp", mcpHandler)
+	mux.Handle("/", mcpHandler)
+	return mux
+}
+
+func serveHTTP(ctx context.Context, srv *http.Server, ln net.Listener) error {
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.Serve(ln)
+	}()
+	select {
+	case err := <-errCh:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	case <-ctx.Done():
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		shutErr := srv.Shutdown(shutCtx)
+		serveErr := <-errCh
+		if shutErr != nil {
+			return shutErr
+		}
+		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			return serveErr
+		}
+		return nil
+	}
 }

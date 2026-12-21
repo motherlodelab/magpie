@@ -3,15 +3,21 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/zalando/go-keyring"
 	"gopkg.in/yaml.v3"
 )
+
+// ErrInvalid marks a rejected configuration key or value (exit 2 at the CLI edge).
+var ErrInvalid = errors.New("config: invalid setting")
 
 const keyringService = "magpie"
 
@@ -45,7 +51,7 @@ func DefaultConfig() Config {
 		Format:          "json",
 		CacheDB:         DefaultDBPath(),
 		ServeTransport:  "stdio",
-		ServeAddr:       ":8080",
+		ServeAddr:       "127.0.0.1:8080",
 	}
 }
 
@@ -165,13 +171,107 @@ func DefaultModel(provider string) string {
 // unknown keys survive — a GUI writing this shared file must never
 // clobber hand-edits. Missing or empty file → node built from
 // DefaultConfig(), then mutated; a comments-only file is refused (the
-// notes cannot round-trip into a mapping). Only fields with explicit
-// node support are persisted (extract_provider and model today); a
-// mutate that sets other fields silently drops them — extend per caller, no generic
-// field-mapping layer until a second caller needs one. A mutate error
-// (or a parse failure) aborts before any write: the file stays
+// notes cannot round-trip into a mapping). Any allowlisted field changed
+// by mutate is persisted in place with its typed YAML scalar. A mutate
+// error (or a parse failure) aborts before any write: the file stays
 // byte-identical.
 func Save(path string, mutate func(*Config) error) error {
+	return save(path, "", mutate)
+}
+
+var settableKeys = []string{
+	"extract_provider",
+	"model",
+	"render",
+	"format",
+	"cache_db",
+	"max_cost",
+	"no_cache",
+	"serve_transport",
+	"serve_addr",
+	"exporter_cmd",
+}
+
+// SettableKeys returns a copy of the allowlisted config.yaml keys accepted by Set.
+func SettableKeys() []string { return slices.Clone(settableKeys) }
+
+// Set validates key and value against the allowlist and typed constraints,
+// then persists the change via the comment-preserving YAML writer. Invalid
+// keys (including api_key) or values return ErrInvalid without touching path.
+func Set(path, key, value string) error {
+	var probe Config
+	if err := applyKey(&probe, key, value); err != nil {
+		return err
+	}
+	return save(path, key, func(c *Config) error {
+		return applyKey(c, key, value)
+	})
+}
+
+func applyKey(c *Config, key, value string) error {
+	switch key {
+	case "extract_provider":
+		p := strings.ToLower(strings.TrimSpace(value))
+		if !isLLM(p) {
+			return fmt.Errorf("%w: extract_provider %q must be one of %s", ErrInvalid, value, strings.Join(llmProviders, "|"))
+		}
+		c.ExtractProvider = p
+	case "model":
+		c.Model = value
+	case "render":
+		switch value {
+		case "auto", "static", "browser":
+			c.Render = value
+		default:
+			return fmt.Errorf("%w: render %q must be auto|static|browser", ErrInvalid, value)
+		}
+	case "format":
+		switch value {
+		case "json", "jsonl", "csv", "sqlite":
+			c.Format = value
+		default:
+			return fmt.Errorf("%w: format %q must be json|jsonl|csv|sqlite", ErrInvalid, value)
+		}
+	case "cache_db":
+		c.CacheDB = value
+	case "max_cost":
+		v, err := strconv.ParseFloat(value, 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			return fmt.Errorf("%w: max_cost %q must be a non-negative number", ErrInvalid, value)
+		}
+		c.MaxCost = v
+	case "no_cache":
+		v, err := strconv.ParseBool(value)
+		if err != nil {
+			return fmt.Errorf("%w: no_cache %q must be true|false", ErrInvalid, value)
+		}
+		c.NoCache = v
+	case "serve_transport":
+		switch value {
+		case "stdio", "http":
+			c.ServeTransport = value
+		default:
+			return fmt.Errorf("%w: serve_transport %q must be stdio|http", ErrInvalid, value)
+		}
+	case "serve_addr":
+		if _, _, err := net.SplitHostPort(value); err != nil {
+			return fmt.Errorf("%w: serve_addr %q: %v", ErrInvalid, value, err)
+		}
+		c.ServeAddr = value
+	case "exporter_cmd":
+		c.ExporterCmd = value
+	case "api_key":
+		return fmt.Errorf("%w: api_key cannot be stored in config.yaml; use `magpie config set-key <provider>` or env vars", ErrInvalid)
+	default:
+		if strings.HasSuffix(key, "_api_key") {
+			return fmt.Errorf("%w: %q cannot be stored in config.yaml; use `magpie config set-key <provider>` or env vars", ErrInvalid, key)
+		}
+		return fmt.Errorf("%w: unknown key %q (allowed: %s)", ErrInvalid, key, strings.Join(settableKeys, ", "))
+	}
+	return nil
+}
+
+func save(path, forceKey string, mutate func(*Config) error) error {
 	if mutate == nil {
 		mutate = func(*Config) error { return nil }
 	}
@@ -212,15 +312,11 @@ func Save(path string, mutate func(*Config) error) error {
 	if err := root.Decode(&cfg); err != nil {
 		return fmt.Errorf("config: decode %s: %w", path, err)
 	}
+	before := cfg
 	if err := mutate(&cfg); err != nil {
 		return fmt.Errorf("config: save %s: %w", path, err)
 	}
-	setMappingKey(root, "extract_provider", cfg.ExtractProvider)
-	setMappingKey(root, "model", cfg.Model)
-	// exporter_cmd is GUI-settable too (desktop Integrations): always kept
-	// accurate — writing an explicit empty clears a stale value instead of
-	// silently resurrecting it on the next save.
-	setMappingKey(root, "exporter_cmd", cfg.ExporterCmd)
+	syncMappingFields(root, before, cfg, forceKey)
 	out, err := yaml.Marshal(doc)
 	if err != nil {
 		return fmt.Errorf("config: encode %s: %w", path, err)
@@ -234,6 +330,39 @@ func Save(path string, mutate func(*Config) error) error {
 		return fmt.Errorf("config: write %s: %w", path, err)
 	}
 	return nil
+}
+
+func syncMappingFields(root *yaml.Node, before, after Config, forceKey string) {
+	if after.ExtractProvider != before.ExtractProvider || forceKey == "extract_provider" {
+		setMappingScalar(root, "extract_provider", "!!str", after.ExtractProvider)
+	}
+	if after.Model != before.Model || forceKey == "model" {
+		setMappingScalar(root, "model", "!!str", after.Model)
+	}
+	if after.Render != before.Render || forceKey == "render" {
+		setMappingScalar(root, "render", "!!str", after.Render)
+	}
+	if after.Format != before.Format || forceKey == "format" {
+		setMappingScalar(root, "format", "!!str", after.Format)
+	}
+	if after.CacheDB != before.CacheDB || forceKey == "cache_db" {
+		setMappingScalar(root, "cache_db", "!!str", after.CacheDB)
+	}
+	if after.MaxCost != before.MaxCost || forceKey == "max_cost" {
+		setMappingScalar(root, "max_cost", "!!float", strconv.FormatFloat(after.MaxCost, 'g', -1, 64))
+	}
+	if after.NoCache != before.NoCache || forceKey == "no_cache" {
+		setMappingScalar(root, "no_cache", "!!bool", strconv.FormatBool(after.NoCache))
+	}
+	if after.ServeTransport != before.ServeTransport || forceKey == "serve_transport" {
+		setMappingScalar(root, "serve_transport", "!!str", after.ServeTransport)
+	}
+	if after.ServeAddr != before.ServeAddr || forceKey == "serve_addr" {
+		setMappingScalar(root, "serve_addr", "!!str", after.ServeAddr)
+	}
+	if after.ExporterCmd != before.ExporterCmd || forceKey == "exporter_cmd" {
+		setMappingScalar(root, "exporter_cmd", "!!str", after.ExporterCmd)
+	}
 }
 
 // writeFileAtomic replaces path via a same-dir temp + rename, so a crash
@@ -264,20 +393,20 @@ func writeFileAtomic(path string, b []byte) error {
 	return os.Rename(f.Name(), path)
 }
 
-// setMappingKey sets key to the scalar string val in a mapping node,
+// setMappingScalar sets key to a typed YAML scalar in a mapping node,
 // appending the pair when absent. Existing comments on the key and its
-// value nodes are kept (only Value/Tag/Kind are touched).
-func setMappingKey(m *yaml.Node, key, val string) {
+// value nodes are kept (only Value/Tag/Kind/Style are touched).
+func setMappingScalar(m *yaml.Node, key, tag, val string) {
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		if m.Content[i].Value == key {
 			v := m.Content[i+1]
-			v.Kind, v.Tag, v.Value, v.Style = yaml.ScalarNode, "!!str", val, 0
+			v.Kind, v.Tag, v.Value, v.Style = yaml.ScalarNode, tag, val, 0
 			return
 		}
 	}
 	m.Content = append(m.Content,
 		&yaml.Node{Kind: yaml.ScalarNode, Value: key},
-		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: val})
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: tag, Value: val})
 }
 
 // Load reads file (if present) then overlays MAGPIE_ env vars.

@@ -36,8 +36,9 @@ func Execute() int {
 
 func rootCmd() *cobra.Command {
 	root := &cobra.Command{
-		Use:   "magpie",
-		Short: "Fetch → clean → extract structured data from the web",
+		Use:     "magpie",
+		Short:   "Fetch → clean → extract structured data from the web",
+		Version: Version,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			// ponytail: the env is the real config surface; the flag is
 			// sugar so GUI/docs don't need env plumbing.
@@ -56,7 +57,7 @@ func rootCmd() *cobra.Command {
 	root.PersistentFlags().StringVar(&apiKey, "api-key", "", "LLM provider API key (overrides env/keyring; never sent to a search engine)")
 	root.PersistentFlags().StringVar(&proxyFile, "proxy-file", "", "proxy pool file: one URL (http|https|socks5) or host:port:user:pass per line; # comments (overrides MAGPIE_PROXY)")
 	root.AddCommand(newScrapeCmd(), newExtractCmd(), newConfigCmd(), newAuthCmd(), newCrawlCmd(), newCacheCmd(), newServeCmd(), newBuildCmd(),
-		newBatchCmd(), newMapCmd(), newSummarizeCmd(), newDiffCmd(), newBrandCmd(), newVerticalCmd(), newSearchCmd(), newWatchCmd(), newInitCmd(), newProfileCmd(), newResearchCmd())
+		newBatchCmd(), newMapCmd(), newSummarizeCmd(), newDiffCmd(), newBrandCmd(), newVerticalCmd(), newSearchCmd(), newWatchCmd(), newInitCmd(), newProfileCmd(), newResearchCmd(), newVersionCmd())
 	return root
 }
 
@@ -123,7 +124,8 @@ func exitCode(err error) int {
 	case errors.Is(err, vertical.ErrURLMismatch),
 		errors.Is(err, fetch.ErrPrivateAddress),
 		errors.Is(err, fetch.ErrProxyConfig),
-		errors.Is(err, crawl.ErrBadScope):
+		errors.Is(err, crawl.ErrBadScope),
+		errors.Is(err, config.ErrInvalid):
 		code = 2
 	}
 	return code
