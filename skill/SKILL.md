@@ -10,9 +10,12 @@ typed JSON: fetch (requests, with browser escalation only when a page needs
 it) → clean (trafilatura boilerplate removal) → extract (JSON Schema,
 zero-LLM selectors, or BYOK LLM). One static binary, no account, no credits.
 
-Setup: `magpie init --client <claude-code|claude-desktop|cursor>` writes the
-MCP stanza into that client's config (merge, idempotent), or copy this stanza
-into the config by hand:
+Setup: `magpie init --client <claude-code|claude-desktop|cursor|windsurf|vscode|zed|cline|opencode|pi|codex>`
+writes the MCP stanza into that client's config (merge, idempotent, one-time
+`.magpie.bak` backup), `magpie init --all` configures all detected installed
+global clients (`--dry-run` previews without writing), and `magpie init --check`
+verifies configured files, binary, and MCP handshake. Or copy this generic
+stanza by hand:
 
 ```json
 { "mcpServers": { "magpie": { "command": "/abs/path/to/magpie", "args": ["serve"] } } }

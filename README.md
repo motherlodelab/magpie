@@ -718,10 +718,14 @@ ones. `crawl_site` runs synchronously to completion (no background jobs),
 returns a `run_id`, and re-invoking it with that `run_id` reports stored
 status without touching the extractor.
 
-**Agent integrations:** `magpie init --client <claude-code|claude-desktop|cursor>`
+**Agent integrations:** `magpie init --client <claude-code|claude-desktop|cursor|windsurf|vscode|zed|cline|opencode|pi|codex>`
 writes this config for you — it merges the `magpie` stanza into the client's
-existing MCP config (other servers and keys survive; idempotent on re-run;
-no env block, ever). `--client generic` or `--dry-run` just prints the stanza:
+existing MCP config (other servers, keys, and TOML comments survive; existing
+files are backed up once to `<path>.magpie.bak`; idempotent on re-run; no env
+block, ever). Use `magpie init --all` to configure all detected installed
+global clients (`--dry-run` previews without writing), `magpie init --check`
+to verify configured files, binary, and MCP handshake, or `--client generic` to
+print the generic stanza:
 
 ```json
 { "mcpServers": { "magpie": { "command": "/abs/path/to/magpie", "args": ["serve"] } } }
