@@ -396,3 +396,47 @@ func TestWithRequestProxy_RoutesGuardedClient(t *testing.T) {
 		t.Errorf("socks conns = %d, want 1 (the ctx override must route the request)", n)
 	}
 }
+
+func TestValidateProxyEnv(t *testing.T) {
+	t.Parallel()
+	st, err := fetch.ValidateProxyEnv("", "", "")
+	if err != nil || st.Configured {
+		t.Fatalf("empty env = %+v, %v; want unconfigured, nil", st, err)
+	}
+
+	st, err = fetch.ValidateProxyEnv("", "http://user:secret@proxy.example:8080", "sticky-host")
+	if err != nil {
+		t.Fatalf("valid single = %v", err)
+	}
+	if !st.Configured || st.Source != "MAGPIE_PROXY" || st.Count != 1 || st.Strategy != "sticky-host" {
+		t.Fatalf("unexpected status: %+v", st)
+	}
+	if len(st.Endpoints) != 1 || st.Endpoints[0] != "proxy.example:8080" {
+		t.Fatalf("endpoints = %v, want [proxy.example:8080]", st.Endpoints)
+	}
+
+	if _, err := fetch.ValidateProxyEnv("", "ftp://user:secret-pass@bad:8080", ""); !errors.Is(err, fetch.ErrProxyConfig) {
+		t.Fatalf("bad single err = %v, want ErrProxyConfig", err)
+	} else if strings.Contains(err.Error(), "secret-pass") {
+		t.Fatalf("bad single error leaked secret: %v", err)
+	}
+
+	if _, err := fetch.ValidateProxyEnv("", "http://proxy.example:8080", "bogus"); !errors.Is(err, fetch.ErrProxyConfig) {
+		t.Fatalf("bad strategy err = %v, want ErrProxyConfig", err)
+	}
+
+	poolFile := filepath.Join(t.TempDir(), "pool.txt")
+	if err := os.WriteFile(poolFile, []byte("# comment\nhttp://u:p@p1.example:8080\np2.example:9090:u2:p2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err = fetch.ValidateProxyEnv(poolFile, "", "")
+	if err != nil {
+		t.Fatalf("valid file = %v", err)
+	}
+	if !st.Configured || st.Source != "MAGPIE_PROXY_FILE" || st.Count != 2 || st.Strategy != "round-robin" {
+		t.Fatalf("unexpected file status: %+v", st)
+	}
+	if len(st.Endpoints) != 2 || st.Endpoints[0] != "p1.example:8080" || st.Endpoints[1] != "p2.example:9090" {
+		t.Fatalf("file endpoints = %v", st.Endpoints)
+	}
+}
