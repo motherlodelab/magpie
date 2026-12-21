@@ -47,7 +47,9 @@ scoped crawling · zero-LLM verticals · 12-tool MCP server · WASM plugins.
 
 ## Prerequisites
 
-- **Go 1.26+** (single static binary, no CGO, no runtime dependencies)
+- **None for prebuilt binaries** (single static binary, no CGO, no runtime
+  dependencies); **Go 1.26+** if installing via `go install` or building
+  from source
 - **Chrome/Chromium** — only for `--render browser`, screenshots, and
   the `browser` test tag; everything else is pure Go. An installed
   Chrome, Chromium or Edge is used first (a snap Chromium is skipped: its
@@ -57,6 +59,65 @@ scoped crawling · zero-LLM verticals · 12-tool MCP server · WASM plugins.
   cleaning, mapping, crawling, verticals, and brand detection need none
 
 ## Installation
+
+### Shell script (Linux / macOS)
+
+Downloads the matching release archive, verifies its SHA-256 against
+`SHA256SUMS`, and installs `magpie` to `~/.local/bin` (override with
+`MAGPIE_INSTALL_DIR` or pin a version with `MAGPIE_VERSION`):
+
+```bash
+curl -fsSL https://magpiescraper.com/install.sh | sh
+```
+
+### Homebrew (macOS / Linux)
+
+```bash
+brew install motherlodelab/tap/magpie
+```
+
+### Scoop (Windows)
+
+```powershell
+scoop bucket add motherlodelab https://github.com/motherlodelab/scoop-bucket
+scoop install motherlodelab/magpie
+```
+
+### Debian / Ubuntu (`.deb`) and Fedora / RHEL (`.rpm`)
+
+Download the package for your architecture (`amd64` or `arm64`) and
+`SHA256SUMS` from [GitHub Releases](https://github.com/motherlodelab/magpie/releases):
+
+```bash
+sha256sum -c SHA256SUMS --ignore-missing
+sudo dpkg -i magpie_*_linux_amd64.deb     # Debian / Ubuntu
+# or:
+sudo rpm -i magpie_*_linux_amd64.rpm      # Fedora / RHEL
+```
+
+Both packages install `/usr/bin/magpie` alongside bash, zsh, and fish
+shell completions.
+
+### Docker / Podman
+
+```bash
+# Minimal image (Alpine, static binary, non-root)
+docker run --rm ghcr.io/motherlodelab/magpie:latest scrape https://example.com --render static
+
+# Browser image (Debian + Chromium + MAGPIE_CHROME_NO_SANDBOX=1, non-root)
+docker run --rm ghcr.io/motherlodelab/magpie:browser scrape https://example.com --render browser
+```
+
+Versioned tags (`:vX.Y.Z`, `:vX.Y.Z-browser`) are published for every
+release alongside multi-arch manifests (`linux/amd64`, `linux/arm64`).
+
+### Go (`go install`)
+
+```bash
+go install github.com/motherlodelab/magpie/cmd/magpie@latest
+```
+
+### From source
 
 1. Clone the repository:
 
@@ -78,6 +139,7 @@ scoped crawling · zero-LLM verticals · 12-tool MCP server · WASM plugins.
    go test ./...
    ```
 
+Verify any installation with `magpie version` and `magpie doctor`.
 Cross-compile static binaries (Windows / Linux / macOS) with
 `CGO_ENABLED=0` — see [Development](#development).
 

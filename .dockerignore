@@ -1,0 +1,15 @@
+.git
+.github
+.pi
+.claude
+.scratch
+dist
+completions
+tmp
+testdata
+benchmarks
+plan
+*.test
+*.out
+*.csv
+/magpie
