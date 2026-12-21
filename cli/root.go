@@ -56,7 +56,8 @@ func rootCmd() *cobra.Command {
 	root.PersistentFlags().StringVar(&apiKey, "api-key", "", "LLM provider API key (overrides env/keyring; never sent to a search engine)")
 	root.PersistentFlags().StringVar(&proxyFile, "proxy-file", "", "proxy pool file: one URL (http|https|socks5) or host:port:user:pass per line; # comments (overrides MAGPIE_PROXY)")
 	root.AddCommand(newScrapeCmd(), newExtractCmd(), newConfigCmd(), newAuthCmd(), newCrawlCmd(), newCacheCmd(), newServeCmd(), newBuildCmd(),
-		newBatchCmd(), newMapCmd(), newSummarizeCmd(), newDiffCmd(), newBrandCmd(), newVerticalCmd(), newSearchCmd(), newWatchCmd(), newInitCmd(), newProfileCmd(), newResearchCmd())
+		newBatchCmd(), newMapCmd(), newSummarizeCmd(), newDiffCmd(), newBrandCmd(), newVerticalCmd(), newSearchCmd(), newWatchCmd(), newInitCmd(), newProfileCmd(), newResearchCmd(), newDoctorCmd())
+	registerCompletions(root)
 	return root
 }
 

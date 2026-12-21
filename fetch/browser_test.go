@@ -154,3 +154,89 @@ func TestLineLogger(t *testing.T) {
 		t.Fatalf("lines = %q, want [\"Progress: 42%%\"]", got)
 	}
 }
+
+func withContainerMarkers(t *testing.T, paths ...string) {
+	t.Helper()
+	old := containerMarkers
+	containerMarkers = paths
+	t.Cleanup(func() { containerMarkers = old })
+}
+
+func TestBrowserStatus_SystemFound(t *testing.T) {
+	skipNoShell(t)
+	withNoBrowser(t)
+	withContainerMarkers(t, filepath.Join(t.TempDir(), "no-marker"))
+	t.Setenv("MAGPIE_CHROME_NO_SANDBOX", "1")
+
+	bin, _ := fakeBrowser(t)
+	withLookPath(t, bin)
+
+	got := BrowserStatus()
+	if !got.Found || got.Source != "system" || got.Path != bin {
+		t.Fatalf("BrowserStatus() = %+v, want Found=true Source=system Path=%q", got, bin)
+	}
+	if got.InContainer {
+		t.Errorf("InContainer = true, want false")
+	}
+	if !got.NoSandbox {
+		t.Errorf("NoSandbox = false, want true")
+	}
+
+	// Snap Chromium is skipped just like installedBrowser().
+	withLookPath(t, "/snap/bin/chromium")
+	got = BrowserStatus()
+	if got.Found || got.Source != "" || got.Path != "" {
+		t.Fatalf("snap BrowserStatus() = %+v, want Found=false", got)
+	}
+}
+
+func TestBrowserStatus_ManagedFound(t *testing.T) {
+	skipNoShell(t)
+	withNoBrowser(t)
+	marker := filepath.Join(t.TempDir(), ".dockerenv")
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	withContainerMarkers(t, marker)
+	t.Setenv("MAGPIE_CHROME_NO_SANDBOX", "")
+
+	bin := launcher.NewBrowser().BinPath()
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Non-executable file must not be treated as a usable managed browser.
+	if err := os.WriteFile(bin, []byte("not-exec"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := BrowserStatus(); got.Found {
+		t.Fatalf("non-executable managed bin: BrowserStatus() = %+v, want Found=false", got)
+	}
+
+	if err := os.Chmod(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got := BrowserStatus()
+	if !got.Found || got.Source != "managed" || got.Path != bin {
+		t.Fatalf("BrowserStatus() = %+v, want Found=true Source=managed Path=%q", got, bin)
+	}
+	if !got.InContainer {
+		t.Errorf("InContainer = false, want true")
+	}
+	if got.NoSandbox {
+		t.Errorf("NoSandbox = true, want false")
+	}
+}
+
+func TestBrowserStatus_Missing(t *testing.T) {
+	withNoBrowser(t)
+	withContainerMarkers(t, filepath.Join(t.TempDir(), "no-marker"))
+	t.Setenv("MAGPIE_CHROME_NO_SANDBOX", "")
+
+	got := BrowserStatus()
+	if got.Found || got.Source != "" || got.Path != "" {
+		t.Fatalf("BrowserStatus() = %+v, want Found=false Source=\"\" Path=\"\"", got)
+	}
+	if got.InContainer || got.NoSandbox {
+		t.Fatalf("BrowserStatus() = %+v, want InContainer=false NoSandbox=false", got)
+	}
+}
