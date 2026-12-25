@@ -157,6 +157,11 @@ func dispatchFixtures(t *testing.T) []dispatchFixture {
 		t.Fatal(err)
 	}
 	for _, de := range des {
+		if de.IsDir() {
+			// Not a page fixture: verticalPages is keyed by file name. The one
+			// directory today is schema/ (F-06's vertical.Schema goldens).
+			continue
+		}
 		page, ok := verticalPages[de.Name()]
 		if !ok {
 			t.Fatalf("testdata/vertical/%s has no page URL in verticalPages — add it or the suite silently skips it", de.Name())
