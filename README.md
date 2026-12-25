@@ -519,7 +519,7 @@ cat stores.txt | magpie crawl --seeds-file - --corpus --max-pages 20000
 | :-- | :-- | :-- |
 | `--schema` | file path or library name (**required unless `--corpus`**) | Schema applied to every page (see `magpie schema`) |
 | `--corpus` | flag | Schema-less corpus mode: one `{url,title,depth,markdown}` JSONL record per page with cleaned main-content text; zero LLM calls, no API key (jsonl only; mutually exclusive with `--schema`) |
-| `--seeds-file` | path (`-` = stdin) | Multi-store run: one absolute http(s) URL per line, replacing `<url>` (mutually exclusive with it and with `--status`); no line-count cap. Read but unused with `--resume` |
+| `--seeds-file` | path (`-` = stdin) | Multi-store run: one absolute http(s) URL per line, replacing `<url>` (mutually exclusive with it and with `--status`); no line-count cap. On `--resume`, read only so the multi-seed budget warning stays active (seeds are never re-fetched) |
 | `--format` | `jsonl\|json\|csv\|sqlite` (default jsonl) | Output shape |
 | `--out` | path (default stdout) | Write records to a file |
 | `--max-pages` | int (default 100) | Max pages to claim/fetch — the **global** budget across every `--seeds-file` seed; in the default mode seeds are claimed before sitemap expansions (not in `--sitemap-only`, where the seed itself is never enqueued), and a multi-seed run cut short says so on stderr (`--resume` continues the pending rows; pass the same `--seeds-file` so the warning stays active) |
