@@ -245,6 +245,21 @@ type urlSet struct {
 	} `xml:"url"`
 }
 
+// ParseSitemap classifies one already-fetched sitemap document for callers
+// that do their own (bounded) fetching: a urlset yields its page <loc>
+// entries, a sitemapindex yields its child-sitemap <loc> entries with
+// isIndex true (the children are listed, never followed), and anything
+// else is an error.
+func ParseSitemap(body []byte) (urls []string, isIndex bool, err error) {
+	if set, ok := parseURLSet(body); ok {
+		return set, false, nil
+	}
+	if children, ok := parseIndex(body); ok {
+		return children, true, nil
+	}
+	return nil, false, fmt.Errorf("crawl: map: document is neither urlset nor sitemapindex")
+}
+
 type sitemapIndex struct {
 	Maps []struct {
 		Loc string `xml:"loc"`
