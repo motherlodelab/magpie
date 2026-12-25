@@ -263,6 +263,31 @@ func handleVertical(d Deps) func(context.Context, *sdk.CallToolRequest, Vertical
 	}
 }
 
+// --- probe_url ---
+
+// ProbeIn is the probe_url input: one URL, zero options (three requests
+// is the contract — page, robots.txt, one sitemap document).
+type ProbeIn struct {
+	URL string `json:"url" jsonschema:"absolute http(s) or file URL to pre-flight before scraping"`
+}
+
+// ProbeOut is the probe_url output: the report itself. An alias, so the
+// CLI and the MCP tool print one definition.
+type ProbeOut = scrape.ProbeReport
+
+// handleProbe returns the report for any fetch outcome — a transport
+// failure is a finding (strategy "unreachable"), never a tool error. The
+// one error is a bad URL (a caller bug the message names the fix for).
+func handleProbe(d Deps) func(context.Context, *sdk.CallToolRequest, ProbeIn) (*sdk.CallToolResult, ProbeOut, error) {
+	return func(ctx context.Context, _ *sdk.CallToolRequest, in ProbeIn) (*sdk.CallToolResult, ProbeOut, error) {
+		report, err := scrape.Probe(ctx, d.ScrapeDeps, in.URL)
+		if err != nil {
+			return nil, ProbeOut{}, fmt.Errorf("mcp: probe_url: %w", err)
+		}
+		return nil, report, nil
+	}
+}
+
 // extractPrompt serves the extract_structured prompt path: schema-less
 // text with no validator. The prompt fan-out lives in scrape.Prompt;
 // this handler owns the content prep and the run.

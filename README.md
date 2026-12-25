@@ -368,6 +368,34 @@ magpie brand https://example.com --out brand.json
 Returns colors, fonts, logo, and favicon. Blocked pages fail loudly,
 never empty. Only flag is `--out`.
 
+#### `magpie probe <url>` — pre-flight a URL, zero LLM
+
+```bash
+magpie probe https://quotes.toscrape.com/            # nine signals + the command to run next
+magpie probe https://quotes.toscrape.com/ --json     # the full report as JSON
+```
+
+One static fetch plus the site's `robots.txt` and one sitemap document —
+never a browser, never an LLM — and the report says what the URL is and
+how to scrape it: status, content type, quality (`empty`,
+`access-denied`, `login-required`, `unavailable`), bot-challenge vendor,
+JS score, embedded data islands (JSON-LD, `__NEXT_DATA__`, `__NUXT__`),
+`og:*` metadata, matching zero-LLM verticals, robots.txt, sitemap,
+selectors cached for the domain, then the recommendation and a
+copy-pasteable `command:`. Strategies: `vertical` (a typed extractor
+handles the URL), `api` (the URL already returns JSON), `static`
+(server-rendered HTML, or the content sits in an embedded data island —
+`--render static` skips a needless browser launch), `browser` (bot
+challenge, blocked or empty page, or a JS-rendered shell), `schema`
+(cached selectors on this domain mean a 0-LLM `--schema` run),
+`unreachable` (the fetch itself failed).
+
+Blocked, challenged and robots-disallowed pages are findings, not
+failures: the probe exits `0` and prints them. Exit `1` only when the URL
+could not be fetched at all (after printing the report); exit `2` for a
+bad URL or a wrong argument count. The same report is the MCP `probe_url`
+tool's output. Only flag is `--json`.
+
 #### `magpie vertical` — zero-LLM typed extraction
 
 ```bash
@@ -559,7 +587,7 @@ HTTP mode exposes unauthenticated `GET /healthz` (`200 ok`) alongside `/mcp`
 (and `/` alias) guarded by `Origin` validation and optional Bearer auth.
 `crawl_site` runs synchronously to completion (no background jobs):
 keep MaxPages bounded or use HTTP mode with generous client timeouts.
-See [MCP server](#mcp-server) for the 13-tool list.
+See [MCP server](#mcp-server) for the 14-tool list.
 
 #### `magpie build` — compile a custom binary with extra modules
 
@@ -869,7 +897,7 @@ print the generic stanza:
 ```
 
 A ready-made agent skill lives in [`skill/SKILL.md`](skill/SKILL.md) — CLI verbs,
-the 13 tools below, and zero-LLM-first guidance for skill-compatible runners
+the 14 tools below, and zero-LLM-first guidance for skill-compatible runners
 (Claude Code, Cursor, …).
 
 | Tool | Action |
@@ -887,6 +915,7 @@ the 13 tools below, and zero-LLM-first guidance for skill-compatible runners
 | `vertical_scrape` | Extract one URL with a named vertical (zero LLM) |
 | `search` | Search the web via BYOK/no-key SERP providers, optionally scrape the top hits |
 | `research` | Deep research: plan, search, read, verify every quote against a stored snapshot, write a cited report (`max_cost_usd` cap, at most the server's `--max-cost`, default $1; poll with `run_id` alone — the first progress message carries it) |
+| `probe_url` | Pre-flight a URL before `scrape_url`: quality, bot-challenge vendor, JS score, data islands, matching verticals, robots.txt, sitemap, cached selectors + the recommended strategy and `magpie scrape` command (zero LLM, zero browser; a fetch failure comes back as `strategy: "unreachable"`, never a tool error) |
 
 HTTP mode: `magpie serve --transport http --addr 127.0.0.1:8089`.
 Details: `magpie serve --help`.

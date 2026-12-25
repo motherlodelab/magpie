@@ -1,0 +1,8 @@
+url: https://dead.example/page?a=1&b=2
+ms: 12
+challenge: none
+verticals: none
+robots: not checked
+sitemap: unknown
+recommendation: unreachable — fetch failed: dial tcp: connection refused
+command: (none — fix the fetch first)

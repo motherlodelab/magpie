@@ -164,7 +164,7 @@ func TestToolCatalog(t *testing.T) {
 		got = append(got, tl.Name)
 	}
 	want := []string{"scrape_url", "crawl_site", "extract_structured", "get_cached_selectors",
-		"batch", "map", "summarize", "diff", "brand", "list_extractors", "vertical_scrape", "search", "research"}
+		"batch", "map", "summarize", "diff", "brand", "list_extractors", "vertical_scrape", "search", "research", "probe_url"}
 	if len(got) != len(want) {
 		t.Fatalf("tool count = %d (%v), want %d", len(got), got, len(want))
 	}
@@ -177,6 +177,108 @@ func TestToolCatalog(t *testing.T) {
 			t.Errorf("missing tool %q in %v", n, got)
 		}
 	}
+}
+
+// TestMCPServer_ToolCount is the ONE place the tool count is asserted;
+// the lane that lands a tool updates it (14 after probe_url, 15 after
+// F-06's get_vertical_schema).
+func TestMCPServer_ToolCount(t *testing.T) {
+	db := openMCPDB(t)
+	cs := dialInMemory(t, testMCPServer(t, db, &fakeExtractor{}), nil)
+	tools, err := cs.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	if len(tools.Tools) != 14 {
+		var names []string
+		for _, tl := range tools.Tools {
+			names = append(names, tl.Name)
+		}
+		t.Errorf("tool count = %d (%v), want 14", len(tools.Tools), names)
+	}
+}
+
+// TestMCP_ProbeURL: the tool returns the report for a page, and a fetch
+// failure is a finding in the report (strategy unreachable) — never a
+// tool error. A bad URL (caller bug) is the one tool error.
+func TestMCP_ProbeURL(t *testing.T) {
+	challenge, err := os.ReadFile(filepath.Join("..", "testdata", "challenge", "cloudflare.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := openMCPDB(t)
+	fx := &fakeExtractor{}
+	cs := dialInMemory(t, magpiemcp.NewServer(agentDeps(db, fx, nil, &fakeAgentFetcher{bodies: map[string]fakeAgentResp{
+		"plain.example/robots.txt": {body: []byte("User-agent: *\nDisallow:\n")},
+		"plain.example/page":       {body: agentHTML("Widget")},
+		"gated.example/robots.txt": {body: []byte("User-agent: *\nDisallow: /page\n")},
+		"gated.example/page":       {status: 403, body: challenge},
+		"dead.example/":            {err: errors.New("dial tcp 127.0.0.1:1: connection refused")},
+	}})), nil)
+
+	out := decodeOut(t, callTool(t, cs, "probe_url", map[string]any{"url": "https://plain.example/page"}, ""))
+	rec, ok := out["recommendation"].(map[string]any)
+	if !ok || rec["strategy"] != "static" {
+		t.Fatalf("recommendation = %v, want static", out["recommendation"])
+	}
+	if out["url"] != "https://plain.example/page" || out["status_code"] != float64(200) || out["quality"] != "" {
+		t.Errorf("report = url %v status %v quality %v", out["url"], out["status_code"], out["quality"])
+	}
+	if robots, ok := out["robots"].(map[string]any); !ok || robots["allowed"] != true {
+		t.Errorf("robots = %v, want allowed", out["robots"])
+	}
+	if !strings.HasPrefix(rec["command"].(string), "magpie scrape ") {
+		t.Errorf("command = %v", rec["command"])
+	}
+
+	gated := decodeOut(t, callTool(t, cs, "probe_url", map[string]any{"url": "https://gated.example/page"}, ""))
+	if gated["challenge"] != "cloudflare" || gated["recommendation"].(map[string]any)["strategy"] != "browser" {
+		t.Errorf("gated report = challenge %v rec %v", gated["challenge"], gated["recommendation"])
+	}
+	if !strings.Contains(gated["recommendation"].(map[string]any)["reason"].(string), "--ignore-robots (exit 5)") {
+		t.Errorf("gated reason lacks the robots warning: %v", gated["recommendation"])
+	}
+
+	dead := decodeOut(t, callTool(t, cs, "probe_url", map[string]any{"url": "https://dead.example/"}, ""))
+	if rec := dead["recommendation"].(map[string]any); rec["strategy"] != "unreachable" || !strings.HasPrefix(rec["reason"].(string), "fetch failed:") {
+		t.Errorf("dead report = %v, want unreachable with fetch failed", dead["recommendation"])
+	}
+
+	// Vacuity guard: a bad URL IS a tool error (caller bug, fixable from the message).
+	res := callTool(t, cs, "probe_url", map[string]any{"url": "not a url"}, "")
+	if !res.IsError || !strings.Contains(toolErrText(t, res), "http(s)://") {
+		t.Errorf("bad url: res = %+v, want a tool error naming the URL rule", res.Content)
+	}
+	if fx.total() != 0 {
+		t.Errorf("probe made %d extractor calls, want 0 (zero LLM)", fx.total())
+	}
+
+	// D6: zero options — `url` is the one property, and it is required.
+	tools, err := cs.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	for _, tl := range tools.Tools {
+		if tl.Name != "probe_url" {
+			continue
+		}
+		raw, merr := json.Marshal(tl.InputSchema)
+		if merr != nil {
+			t.Fatal(merr)
+		}
+		var sch struct {
+			Required   []string                   `json:"required"`
+			Properties map[string]json.RawMessage `json:"properties"`
+		}
+		if jerr := json.Unmarshal(raw, &sch); jerr != nil {
+			t.Fatalf("probe_url schema not JSON: %v", jerr)
+		}
+		if _, only := sch.Properties["url"]; len(sch.Properties) != 1 || !only || len(sch.Required) != 1 || sch.Required[0] != "url" {
+			t.Errorf("probe_url input schema = required %v properties %v, want exactly a required url", sch.Required, sch.Properties)
+		}
+		return
+	}
+	t.Error("probe_url missing from the catalog")
 }
 
 func TestWiden_PreservesRequired(t *testing.T) {

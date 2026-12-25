@@ -248,6 +248,25 @@ func TestSitemap_Garbage(t *testing.T) {
 	}
 }
 
+// TestParseSitemap pins the single-document classifier probe fetches with:
+// urlset → page locs, sitemapindex → child locs + isIndex (never
+// followed), anything else → error.
+func TestParseSitemap(t *testing.T) {
+	urls, isIndex, err := ParseSitemap([]byte(urlsetOf("https://example.com/a", "https://example.com/b")))
+	if err != nil || isIndex || len(urls) != 2 || urls[0] != "https://example.com/a" || urls[1] != "https://example.com/b" {
+		t.Errorf("urlset = (%v, %v, %v), want [a b] false nil", urls, isIndex, err)
+	}
+	urls, isIndex, err = ParseSitemap([]byte(indexListing("https://example.com/c1.xml", "https://example.com/c2.xml")))
+	if err != nil || !isIndex || len(urls) != 2 || urls[1] != "https://example.com/c2.xml" {
+		t.Errorf("index = (%v, %v, %v), want [c1 c2] true nil", urls, isIndex, err)
+	}
+	for _, bad := range []string{"<not xml", "", "<html><body>x</body></html>", "<urlset></urlset>"} {
+		if _, _, err := ParseSitemap([]byte(bad)); err == nil {
+			t.Errorf("ParseSitemap(%q) err = nil, want error", bad)
+		}
+	}
+}
+
 // --- Phase D additions: depth recursion, entities, tolerance, partials,
 // budget-vs-cancel, content-encoding gzip. TestSitemap_Garbage above is
 // unchanged: the empty+firstErr rule preserves its wording. ---
