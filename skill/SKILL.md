@@ -27,7 +27,9 @@ Extraction costs no tokens unless you ask for it. On an unknown site, call
 `probe_url` (or `magpie probe <url>`) before `scrape_url`: one zero-LLM,
 zero-browser call reports whether the page is blocked, bot-challenged, a
 JS shell, a JSON endpoint, a typed vertical, or plain server-rendered HTML,
-and returns the exact `magpie scrape` command to run next. In order of
+and returns the `magpie scrape` command to run next (plus `alternatives` —
+the `schema` strategy's `--schema <file>` rides there, and `unreachable` has
+no command). In order of
 preference:
 
 1. `vertical` / `vertical_scrape` — typed extraction from a known vertical
@@ -55,7 +57,7 @@ preference:
 | `magpie diff <url> --against <file>` | Word-level diff of a URL vs a previous markdown snapshot |
 | `magpie brand <url>` | Brand colors, fonts, logo, favicon (zero LLM) |
 | `magpie vertical [--list] [<url> --name]` | Zero-LLM typed extraction |
-| `magpie shopify <store>` | Stream a Shopify store's whole catalog (`/products.json`, 250 per page) as product records, zero LLM |
+| `magpie shopify <store>` | Stream a Shopify store's catalog (`/products.json`, 250 per page) as product records, zero LLM; `--max-pages` caps the walk (default 50 pages, i.e. 12,500 products) |
 | `magpie schema [<vertical> \| ls \| new \| validate \| draft]` | Print a vertical's JSON Schema; manage the schema library that `--schema <name>` resolves |
 
 Run `magpie <verb> --help` for flags (output format, selectors, schema,
