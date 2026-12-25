@@ -398,7 +398,17 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 		if err != nil {
 			return Result{}, err
 		}
-		return Result{}, &clean.QualityError{Issue: cleaned.Quality, URL: rawURL}
+		// Discovery is for exactly the pages the gate stops (thin/blocked
+		// SPAs): rank the full drain before leaving so the CLI can still name
+		// the API behind the page. Bodies stay off the error path (XHR nil).
+		// A Result beside an error is never a success — every caller checks
+		// err first (the CLI prints these to stderr only; stdout on exit 8
+		// stays empty).
+		res := Result{RunID: runID, URL: page.URL, FinalURL: cleaned.FinalURL}
+		if o.SuggestAPI {
+			res.SuggestedEndpoints = SuggestEndpoints(page.URL, page.XHR, suggestTopN)
+		}
+		return res, &clean.QualityError{Issue: cleaned.Quality, URL: rawURL}
 	}
 	// The browser collector drained EVERYTHING under SuggestAPI: rank the
 	// full drain first, then put the pattern filter back on XHR so it keeps

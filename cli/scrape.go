@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -204,6 +205,7 @@ func runScrape(ctx context.Context, rawURL string, o scrapeOptions) error {
 		SuggestAPI: o.SuggestAPI,
 	})
 	if err != nil {
+		printSuggestHints(res, err)
 		return keyHint(err, provider) // exitFor owns the code mapping
 	}
 	// Screenshot owns its whole output contract in one place: --out
@@ -292,6 +294,21 @@ func markdownDoc(r scrape.Result) (string, error) {
 		Markdown: r.Markdown, StructuredData: orEmpty(r.StructuredData),
 		XHR: r.XHR, SuggestedAPI: r.SuggestedEndpoints,
 	}, "scrape")
+}
+
+// printSuggestHints writes the endpoint suggestions a --suggest-api run
+// collected before its page failed the quality gate: discovery is for
+// exactly those pages, and the error path owns no stdout. stderr only —
+// stdout on exit 8 stays empty (the page-json envelope is success-only).
+// Run already capped the list at the top 5.
+func printSuggestHints(res scrape.Result, err error) {
+	var qe *clean.QualityError
+	if !errors.As(err, &qe) || len(res.SuggestedEndpoints) == 0 {
+		return
+	}
+	for _, s := range res.SuggestedEndpoints {
+		fmt.Fprintf(os.Stderr, "suggested_api: %s  (score %d, items %d, keys: %s)\n", s.URL, s.Score, s.Items, strings.Join(s.Keys, ","))
+	}
 }
 
 // pageJSONDoc renders the page-format json output: the rendered page
