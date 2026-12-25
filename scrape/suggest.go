@@ -56,7 +56,8 @@ var suggestDenylist = []string{
 //
 // Scoring, one line each:
 //   - skip: status outside 2xx, empty body, body that fails json.Valid,
-//     denylisted host, top-level scalar JSON;
+//     denylisted host, top-level scalar JSON, and a cross-host capture
+//     without a path hint;
 //   - +3: a top-level array with ≥1 object, or a top-level object with a
 //     field that is such an array (the {data: [...], next: ...} envelope;
 //     the first such field in document order). Any other array or object: 0;
