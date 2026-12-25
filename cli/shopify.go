@@ -50,7 +50,7 @@ Static fetch only. Exit 3 when the store has no catalog.`,
 		fmt.Sprintf("products per page, 1..%d (Shopify's per-page ceiling)", vertical.CatalogLimitMax))
 	cmd.Flags().IntVar(&maxPages, "max-pages", defaultShopifyMaxPages,
 		"pages to fetch for the store; the walk ends earlier on the first short or empty page (a catalog that is an exact multiple of --limit costs one extra, empty request)")
-	cmd.Flags().StringVar(&out, "out", "", "output path (default stdout; created on the first record, so a run that writes none leaves an existing file untouched)")
+	cmd.Flags().StringVar(&out, "out", "", "output path (default stdout; jsonl is created on the first record, so a run that writes no record leaves an existing file untouched; --format json writes [] for an empty catalog)")
 	cmd.Flags().StringVar(&format, "format", "jsonl", "jsonl|json")
 	cmd.Flags().StringVar(&browser, "browser", "", "TLS-impersonating browser fingerprint: "+fetch.BrowserHelp)
 	cmd.Flags().StringVar(&lang, "lang", "", "Accept-Language header value, e.g. fr-CA,fr;q=0.9 (no control characters)")
