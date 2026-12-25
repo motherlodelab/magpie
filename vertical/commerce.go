@@ -62,31 +62,9 @@ func extractShopify(ctx context.Context, f Fetcher, u *url.URL) (map[string]any,
 	if err != nil {
 		return nil, err
 	}
-	// price arrives as integer cents → major units as float (compared with
-	// 1e-9 tolerance in tests — 1999/100 is not exact in binary).
-	price := num(m, "price") / 100
-	var images []any
-	if raw, _ := m["images"].([]any); raw != nil {
-		for _, im := range raw {
-			if imM, _ := im.(map[string]any); imM != nil {
-				if src := str(imM, "src"); src != "" {
-					images = append(images, src)
-				}
-			}
-		}
-	}
-	if images == nil {
-		images = []any{}
-	}
-	// NOTE: the .js payload carries no currency — the key is omitted, never guessed.
-	return map[string]any{
-		"title":  str(m, "title"),
-		"vendor": str(m, "vendor"),
-		"price":  price,
-		"type":   str(m, "type", "product_type"),
-		"images": images,
-		"url":    u.Scheme + "://" + u.Host + "/products/" + handle,
-	}, nil
+	// The .js payload carries price as integer cents → major units as float
+	// (compared with 1e-9 tolerance in tests — 1999/100 is not exact in binary).
+	return shopifyProductRecord(m, u.Scheme, u.Host, handle, num(m, "price")/100), nil
 }
 
 func extractEcommerce(ctx context.Context, f Fetcher, u *url.URL) (map[string]any, error) {
