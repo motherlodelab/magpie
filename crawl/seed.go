@@ -55,12 +55,19 @@ func (c *crawlContext) seed(ctx context.Context) error {
 		// instead of enqueuing raw sitemap-XML URLs, scoped against THIS
 		// seed. In normal mode expansion NEVER fails the crawl: warn and
 		// proceed seed-only. In sitemap-only mode the expansion IS the
-		// frontier, so an expansion error is fatal (there is no seed-only
-		// fallback — the seed URL is explicitly excluded from the contract).
+		// frontier, so an expansion error is fatal for a single seed (there
+		// is no seed-only fallback — the seed URL is explicitly excluded
+		// from the contract); with several seeds it skips that seed,
+		// warned, exactly as robots does — unless every seed comes up empty,
+		// which is still ErrSitemapOnlyEmpty below, never a silent empty run.
 		expanded, _, serr := ListSitemapURLs(ctx, c.static, seed)
 		if serr != nil {
 			if c.opts.SitemapOnly {
-				return fmt.Errorf("crawl: sitemap-only: %w", serr)
+				if len(all) == 1 {
+					return fmt.Errorf("crawl: sitemap-only: %w", serr)
+				}
+				fmt.Fprintf(os.Stderr, "crawl: seed %s: sitemap: %v; skipping\n", seedHost, serr)
+				continue
 			}
 			fmt.Fprintf(os.Stderr, "crawl: sitemap expansion: %v; continuing seed-only\n", serr)
 			queue = append(queue, seed)
