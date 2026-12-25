@@ -1,6 +1,6 @@
 // Probe: the zero-LLM, zero-browser pre-flight behind `magpie probe` and
 // the MCP probe_url tool. One static fetch plus robots.txt and one
-// sitemap document, nine signals, one recommended strategy (spec: plan
+// sitemap document, eleven signals, one recommended strategy (spec: plan
 // §3.3 D1–D7). A probe never launches a browser — it reports whether one
 // is needed — and never writes a run row (a probe is not a run).
 
@@ -41,7 +41,7 @@ const (
 // path, whatever the strategy (verbatim contract, plan §3.3).
 const robotsWarning = "warning: robots.txt disallows this path; magpie refuses without --ignore-robots (exit 5)"
 
-// ProbeReport is one probe: nine signals about a URL plus the recommended
+// ProbeReport is one probe: eleven signals about a URL plus the recommended
 // strategy. A completed probe always yields a report — blocked, challenged
 // and robots-disallowed pages are findings, not errors. Pointer sections
 // are omitted (nil) when there was nothing to check.
