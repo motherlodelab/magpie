@@ -486,7 +486,7 @@ only; no browser rendering.
 | Flag | Values / default | Action |
 | :-- | :-- | :-- |
 | `--limit` | int (default 250) | Products per page, 1..250 (Shopify's per-page ceiling) |
-| `--max-pages` | int (default 50) | Page cap per store |
+| `--max-pages` | int (default 50) | Page cap per store; a walk stopped here says so on stderr |
 | `--format` | `jsonl\|json` (default jsonl) | One record per line, or one array |
 | `--out` | path (default stdout) | Write records to a file |
 | `--browser` | fingerprint (see scrape) | TLS impersonation for every request |
@@ -496,7 +496,9 @@ One small JSON request per 250 products; the walk ends on the first
 short or empty page, or at `--max-pages` (a catalog that is an exact
 multiple of `--limit` costs one extra, empty request). The summary line
 goes to stderr — `shopify: N products, P pages, store HOST`, where `P`
-is the requests actually made. JSONL streams, so a run that fails
+is the requests actually made, followed by `shopify: --max-pages N
+reached; the catalog may have more pages — raise --max-pages to continue`
+when the cap ended the walk. JSONL streams, so a run that fails
 part-way keeps the records it already wrote. A store with no catalog
 (`/products.json` is a 404, or the site is not a Shopify store) exits 3.
 

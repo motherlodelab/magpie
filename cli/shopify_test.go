@@ -209,3 +209,48 @@ func TestShopify_CompletesFormat(t *testing.T) {
 		t.Errorf("__complete shopify --format = %v, want [jsonl json]", got)
 	}
 }
+
+// The walk stopping at --max-pages is reported (stderr only, stdout
+// untouched) — the shopify twin of crawl's budget warning. A walk that
+// ends on a short page before the cap says nothing (guard).
+func TestShopify_MaxPagesNotice(t *testing.T) {
+	t.Run("stopped at the cap", func(t *testing.T) {
+		store, hits := shopifyFixture(t, 10, nil)
+		var err error
+		var stdout, stderr string
+		stdout, stderr = captureOutput(t, func() {
+			err = runShopify(t.Context(), store, shopifyOptions{Limit: 2, MaxPages: 2})
+		})
+		if err != nil {
+			t.Fatalf("shopify: %v", err)
+		}
+		if n := hits.Load(); n != 2 {
+			t.Fatalf("requests = %d, want 2 (the cap); the notice would be untested", n)
+		}
+		if n := strings.Count(strings.TrimSpace(stdout), "\n") + 1; n != 4 {
+			t.Fatalf("stdout records = %d, want 4 (two full pages of 2)", n)
+		}
+		want := "shopify: 4 products, 2 pages, store " + strings.TrimPrefix(store, "http://") + "\n" +
+			"shopify: --max-pages 2 reached; the catalog may have more pages — raise --max-pages to continue\n"
+		if stderr != want {
+			t.Errorf("stderr = %q, want summary + notice %q", stderr, want)
+		}
+	})
+	t.Run("short page before the cap", func(t *testing.T) {
+		store, hits := shopifyFixture(t, 3, nil)
+		var err error
+		var stderr string
+		_, stderr = captureOutput(t, func() {
+			err = runShopify(t.Context(), store, shopifyOptions{Limit: 2, MaxPages: 10})
+		})
+		if err != nil {
+			t.Fatalf("shopify: %v", err)
+		}
+		if n := hits.Load(); n != 2 {
+			t.Fatalf("requests = %d, want 2 (full page + short page)", n)
+		}
+		if want := "shopify: 3 products, 2 pages, store " + strings.TrimPrefix(store, "http://") + "\n"; stderr != want {
+			t.Errorf("stderr = %q, want only the summary %q", stderr, want)
+		}
+	})
+}

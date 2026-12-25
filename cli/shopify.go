@@ -125,6 +125,12 @@ func runShopify(ctx context.Context, storeURL string, o shopifyOptions) error {
 		}
 	}
 	fmt.Fprintf(os.Stderr, "shopify: %d products, %d pages, store %s\n", count, pages, u.Host)
+	// The walk stopping at the cap is worth a line: a 30k-product store
+	// would otherwise report 12,500 products and exit 0 (crawl's budget
+	// warning is the precedent). Stderr only; stdout is the records.
+	if pages == opts.MaxPages {
+		fmt.Fprintf(os.Stderr, "shopify: --max-pages %d reached; the catalog may have more pages — raise --max-pages to continue\n", opts.MaxPages)
+	}
 	return nil
 }
 
