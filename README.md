@@ -525,7 +525,7 @@ cat stores.txt | magpie crawl --seeds-file - --corpus --max-pages 20000
 | `--seeds-file` | path (`-` = stdin) | Multi-store run: one absolute http(s) URL per line, replacing `<url>` (mutually exclusive with it and with `--status`); no line-count cap. On `--resume`, read only so the multi-seed budget warning stays active (seeds are never re-fetched) |
 | `--format` | `jsonl\|json\|csv\|sqlite` (default jsonl) | Output shape |
 | `--out` | path (default stdout) | Write records to a file |
-| `--max-pages` | int (default 100) | Max pages to claim/fetch — the **global** budget across every `--seeds-file` seed; in the default mode seeds are claimed before sitemap expansions (not in `--sitemap-only`, where the seed itself is never enqueued), and a multi-seed run cut short says so on stderr (`--resume` continues the pending rows; pass the same `--seeds-file` so the warning stays active) |
+| `--max-pages` | int (default 100) | Max pages to claim/fetch — the **global** budget across every `--seeds-file` seed; in the default mode seeds are claimed before sitemap expansions (in `--sitemap-only` the seed itself is never enqueued), expansions are interleaved round-robin across stores, and a multi-seed run cut short says so on stderr (`--resume` continues the pending rows; pass the same `--seeds-file` so the warning stays active) |
 | `--max-depth` | int (default 3) | Max link depth from the seed |
 | `--concurrency` | int (default 8) | Fetch workers |
 | `--rate` | float (default 1) | Per-host requests/sec |
@@ -555,9 +555,10 @@ a stderr warning** while the rest of the run proceeds (exit 5 only when
 another host — and `--max-pages` is the single page budget for the whole
 run, so raise it to the total you want across all stores. In the default
 mode seeds are enqueued before their sitemap expansions, so every store's
-front page is **claimed** before any store's sitemap is walked (not in
-`--sitemap-only`, where the seed itself is never enqueued and expansions
-still go store by store); when `--max-pages` cuts a multi-seed run short,
+front page is **claimed** before any store's sitemap is walked, and the
+expansions are interleaved round-robin across stores, so a run cut short
+by `--max-pages` spreads its budget evenly (in `--sitemap-only` the seed
+itself is never enqueued); when `--max-pages` cuts a multi-seed run short,
 magpie says so on stderr and `--resume <run_id>` continues the pending
 rows — pass the same `--seeds-file` on resume so the warning stays active
 (a single-URL `--resume` is a one-seed run and stays silent by design).

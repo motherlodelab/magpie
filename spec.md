@@ -894,7 +894,9 @@ additive-omitempty fields) except the hidden-text strip, which changes
   branch bypasses `Report` (rare path, acceptable).
 - **`crawl --sitemap-only` (MCP `sitemap_only`):** frontier = scope-filtered
   sitemap URLs only — no seed enqueue (the seed is fetched only if the
-  sitemap lists it), no link-following. `maxPages` caps and scope filters
+  sitemap lists it), no link-following; with several `--seeds-file` seeds
+  the per-seed expansions are interleaved round-robin (each store's list
+  keeps its own order). `maxPages` caps and scope filters
   apply unchanged. Zero in-scope URLs → typed `ErrSitemapOnlyEmpty` →
   **exit 3** (documented contract; never a silent 0-page success), and an
   expansion error is fatal in this mode (there is no seed-only fallback) —
