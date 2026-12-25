@@ -75,6 +75,9 @@ func (c *crawlContext) seed(ctx context.Context) error {
 		}
 		expansions = append(expansions, filtered...)
 	}
+	// ponytail: in --sitemap-only the seed is never enqueued, so multi-seed
+	// expansions still enqueue store by store (A's before B's); seeds-first
+	// does not apply there — revisit if that mode needs budget fairness.
 	queue = append(queue, expansions...)
 	if len(blocked) > 0 && len(blocked) == len(all) {
 		if ferr := c.db.FinishRun(c.runID, 0, 0, "robots_blocked"); ferr != nil {
