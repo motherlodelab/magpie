@@ -1,14 +1,18 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/motherlodelab/magpie/fetch"
@@ -496,6 +500,32 @@ func TestScrape_XHREnvelope(t *testing.T) {
 	if _, present := raw["xhr"]; present {
 		t.Error("nil XHR must omit the xhr key entirely")
 	}
+
+	// Phase BB byte-identity: with neither captures nor suggestions the
+	// envelope is exactly the pre-BB shape — the five original keys, in
+	// order, written out here as master printed them.
+	const want = "{\n  \"url\": \"https://x\",\n  \"final_url\": \"https://x\",\n  \"title\": \"t\",\n  \"markdown\": \"\",\n  \"structured_data\": null\n}"
+	if !bytes.Equal([]byte(doc), []byte(want)) {
+		t.Errorf("no-flag markdown envelope drifted:\n got %s\nwant %s", doc, want)
+	}
+
+	// Suggestions without captures: a sibling `suggested_api` key, still
+	// no `xhr` key, and nothing else changed.
+	doc, err = markdownDoc(scrape.Result{URL: "https://x", FinalURL: "https://x", Title: "t", SuggestedEndpoints: suggestedFixture()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keyed map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(doc), &keyed); err != nil {
+		t.Fatalf("envelope not JSON: %v", doc)
+	}
+	wantKeys := []string{"final_url", "markdown", "structured_data", "suggested_api", "title", "url"}
+	if got := mapKeys(keyed); !reflect.DeepEqual(got, wantKeys) {
+		t.Fatalf("keys = %v, want %v (suggested_api added, xhr absent)", got, wantKeys)
+	}
+	if got, want := compact(t, keyed["suggested_api"]), compact(t, mustJSON(t, suggestedFixture())); !bytes.Equal(got, want) {
+		t.Errorf("suggested_api = %s, want %s", got, want)
+	}
 }
 
 // TestScrape_XHRJSONEnvelope — the page-format json path re-marshals the
@@ -504,7 +534,8 @@ func TestScrape_XHREnvelope(t *testing.T) {
 // float64, silently corrupting IDs above 2^53).
 func TestScrape_XHRJSONEnvelope(t *testing.T) {
 	rendered := `{"id":9007199254740993,"ok":true,"ts":1735689600000}`
-	doc, err := xhrJSONEnvelope(rendered, []fetch.XHRCapture{{URL: "https://x/api", Status: 200}})
+	canned := []fetch.XHRCapture{{URL: "https://x/api", Status: 200}}
+	doc, err := xhrJSONEnvelope(rendered, canned, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -513,6 +544,35 @@ func TestScrape_XHRJSONEnvelope(t *testing.T) {
 	}
 	if !strings.Contains(doc, `"xhr"`) {
 		t.Error("xhr key missing from envelope")
+	}
+	// Phase BB byte-identity: the xhr-only envelope is exactly the pre-BB
+	// shape — the fixture re-marshalled with xhr and nothing else.
+	if want := remarshal(t, rendered, map[string]any{"xhr": canned}); !bytes.Equal([]byte(doc), want) {
+		t.Errorf("xhr-only envelope drifted:\n got %s\nwant %s", doc, want)
+	}
+
+	// Suggest-only: suggested_api injected, xhr ABSENT (never null).
+	doc, err = xhrJSONEnvelope(rendered, nil, suggestedFixture())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := remarshal(t, rendered, map[string]any{"suggested_api": suggestedFixture()}); !bytes.Equal([]byte(doc), want) {
+		t.Errorf("suggest-only envelope:\n got %s\nwant %s", doc, want)
+	}
+	if strings.Contains(doc, `"xhr"`) {
+		t.Errorf("suggest-only envelope carries an xhr key (a null would be a contract change):\n%s", doc)
+	}
+
+	// Both empty: the page JSON re-marshalled, no injected key at all.
+	doc, err = xhrJSONEnvelope(rendered, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := remarshal(t, rendered, nil); !bytes.Equal([]byte(doc), want) {
+		t.Errorf("empty envelope drifted:\n got %s\nwant %s", doc, want)
+	}
+	if strings.Contains(doc, "xhr") || strings.Contains(doc, "suggested_api") {
+		t.Errorf("empty envelope injected a key:\n%s", doc)
 	}
 }
 
@@ -548,7 +608,7 @@ func TestXHREnvelope_Injection(t *testing.T) {
   "markdown": "md"
 }`
 	canned := []fetch.XHRCapture{{URL: "https://x/api", Status: 200, Body: "1"}}
-	doc, err := xhrJSONEnvelope(rendered, canned)
+	doc, err := xhrJSONEnvelope(rendered, canned, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -565,5 +625,260 @@ func TestXHREnvelope_Injection(t *testing.T) {
 	}
 	if first := xhrs[0].(map[string]any); first["url"] != "https://x/api" || first["status"] != float64(200) {
 		t.Errorf("capture = %v, want the canned capture", first)
+	}
+}
+
+// --- Phase BB: --suggest-api ---
+
+func suggestedFixture() []scrape.EndpointSuggestion {
+	return []scrape.EndpointSuggestion{
+		{URL: "https://x/api/items", Score: 6, Items: 12, Keys: []string{"id", "name"}, Reasons: []string{"array of 12 objects", "same host"}},
+		{URL: "https://x/api/stock", Score: 4, Items: 3, Keys: []string{"id"}, Reasons: []string{"array of 3 objects", "path hint /api"}},
+	}
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// compact re-marshals a raw JSON value without whitespace, so two
+// serializations of the same value compare byte for byte.
+func compact(t *testing.T, raw json.RawMessage) []byte {
+	t.Helper()
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatalf("raw value not JSON: %v (%s)", err, raw)
+	}
+	return mustJSON(t, v)
+}
+
+func mapKeys(m map[string]json.RawMessage) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// remarshal is the page-json envelope's UseNumber re-marshal, written out
+// here so the byte-identity assertions compare against something other
+// than the function under test. extra keys are injected after the decode.
+func remarshal(t *testing.T, rendered string, extra map[string]any) []byte {
+	t.Helper()
+	dec := json.NewDecoder(strings.NewReader(rendered))
+	dec.UseNumber()
+	var env map[string]any
+	if err := dec.Decode(&env); err != nil {
+		t.Fatalf("fixture not JSON: %v", err)
+	}
+	for k, v := range extra {
+		env[k] = v
+	}
+	b, err := json.MarshalIndent(env, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// TestScrape_SuggestAPIEnvelope — the page-format json envelope carries
+// the ranked candidates under suggested_api (two entries, fields intact)
+// and NO xhr key: a suggest-only run has no captures, and a null would be
+// a contract change.
+func TestScrape_SuggestAPIEnvelope(t *testing.T) {
+	doc, err := xhrJSONEnvelope(`{"url":"https://x","markdown":"md"}`, nil, suggestedFixture())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env map[string]any
+	if err := json.Unmarshal([]byte(doc), &env); err != nil {
+		t.Fatalf("not JSON: %v", doc)
+	}
+	if env["url"] != "https://x" || env["markdown"] != "md" {
+		t.Errorf("original keys lost: %v", env)
+	}
+	if _, has := env["xhr"]; has {
+		t.Fatalf("xhr key present (%v) on a suggest-only envelope; want it absent, never null", env["xhr"])
+	}
+	if got, want := compact(t, mustJSON(t, env["suggested_api"])), compact(t, mustJSON(t, suggestedFixture())); !bytes.Equal(got, want) {
+		t.Errorf("suggested_api = %s, want %s", got, want)
+	}
+}
+
+// TestScrape_SuggestMarkdownEnvelope — the markdown envelope carries the
+// candidates the same way (a sibling of xhr in markdownOut). The
+// "only when non-empty" half is TestScrape_XHREnvelope's literal pin.
+func TestScrape_SuggestMarkdownEnvelope(t *testing.T) {
+	doc, err := markdownDoc(scrape.Result{URL: "https://x", FinalURL: "https://x", Title: "t", SuggestedEndpoints: suggestedFixture()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keyed map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(doc), &keyed); err != nil {
+		t.Fatalf("not JSON: %v", doc)
+	}
+	if got, want := compact(t, keyed["suggested_api"]), compact(t, mustJSON(t, suggestedFixture())); !bytes.Equal(got, want) {
+		t.Errorf("suggested_api = %s, want %s", got, want)
+	}
+}
+
+// TestScrape_PageJSONDoc — the page-format json dispatch. Neither captures
+// nor suggestions → the rendered page verbatim (the no-flag path,
+// byte-identical by construction). Suggestions alone → the envelope: the
+// guard that would have dropped suggested_api on every suggest-only run
+// (plan §0.2). Each key appears exactly when its input is non-empty —
+// absent, never null.
+func TestScrape_PageJSONDoc(t *testing.T) {
+	const rendered = `{"url":"https://x","markdown":"md"}`
+	canned := []fetch.XHRCapture{{URL: "https://x/api", Status: 200}}
+	for name, r := range map[string]scrape.Result{
+		"no flag":        {Rendered: rendered},
+		"flag, no ranks": {Rendered: rendered, SuggestedEndpoints: []scrape.EndpointSuggestion{}},
+		"empty captures": {Rendered: rendered, XHR: []fetch.XHRCapture{}},
+	} {
+		doc, err := pageJSONDoc(r)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if doc != rendered {
+			t.Errorf("%s: output = %q, want the rendered page verbatim", name, doc)
+		}
+	}
+	for name, r := range map[string]scrape.Result{
+		"suggest-only": {Rendered: rendered, SuggestedEndpoints: suggestedFixture()},
+		"xhr-only":     {Rendered: rendered, XHR: canned},
+		"both":         {Rendered: rendered, XHR: canned, SuggestedEndpoints: suggestedFixture()},
+	} {
+		doc, err := pageJSONDoc(r)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		extra := map[string]any{}
+		if len(r.XHR) > 0 {
+			extra["xhr"] = r.XHR
+		}
+		if len(r.SuggestedEndpoints) > 0 {
+			extra["suggested_api"] = r.SuggestedEndpoints
+		}
+		if want := remarshal(t, rendered, extra); !bytes.Equal([]byte(doc), want) {
+			t.Errorf("%s:\n got %s\nwant %s", name, doc, want)
+		}
+	}
+}
+
+// TestScrape_SuggestStaticExit2PreIO — --render static --suggest-api is a
+// usage error before any I/O: exit 2, the house message, zero requests on
+// an origin that would answer — through runScrape and through the cobra
+// command (the flag reaches scrape's boundary).
+func TestScrape_SuggestStaticExit2PreIO(t *testing.T) {
+	testEnv(t, "cache.db")
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("<html><body><p>ok</p></body></html>")) //nolint:errcheck // test server
+	}))
+	t.Cleanup(srv.Close)
+	const want = "scrape: suggest-api requires browser rendering (render auto|browser, not static)"
+
+	err := runScrape(t.Context(), srv.URL, scrapeOptions{Format: "json", Render: "static", SuggestAPI: true})
+	if codeOf(err) != 2 {
+		t.Fatalf("exit = %d (err=%v), want 2", codeOf(err), err)
+	}
+	if err.Error() != want {
+		t.Errorf("err = %q, want %q", err.Error(), want)
+	}
+
+	resetGlobals()
+	root := rootCmd()
+	captureOutput(t, func() {
+		root.SetArgs([]string{"scrape", srv.URL, "--render", "static", "--suggest-api"})
+		err = root.Execute()
+	})
+	if codeOf(err) != 2 || !strings.Contains(err.Error(), want) {
+		t.Errorf("cobra: exit = %d err=%v, want 2 with the house message", codeOf(err), err)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Errorf("server hit %d times; the rejection must be pre-I/O", n)
+	}
+}
+
+// TestScrape_SuggestAPIFlag — a bool flag on scrape, help names the
+// browser-only constraint.
+func TestScrape_SuggestAPIFlag(t *testing.T) {
+	f := newScrapeCmd().Flags().Lookup("suggest-api")
+	if f == nil {
+		t.Fatal("--suggest-api not registered on scrape")
+	}
+	if f.Value.Type() != "bool" || f.DefValue != "false" {
+		t.Errorf("type/default = %s/%s, want bool/false", f.Value.Type(), f.DefValue)
+	}
+	for _, want := range []string{"suggest", "browser rendering only"} {
+		if !strings.Contains(f.Usage, want) {
+			t.Errorf("usage %q missing %q", f.Usage, want)
+		}
+	}
+}
+
+// TestScrape_SuggestAbsentFromExtractedAndVerticalDocs — a schema run or
+// a vertical run is not a discovery run: neither envelope carries
+// suggested_api even when the result has candidates (documented
+// non-surfacing, pinned).
+func TestScrape_SuggestAbsentFromExtractedAndVerticalDocs(t *testing.T) {
+	edoc, err := extractedDoc(scrape.Result{URL: "https://x", FinalURL: "https://x", Title: "t",
+		Record: map[string]any{"title": "t"}, SuggestedEndpoints: suggestedFixture()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vdoc, err := verticalDoc(scrape.Result{URL: "https://x", FinalURL: "https://x", Title: "t",
+		Vertical: "reddit", Record: map[string]any{"title": "t"}, SuggestedEndpoints: suggestedFixture()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, doc := range map[string]string{"extracted": edoc, "vertical": vdoc} {
+		if strings.Contains(doc, "suggested_api") {
+			t.Errorf("%s envelope carries suggested_api:\n%s", name, doc)
+		}
+	}
+	// Vacuity guard: the same candidates DO surface in the discovery envelopes.
+	if !strings.Contains(mustPageJSON(t), "suggested_api") {
+		t.Error("page-json envelope lost suggested_api; the absence above proves nothing")
+	}
+}
+
+func mustPageJSON(t *testing.T) string {
+	t.Helper()
+	doc, err := xhrJSONEnvelope(`{}`, nil, suggestedFixture())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return doc
+}
+
+// TestScrape_NoSuggestFlagByteIdentical — without --suggest-api, the
+// page-json and markdown outputs are byte-identical to what master
+// printed before the flag existed. The goldens were captured from the
+// tree at b10fd6d (the commit before Phase BB) with this exact run; the
+// absolute fixture path is the only machine-specific byte, normalized.
+func TestScrape_NoSuggestFlagByteIdentical(t *testing.T) {
+	testEnv(t, "cache.db")
+	abs := mustAbs(t, "../testdata/clean/article.html")
+	for _, tc := range []struct{ name, pageFormat, golden string }{
+		{"page json", "json", "scrape-no-flag-page.json"},
+		{"markdown", "", "scrape-no-flag-markdown.json"},
+	} {
+		out := filepath.Join(t.TempDir(), "out.json")
+		if err := runScrape(t.Context(), "file://"+abs, scrapeOptions{Format: "json", Out: out, Render: "static", PageFormat: tc.pageFormat}); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		got := bytes.ReplaceAll(mustRead(t, out), []byte(abs), []byte("<FIXTURE>"))
+		if want := mustRead(t, "../testdata/cli/"+tc.golden); !bytes.Equal(got, want) {
+			t.Errorf("%s output drifted from the pre-BB golden:\n got %s\nwant %s", tc.name, got, want)
+		}
 	}
 }
