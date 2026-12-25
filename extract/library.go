@@ -80,6 +80,11 @@ func ResolveSchema(dir, name string) (*Schema, string, error) {
 	if !ok {
 		return nil, "", fmt.Errorf("extract: schemas: %q is not in the library %s", name, dir)
 	}
+	// The same cap schemaEntry enforces for `ls`: a file the listing
+	// refuses must not load through --schema <name> either.
+	if fi, serr := os.Stat(path); serr == nil && fi.Size() > MaxSchemaBytes {
+		return nil, path, fmt.Errorf("extract: schemas: %s: larger than 256 KiB", path)
+	}
 	sch, err := LoadSchema(path)
 	if err != nil {
 		return nil, path, err

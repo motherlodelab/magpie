@@ -157,6 +157,19 @@ func TestResolveSchema(t *testing.T) {
 		}
 	})
 
+	t.Run("an oversized entry is refused with ls's verdict", func(t *testing.T) {
+		dir := t.TempDir()
+		path := writeLibraryFile(t, dir, "big.yaml", `{"type":"object"}`+strings.Repeat(" ", extract.MaxSchemaBytes))
+		sch, got, err := extract.ResolveSchema(dir, "big")
+		if err == nil || sch != nil || got != path || !strings.Contains(err.Error(), "larger than 256 KiB") {
+			t.Fatalf("ResolveSchema(big) = %v, %q, %v; want the path and the cap error", sch, got, err)
+		}
+		entries, lerr := extract.ListSchemas(dir)
+		if lerr != nil || len(entries) != 1 || entries[0].Err != "larger than 256 KiB" {
+			t.Errorf("ListSchemas = %+v, %v; want the same verdict", entries, lerr)
+		}
+	})
+
 	t.Run("a broken library entry resolves with its compile error", func(t *testing.T) {
 		dir := t.TempDir()
 		path := writeLibraryFile(t, dir, "bad.json", "type: [")
