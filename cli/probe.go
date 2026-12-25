@@ -15,7 +15,7 @@ func newProbeCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "probe <url>",
 		Short: "Pre-flight a URL: what it is, what blocks it, and how to scrape it (zero LLM, zero browser)",
-		Long: `Fetch a URL once with the static fetcher (plus its robots.txt and one
+		Long: `Fetch a URL with the static fetcher (plus its robots.txt and one
 sitemap document) and print eleven signals — status, content type, quality,
 bot-challenge vendor, JS score, data islands, og metadata, matching vertical
 extractors, robots.txt, sitemap, cached selectors — ending with the recommended

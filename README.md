@@ -411,9 +411,10 @@ magpie probe https://quotes.toscrape.com/            # eleven signals + the comm
 magpie probe https://quotes.toscrape.com/ --json     # the full report as JSON
 ```
 
-Three probe requests — the page, its `robots.txt`, one sitemap document
-(the fetcher's own challenge warm-up/retry can add GETs on a
-bot-challenged page) — never a browser, never an LLM — and the report says
+Three probe requests in the usual case — the page, its `robots.txt`, one
+sitemap document; redirects and the fetcher's own challenge warm-up/retry
+can add GETs, and a `file://` URL or an unreachable host makes one — never
+a browser, never an LLM — and the report says
 what the URL is and how to scrape it: status, content type, quality (`empty`,
 `access-denied`, `login-required`, `unavailable`), bot-challenge vendor,
 JS score, embedded data islands (JSON-LD, `__NEXT_DATA__`, `__NUXT__`),
