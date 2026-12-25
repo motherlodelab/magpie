@@ -122,6 +122,10 @@ func exitCode(err error) int {
 		// All "pages" failed to even enqueue — the no-pages code, not the
 		// default 1 (exit codes are documented contract).
 		code = 3
+	case errors.Is(err, vertical.ErrNoCatalog):
+		// No store catalog to read — nothing was fetched, nothing failed:
+		// the same no-pages code as ErrSitemapOnlyEmpty.
+		code = 3
 	case errors.Is(err, vertical.ErrURLMismatch),
 		errors.Is(err, fetch.ErrPrivateAddress),
 		errors.Is(err, fetch.ErrProxyConfig),
