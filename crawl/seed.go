@@ -100,6 +100,17 @@ func (c *crawlContext) seed(ctx context.Context) error {
 	return nil
 }
 
+// warnBudgetLeftPending says when --max-pages ended a multi-seed run with
+// frontier rows never claimed — the operator's cue to raise the budget or
+// --resume the run (the pending rows are the frontier). Single-seed runs
+// print nothing: their output is unchanged.
+func (c *crawlContext) warnBudgetLeftPending(pending int) {
+	if !c.budgetHit.Load() || pending == 0 || len(c.seedList()) < 2 {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "crawl: --max-pages %d reached with %d page(s) still pending; --resume %s continues them\n", c.maxPages, pending, c.runID)
+}
+
 // scopeFilterExpansion keeps only in-scope sitemap-expanded URLs (the
 // seed itself is always kept by the caller — the operator chose it).
 // Sitemaps list the whole site, so without this filter --path-prefix

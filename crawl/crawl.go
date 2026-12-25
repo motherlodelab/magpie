@@ -56,6 +56,9 @@ type crawlContext struct {
 	opened bool
 
 	outstanding atomic.Int64
+	// budgetHit: the pump stopped on --max-pages (not on an empty frontier
+	// or a cancel), so finish can say so when rows were left behind.
+	budgetHit atomic.Bool
 
 	// Per-domain cache/heal state, shared by the extract workers and the
 	// final null-rate flush.
@@ -247,6 +250,7 @@ func (c *crawlContext) runPipeline(ctx context.Context) (Result, error) {
 				return
 			}
 			if claimed >= c.maxPages {
+				c.budgetHit.Store(true)
 				return
 			}
 			batch := c.maxPages - claimed
@@ -347,7 +351,7 @@ func (c *crawlContext) finish(ctx context.Context, w *writer, sinkErr error, pum
 	}
 	// QA C6: an aborted run (cost ceiling, budget, sink) still reports the
 	// pages it finished — the stats are read before the error branches.
-	_, _, done, errs, serr := c.db.CrawlStats(c.runID)
+	pending, _, done, errs, serr := c.db.CrawlStats(c.runID)
 	if serr != nil {
 		if ferr := c.db.FinishRun(c.runID, 0, 0, "error"); ferr != nil {
 			fmt.Fprintf(os.Stderr, "warning: finish run: %v\n", ferr)
@@ -376,6 +380,9 @@ func (c *crawlContext) finish(ctx context.Context, w *writer, sinkErr error, pum
 	status := "finished"
 	if ctx.Err() != nil || (runErr != nil && errors.Is(runErr, context.Canceled)) {
 		status = "interrupted"
+	}
+	if status == "finished" {
+		c.warnBudgetLeftPending(pending)
 	}
 	if ferr := c.db.FinishRun(c.runID, done, errs, status); ferr != nil {
 		return Result{RunID: c.runID}, ferr

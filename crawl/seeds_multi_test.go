@@ -3,6 +3,7 @@ package crawl
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -431,5 +432,66 @@ func TestSeeds_SeedsBeforeExpansions(t *testing.T) {
 	}
 	if p, _, d, _, serr := db.CrawlStats(res.RunID); serr != nil || d != 2 || p != 2 {
 		t.Errorf("pending/done = %d/%d (%v), want 2/2 (both expansions left pending)", p, d, serr)
+	}
+}
+
+// TestSeeds_BudgetWarning — when --max-pages ends a multi-seed run with
+// rows never claimed, the run says so and names --resume as the way on.
+func TestSeeds_BudgetWarning(t *testing.T) {
+	a := newSitemapOnlyOrigin(t, allowAllRobots, map[string]string{"/a": itemPage(), "/a0": itemPage()}, "/a0")
+	b := newSitemapOnlyOrigin(t, allowAllRobots, map[string]string{"/b": itemPage(), "/b0": itemPage()}, "/b0")
+	var res Result
+	var db *store.DB
+	var err error
+	stderr := captureStderr(t, func() {
+		res, db, err = seedsRun(t, func(o *Options) {
+			o.Seeds = []string{a.srv.URL + "/a", b.srv.URL + "/b"}
+			o.MaxPages = 1
+		})
+	})
+	if err != nil {
+		t.Fatalf("Run: %v (a budget stop is a finished run, not an error)", err)
+	}
+	// Guard: the budget really cut the run short — one seed done, the
+	// other seed and both expansions never claimed.
+	if p, _, d, _, serr := db.CrawlStats(res.RunID); serr != nil || d != 1 || p != 3 {
+		t.Fatalf("pending/done = %d/%d (%v), want 3/1 (budget reached with rows pending)", p, d, serr)
+	}
+	want := fmt.Sprintf("crawl: --max-pages 1 reached with 3 page(s) still pending; --resume %s continues them", res.RunID)
+	if !strings.Contains(stderr, want) {
+		t.Errorf("stderr %q missing %q", stderr, want)
+	}
+}
+
+// TestSeeds_SingleSeedNoBudgetWarning — the budget warning is multi-seed
+// only: ONE seed, either spelling, cut short by --max-pages prints
+// nothing new.
+func TestSeeds_SingleSeedNoBudgetWarning(t *testing.T) {
+	o := newSitemapOnlyOrigin(t, allowAllRobots, map[string]string{"/a": itemPage(), "/a0": itemPage()}, "/a0")
+	for name, set := range map[string]func(*Options){
+		"SeedURL":  func(opts *Options) { opts.SeedURL = o.srv.URL + "/a" },
+		"Seeds[1]": func(opts *Options) { opts.Seeds = []string{o.srv.URL + "/a"} },
+	} {
+		var res Result
+		var db *store.DB
+		var err error
+		stderr := captureStderr(t, func() {
+			res, db, err = seedsRun(t, func(opts *Options) {
+				set(opts)
+				opts.MaxPages = 1
+			})
+		})
+		if err != nil {
+			t.Fatalf("%s: Run: %v", name, err)
+		}
+		// Guard: the budget path was taken with the expansion row left
+		// behind — the silence below is the single-seed gate, not an
+		// unexercised path.
+		if p, _, d, _, serr := db.CrawlStats(res.RunID); serr != nil || d != 1 || p != 1 {
+			t.Fatalf("%s: pending/done = %d/%d (%v), want 1/1 (budget reached, one row pending)", name, p, d, serr)
+		}
+		if strings.Contains(stderr, "--max-pages") {
+			t.Errorf("%s: single-seed stderr %q carries the multi-seed budget warning", name, stderr)
+		}
 	}
 }
