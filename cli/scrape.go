@@ -177,7 +177,7 @@ func runScrape(ctx context.Context, rawURL string, o scrapeOptions) error {
 
 	var sch *extract.Schema
 	if cfg.Schema != "" {
-		sch, err = extract.LoadSchema(cfg.Schema)
+		sch, err = loadSchemaRef(cfg.Schema)
 		if err != nil {
 			return err
 		}

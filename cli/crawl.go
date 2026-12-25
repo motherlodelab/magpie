@@ -216,7 +216,7 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 			return err
 		}
 		var lerr error
-		sch, lerr = extract.LoadSchema(cfg.Schema)
+		sch, lerr = loadSchemaRef(cfg.Schema)
 		if lerr != nil {
 			return lerr
 		}

@@ -103,7 +103,7 @@ func runExtract(ctx context.Context, o extractOptions) error {
 
 	var sch *extract.Schema
 	if o.Prompt == "" {
-		sch, err = extract.LoadSchema(cfg.Schema)
+		sch, err = loadSchemaRef(cfg.Schema)
 		if err != nil {
 			return err
 		}

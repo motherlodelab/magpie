@@ -146,7 +146,7 @@ func runCacheHeal(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	sch, err := extract.LoadSchema(schemaPath)
+	sch, err := loadSchemaRef(schemaPath)
 	if err != nil {
 		return err
 	}
