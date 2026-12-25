@@ -146,6 +146,29 @@ func TestProbe_RobotsSitemap(t *testing.T) {
 		if got := *reqs; len(got) != 3 || got[2] != "GET /sitemap-index.xml" {
 			t.Errorf("requests = %v, want the declared sitemap and nothing else", got)
 		}
+		if raw, _ := json.Marshal(r.Sitemap); strings.Contains(string(raw), "truncated") {
+			t.Errorf("small sitemap json = %s, want no truncated key", raw)
+		}
+	})
+	t.Run("huge sitemap is capped like map", func(t *testing.T) {
+		var b strings.Builder
+		b.WriteString(`<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">`)
+		for i := 0; i < maxProbeSitemapURLs+500; i++ {
+			fmt.Fprintf(&b, "<url><loc>/p%d</loc></url>", i)
+		}
+		b.WriteString(`</urlset>`)
+		srv, _ := newSite(t, site{robots: robotsAllow, sitemap: b.String(), sitemapPath: "/sitemap.xml"})
+		r, err := Probe(t.Context(), Deps{}, srv.URL+"/page")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Sitemap == nil || !r.Sitemap.Present || len(r.Sitemap.URLs) != maxProbeSitemapURLs || !r.Sitemap.Truncated {
+			t.Fatalf("sitemap = %+v, want %d urls + truncated", r.Sitemap, maxProbeSitemapURLs)
+		}
+		raw, merr := json.Marshal(r.Sitemap)
+		if merr != nil || !strings.Contains(string(raw), `"truncated":true`) {
+			t.Errorf("json = %s (%v), want truncated:true", raw, merr)
+		}
 	})
 	t.Run("sitemap index lists children without following", func(t *testing.T) {
 		srv, reqs := newSite(t, site{robots: robotsAllow, sitemap: index, sitemapPath: "/sitemap.xml"})

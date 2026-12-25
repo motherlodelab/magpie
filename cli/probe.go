@@ -160,7 +160,7 @@ func probeHuman(r scrape.ProbeReport) string {
 	case !r.Sitemap.Present:
 		line("sitemap: none")
 	default:
-		line("sitemap: present, %d urls", len(r.Sitemap.URLs))
+		line("sitemap: present, %d urls%s", len(r.Sitemap.URLs), map[bool]string{true: " (truncated at 10000 — use magpie map for the rest)", false: ""}[r.Sitemap.Truncated])
 		// ponytail: first 10 listed — the human line is a summary; --json has them all.
 		for _, u := range r.Sitemap.URLs[:min(len(r.Sitemap.URLs), 10)] {
 			line("  - %s", u)
