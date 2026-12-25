@@ -34,6 +34,11 @@ type FetchRequest struct {
 	// captured into FetchResponse.XHR. Rod-only: static fetchers ignore
 	// this (CLI/MCP reject the combination at the options boundary).
 	CaptureXHR []string
+	// SuggestAPI captures EVERY XHR/fetch response, not just pattern
+	// matches, so the caller can rank the JSON ones as endpoint
+	// suggestions (CaptureXHR still filters what it keeps). Rod-only like
+	// CaptureXHR; static fetchers ignore it.
+	SuggestAPI bool
 }
 
 // FetchResponse is the fetched page.

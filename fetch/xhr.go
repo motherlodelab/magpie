@@ -59,15 +59,21 @@ type xhrPending struct {
 type xhrCollector struct {
 	mu       sync.Mutex
 	patterns []*regexp.Regexp
-	pending  []xhrPending
+	// all admits every XHR/fetch response and ignores patterns
+	// (FetchRequest.SuggestAPI: discovery, not targeted capture).
+	all     bool
+	pending []xhrPending
 }
 
 // admit reports whether a network response is capture-worthy: XHR/Fetch
-// resource types only, matching any pattern. (The capture cap is checked
-// under mu in record.)
+// resource types only; in all mode every one of them, otherwise those
+// matching any pattern. (The capture cap is checked under mu in record.)
 func (c *xhrCollector) admit(rt proto.NetworkResourceType, rawURL string) bool {
 	if rt != proto.NetworkResourceTypeXHR && rt != proto.NetworkResourceTypeFetch {
 		return false
+	}
+	if c.all {
+		return true
 	}
 	return matchesAny(rawURL, c.patterns)
 }

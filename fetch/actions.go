@@ -122,7 +122,8 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 // order, settles, and returns the final HTML. Fetch is this with nil
 // actions — one code path, so non-action browser behavior cannot drift.
 // With CaptureXHR set, matching XHR/fetch response bodies ride the
-// response: subscribe BEFORE navigation, drain AFTER the settle and
+// response; with SuggestAPI, all of them do (endpoint suggestion).
+// Either way: subscribe BEFORE navigation, drain AFTER the settle and
 // BEFORE page.Close (CDP evicts buffers on close).
 func (r *RodFetcher) FetchWithActions(ctx context.Context, req FetchRequest, acts []Action) (*FetchResponse, error) {
 	if err := r.ensureBrowser(); err != nil {
@@ -131,12 +132,12 @@ func (r *RodFetcher) FetchWithActions(ctx context.Context, req FetchRequest, act
 	cctx, cancel := context.WithTimeout(ctx, budget(req))
 	defer cancel()
 	var caps *xhrCollector
-	if len(req.CaptureXHR) > 0 {
+	if len(req.CaptureXHR) > 0 || req.SuggestAPI {
 		patterns, err := ValidateXHRPatterns(req.CaptureXHR)
 		if err != nil {
 			return nil, err
 		}
-		caps = &xhrCollector{patterns: patterns}
+		caps = &xhrCollector{patterns: patterns, all: req.SuggestAPI}
 	}
 	page, err := r.openLoadedPage(cctx, req, caps, nil)
 	if err != nil {
