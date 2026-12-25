@@ -18,7 +18,8 @@ import (
 // magpie-desktop/internal/service/schemas_test.go: the name rule, the
 // extension order, replace-keeps-ext, the atomic write and the 256 KiB cap
 // behave exactly as the desktop's copy did, so F-06b can delete that copy.
-// No t.Parallel in this file: every test owns a t.TempDir() library.
+// The FS rows (each owns a t.TempDir() library) run serially; the pure
+// rows (name rule, fields, slug) take t.Parallel().
 
 const libraryBookSchema = `{"type":"object","title":"Book","properties":{"title":{"type":"string"},"price":{"type":"number"}}}`
 

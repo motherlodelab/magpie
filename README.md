@@ -210,7 +210,7 @@ magpie scrape https://example.com/app --suggest-api --page-format json   # list 
 | `--action` | DSL line (repeatable, see [Actions DSL](#actions-dsl)) | Browser interaction executed by rod before capture |
 | `--actions` | path | Action file: one action per line, `#` comments (file lines run first) |
 | `--capture-xhr` | Go regexp (repeatable) | Capture XHR/fetch response bodies the page loads into the `xhr` envelope array (caps: 50 × 64 KiB, truncated past cap; browser rendering only) |
-| `--suggest-api` | flag | Rank the XHR/fetch JSON responses the page loads and list the top 5 API endpoint candidates in the `suggested_api` envelope key (same 50 × 64 KiB capture caps; browser rendering only) |
+| `--suggest-api` | flag | Rank the XHR/fetch JSON responses the page loads and list the top 5 API endpoint candidates in the `suggested_api` envelope key (same 50 × 64 KiB capture caps — a JSON API response over 64 KiB is truncated and not suggested; browser rendering only) |
 | `--cdp-url` | `ws://`, `wss://`, `http(s)://` endpoint | Drive a remote/already-running browser over CDP instead of launching one (no local download; overrides `MAGPIE_CDP_URL`; userinfo is redacted from errors) |
 | `--lang` | e.g. `fr-CA,fr;q=0.9` | Accept-Language header value (overrides the profile bundle; no control characters) |
 | `--provider` / `--model` | see [Providers](#providers) | LLM provider + model for `--schema` extraction |
@@ -407,13 +407,14 @@ never empty. Only flag is `--out`.
 #### `magpie probe <url>` — pre-flight a URL, zero LLM
 
 ```bash
-magpie probe https://quotes.toscrape.com/            # nine signals + the command to run next
+magpie probe https://quotes.toscrape.com/            # eleven signals + the command to run next
 magpie probe https://quotes.toscrape.com/ --json     # the full report as JSON
 ```
 
-One static fetch plus the site's `robots.txt` and one sitemap document —
-never a browser, never an LLM — and the report says what the URL is and
-how to scrape it: status, content type, quality (`empty`,
+Three probe requests — the page, its `robots.txt`, one sitemap document
+(the fetcher's own challenge warm-up/retry can add GETs on a
+bot-challenged page) — never a browser, never an LLM — and the report says
+what the URL is and how to scrape it: status, content type, quality (`empty`,
 `access-denied`, `login-required`, `unavailable`), bot-challenge vendor,
 JS score, embedded data islands (JSON-LD, `__NEXT_DATA__`, `__NUXT__`),
 `og:*` metadata, matching zero-LLM verticals, robots.txt, sitemap,
@@ -423,8 +424,10 @@ handles the URL), `api` (the URL already returns JSON), `static`
 (server-rendered HTML, or the content sits in an embedded data island —
 `--render static` skips a needless browser launch), `browser` (bot
 challenge, blocked or empty page, or a JS-rendered shell), `schema`
-(cached selectors on this domain mean a 0-LLM `--schema` run),
-`unreachable` (the fetch itself failed).
+(cached selectors on this domain mean a 0-LLM `--schema` run; the probe
+cannot know the schema file's path, so `command:` is the base run and the
+`--schema <file>` to add rides in `alternatives`), `unreachable` (the fetch
+itself failed).
 
 Blocked, challenged and robots-disallowed pages are findings, not
 failures: the probe exits `0` and prints them. Exit `1` only when the URL
@@ -984,6 +987,8 @@ export `magpie_api_version` and `run`. Full ABI contract:
 go test ./...                                  # hermetic: no network, browser, or keys
 go test -tags browser ./fetch/ -run 'TestRodSmoke|TestUTLS'  # needs Chrome + network; skips otherwise
 go test ./clean/ -update                       # regenerate markdown goldens
+go test ./vertical/ -update                    # regenerate the 27 vertical schema goldens
+go test ./cli/ -run TestProbe_HumanGolden -update   # regenerate the probe human-output golden
 golangci-lint run ./... && go vet ./... && test -z "$(gofmt -l .)"
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...  # + linux/amd64, darwin/arm64
 ```

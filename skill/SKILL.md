@@ -43,7 +43,9 @@ preference:
 | Verb | Action |
 | :-- | :-- |
 | `magpie scrape <url>` | Fetch → clean → extract a single URL |
+| `magpie scrape <url> --suggest-api` | Rank the XHR/fetch JSON responses an SPA loads and list the JSON API endpoints behind it (browser rendering only) |
 | `magpie crawl <url>` | BFS crawl + extract a site |
+| `magpie crawl --seeds-file <file\|->` | Crawl many stores in one run: one seed URL per line, per-seed robots skip-not-abort |
 | `magpie extract` | Extract structured data from stdin/file (no fetch) |
 | `magpie summarize <url>` | Summarize one URL in at most N sentences |
 | `magpie search <query>` | Web search via BYOK/no-key SERP provider, optionally scrape the top hits |
@@ -53,6 +55,7 @@ preference:
 | `magpie diff <url> --against <file>` | Word-level diff of a URL vs a previous markdown snapshot |
 | `magpie brand <url>` | Brand colors, fonts, logo, favicon (zero LLM) |
 | `magpie vertical [--list] [<url> --name]` | Zero-LLM typed extraction |
+| `magpie shopify <store>` | Stream a Shopify store's whole catalog (`/products.json`, 250 per page) as product records, zero LLM |
 | `magpie schema [<vertical> \| ls \| new \| validate \| draft]` | Print a vertical's JSON Schema; manage the schema library that `--schema <name>` resolves |
 
 Run `magpie <verb> --help` for flags (output format, selectors, schema,
