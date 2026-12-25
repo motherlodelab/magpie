@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -294,4 +297,75 @@ func TestShopify_MaxPagesNotice(t *testing.T) {
 			t.Errorf("stderr = %q, want only the summary %q", stderr, want)
 		}
 	})
+}
+
+// TestShopify_OutLazy — --out is created on the first write: a run that
+// fails before any record (no catalog) leaves a pre-existing file
+// untouched and creates nothing, for both formats (json buffers, so its
+// writeOut is never reached on failure).
+func TestShopify_OutLazy(t *testing.T) {
+	for _, format := range []string{"jsonl", "json"} {
+		t.Run(format, func(t *testing.T) {
+			store, hits := shopifyFixture(t, 0, func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
+			dir := t.TempDir()
+			keep := filepath.Join(dir, "keep.out")
+			if err := os.WriteFile(keep, []byte("KEEP ME\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			fresh := filepath.Join(dir, "fresh.out")
+			var err error
+			captureOutput(t, func() {
+				err = runShopify(t.Context(), store, shopifyOptions{Limit: 2, MaxPages: 3, Out: keep, Format: format})
+			})
+			if codeOf(err) != 3 {
+				t.Fatalf("exit = %d (%v), want 3 (no catalog)", codeOf(err), err)
+			}
+			if hits.Load() == 0 {
+				t.Fatal("guard: the catalog request must have been made")
+			}
+			if got := string(mustRead(t, keep)); got != "KEEP ME\n" {
+				t.Errorf("(a) pre-existing --out = %q, want untouched", got)
+			}
+			captureOutput(t, func() {
+				err = runShopify(t.Context(), store, shopifyOptions{Limit: 2, MaxPages: 3, Out: fresh, Format: format})
+			})
+			if codeOf(err) != 3 {
+				t.Fatalf("exit = %d (%v), want 3", codeOf(err), err)
+			}
+			if _, serr := os.Stat(fresh); !os.IsNotExist(serr) {
+				t.Errorf("(b) os.Stat(fresh) = %v, want not-exist: no record, no file", serr)
+			}
+		})
+	}
+}
+
+// TestShopify_OutPathValidatedUpFront — creation is deferred, but a --out
+// that could never be written still fails before the first request.
+func TestShopify_OutPathValidatedUpFront(t *testing.T) {
+	store, hits := shopifyFixture(t, 1, nil)
+	dir := t.TempDir()
+	cases := map[string]string{
+		"missing parent dir": filepath.Join(dir, "nope", "x.jsonl"),
+		"directory target":   dir,
+	}
+	if runtime.GOOS != "windows" {
+		ro := filepath.Join(dir, "ro.jsonl")
+		if err := os.WriteFile(ro, []byte("x"), 0o444); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(ro, 0o644) }) //nolint:errcheck // cleanup only
+		cases["read-only file"] = ro
+	}
+	for name, path := range cases {
+		var err error
+		captureOutput(t, func() {
+			err = runShopify(t.Context(), store, shopifyOptions{Limit: 2, MaxPages: 3, Out: path})
+		})
+		if err == nil || !strings.Contains(err.Error(), "shopify: create out") {
+			t.Errorf("%s: err = %v, want a shopify: create out error", name, err)
+		}
+	}
+	if n := hits.Load(); n != 0 {
+		t.Errorf("requests = %d, want 0 (a bad --out fails before the first request)", n)
+	}
 }

@@ -4,10 +4,13 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
+	"path/filepath"
 
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/scrape"
@@ -47,7 +50,7 @@ Static fetch only. Exit 3 when the store has no catalog.`,
 		fmt.Sprintf("products per page, 1..%d (Shopify's per-page ceiling)", vertical.CatalogLimitMax))
 	cmd.Flags().IntVar(&maxPages, "max-pages", defaultShopifyMaxPages,
 		"pages to fetch for the store; the walk ends earlier on the first short or empty page (a catalog that is an exact multiple of --limit costs one extra, empty request)")
-	cmd.Flags().StringVar(&out, "out", "", "output path (default stdout)")
+	cmd.Flags().StringVar(&out, "out", "", "output path (default stdout; created on the first record, so a run that writes none leaves an existing file untouched)")
 	cmd.Flags().StringVar(&format, "format", "jsonl", "jsonl|json")
 	cmd.Flags().StringVar(&browser, "browser", "", "TLS-impersonating browser fingerprint: "+fetch.BrowserHelp)
 	cmd.Flags().StringVar(&lang, "lang", "", "Accept-Language header value, e.g. fr-CA,fr;q=0.9 (no control characters)")
@@ -149,7 +152,8 @@ func (f shopifyFetcher) Fetch(ctx context.Context, req fetch.FetchRequest) (*fet
 
 // shopifyJSONL streams one record per line to stdout or --out and returns
 // the products written plus the pages fetched. Whatever was encoded before
-// a failure is flushed first, so a partial run keeps its records.
+// a failure is flushed first, so a partial run keeps its records; a run
+// that encodes nothing creates no --out file at all.
 func shopifyJSONL(ctx context.Context, f shopifyFetcher, u *url.URL, opts vertical.CatalogOptions, out string) (count, pages int, capped bool, err error) {
 	w, closeSink, err := openShopifySink(out)
 	if err != nil {
@@ -171,15 +175,75 @@ func shopifyJSONL(ctx context.Context, f shopifyFetcher, u *url.URL, opts vertic
 	return count, pages, capped, err
 }
 
-// openShopifySink is where JSONL records go: stdout, or a created --out
-// file. The returned close is a no-op on the stdout form.
+// openShopifySink is where JSONL records go: stdout, or a --out file that
+// is created on the first write (lazySink) — a run that fails before any
+// record leaves a pre-existing file untouched and creates nothing. The
+// path is validated up front, so a bad --out still fails before the first
+// request (crawl/writer.go keeps the same rule for crawl --out). The
+// returned close is a no-op on the stdout form and on a file never created.
 func openShopifySink(out string) (io.Writer, func(), error) {
 	if out == "" {
 		return os.Stdout, func() {}, nil
 	}
-	f, err := os.Create(out)
+	sink, err := newLazySink(out)
 	if err != nil {
-		return nil, nil, fmt.Errorf("shopify: create out: %w", err)
+		return nil, nil, err
 	}
-	return f, func() { _ = f.Close() }, nil //nolint:errcheck // end of command; close error unactionable
+	return sink, func() { _ = sink.close() }, nil //nolint:errcheck // end of command; close error unactionable
+}
+
+// lazySink is --out for shopify JSONL: validated at construction, created
+// on the first Write. bufio sits in front of it, so the file appears when
+// the buffer first fills or at the final Flush — never for a run that
+// encoded nothing.
+type lazySink struct {
+	path string
+	f    *os.File
+}
+
+// newLazySink validates --out without creating it: parent directory
+// present, an existing target a writable regular file (so a read-only or
+// directory target fails now, not on the first record).
+func newLazySink(path string) (*lazySink, error) {
+	fi, err := os.Stat(path)
+	switch {
+	case err == nil && fi.IsDir():
+		return nil, fmt.Errorf("shopify: create out: open %s: is a directory", path)
+	case err == nil:
+		f, oerr := os.OpenFile(path, os.O_WRONLY, 0)
+		if oerr != nil {
+			return nil, fmt.Errorf("shopify: create out: %w", oerr)
+		}
+		_ = f.Close() //nolint:errcheck // probe only; nothing was written
+	case errors.Is(err, fs.ErrNotExist):
+		di, derr := os.Stat(filepath.Dir(path))
+		switch {
+		case derr != nil:
+			return nil, fmt.Errorf("shopify: create out: %w", derr)
+		case !di.IsDir():
+			return nil, fmt.Errorf("shopify: create out: %s: not a directory", filepath.Dir(path))
+		}
+	default:
+		return nil, fmt.Errorf("shopify: create out: %w", err)
+	}
+	return &lazySink{path: path}, nil
+}
+
+func (s *lazySink) Write(p []byte) (int, error) {
+	if s.f == nil {
+		f, err := os.Create(s.path)
+		if err != nil {
+			return 0, err
+		}
+		s.f = f
+	}
+	return s.f.Write(p)
+}
+
+// close is a no-op when nothing was written: no file was created.
+func (s *lazySink) close() error {
+	if s.f == nil {
+		return nil
+	}
+	return s.f.Close()
 }
