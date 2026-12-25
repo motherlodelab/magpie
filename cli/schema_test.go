@@ -270,6 +270,17 @@ func TestSchema_Validate(t *testing.T) {
 	if _, _, err := runSchemaCmd(t, "validate", "nope"); codeOf(err) != 2 {
 		t.Errorf("validate nope exit = %d, want 2 (not in the library)", codeOf(err))
 	}
+	// An empty ref is a usage error, never a nil-schema panic: loadSchemaRef("")
+	// returns (nil, nil) by contract.
+	for _, ref := range []string{"", "  "} {
+		_, _, err := runSchemaCmd(t, "validate", ref)
+		if codeOf(err) != 2 || !strings.Contains(err.Error(), "name a schema file or a library name") {
+			t.Errorf("validate %q exit = %d (%v), want 2 naming the rule", ref, codeOf(err), err)
+		}
+	}
+	if _, _, err := runSchemaCmd(t, "validate", "", "--record", good); codeOf(err) != 2 {
+		t.Errorf("validate \"\" --record exit = %d, want 2", codeOf(err))
+	}
 }
 
 func writeRecord(t *testing.T, path, body string) {
