@@ -201,6 +201,27 @@ func TestSuggestEndpoints_Truncated(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("truncated envelope = %+v, want %+v", got, want)
 	}
+	// A COMPLETE array before the data array (errors[], ids[]) must not end
+	// the envelope walk: prefixArray consumes its closing bracket so the
+	// walk reaches the next field.
+	for _, tc := range []struct {
+		name, body, reason string
+		items              int
+	}{
+		{"empty sibling array", `{"errors":[], "data":[{"id":1},{"id":2},{"id`, "envelope data[] (truncated, ≥2 objects)", 2},
+		{"scalar sibling array", `{"ids":[1,2,3],"data":[{"id":1},{"id`, "envelope data[] (truncated, ≥1 objects)", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := scrape.SuggestEndpoints(suggestTarget, []fetch.XHRCapture{{URL: "https://shop.example/api/v2/list", Status: 200, Body: tc.body, Truncated: true}}, 5)
+			want := []scrape.EndpointSuggestion{{URL: "https://shop.example/api/v2/list", Score: 6, Items: tc.items,
+				Keys: []string{"id"}, Truncated: true,
+				Reasons: []string{tc.reason, "same host", "path hint /api"}}}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("truncated envelope after a complete sibling array = %+v, want %+v", got, want)
+			}
+		})
+	}
 	for _, tc := range []struct{ name, body string }{
 		{"no complete element", `[{"id":1,"na`},
 		{"scalars only", `[1,2,`},

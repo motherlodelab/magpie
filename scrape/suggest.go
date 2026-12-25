@@ -373,6 +373,9 @@ func (w *jsonWalker) prefixArray() (items int, keys []string, hasObject bool) {
 		}
 		items++
 	}
+	if w.err == nil {
+		w.token() // closing bracket: a complete inner array lets the envelope walk continue
+	}
 	return items, keys, hasObject
 }
 
