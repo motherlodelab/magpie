@@ -1,0 +1,211 @@
+package cli
+
+// --- Phase AA: magpie shopify — the catalog fast path (zero LLM, zero
+// per-product fetches, keyless). ---
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/spf13/cobra"
+)
+
+// shopifyFixture serves /products.json by ?limit&page behind a request
+// counter; respond, when set, replaces the catalog answer (404, HTML…).
+func shopifyFixture(t *testing.T, n int, respond func(w http.ResponseWriter, r *http.Request)) (string, *atomic.Int32) {
+	t.Helper()
+	products := make([]map[string]any, n)
+	for i := range products {
+		products[i] = map[string]any{
+			"id": i + 1, "title": fmt.Sprintf("Product %d", i+1), "handle": fmt.Sprintf("product-%d", i+1),
+			"vendor": "Demo Store", "product_type": "Apparel",
+			"variants": []any{map[string]any{"id": i + 1, "price": fmt.Sprintf("%d.00", i+1)}},
+			"images":   []any{map[string]any{"src": fmt.Sprintf("https://cdn.example/img%d.jpg", i+1)}},
+		}
+	}
+	var hits atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/products.json", func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if respond != nil {
+			respond(w, r)
+			return
+		}
+		limit, lerr := strconv.Atoi(r.URL.Query().Get("limit"))
+		page, perr := strconv.Atoi(r.URL.Query().Get("page"))
+		if lerr != nil || perr != nil || limit < 1 || page < 1 {
+			http.Error(w, "limit and page must be positive integers", http.StatusBadRequest)
+			return
+		}
+		start := (page - 1) * limit
+		out := []map[string]any{}
+		if start < len(products) {
+			out = products[start:min(start+limit, len(products))]
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"products": out}) //nolint:errcheck // httptest local; the client-side decode is under test
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv.URL, &hits
+}
+
+func TestShopify_JSONLStreamAndSummary(t *testing.T) {
+	store, _ := shopifyFixture(t, 3, nil)
+	var err error
+	var stdout, stderr string
+	stdout, stderr = captureOutput(t, func() {
+		err = runShopify(t.Context(), store, shopifyOptions{Limit: 2, MaxPages: 10})
+	})
+	if err != nil {
+		t.Fatalf("shopify: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(stdout), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("stdout lines = %d, want 3 (one JSONL record per product):\n%s", len(lines), stdout)
+	}
+	for i, ln := range lines {
+		var rec map[string]any
+		if jerr := json.Unmarshal([]byte(ln), &rec); jerr != nil {
+			t.Errorf("line %d is not JSON: %v (%q)", i, jerr, ln)
+			continue
+		}
+		if rec["title"] != fmt.Sprintf("Product %d", i+1) {
+			t.Errorf("line %d title = %v", i, rec["title"])
+		}
+		for _, k := range []string{"vendor", "price", "type", "images", "url"} {
+			if _, ok := rec[k]; !ok {
+				t.Errorf("line %d missing key %q: %v", i, k, rec)
+			}
+		}
+	}
+	if want := "shopify: 3 products, 2 pages, store " + strings.TrimPrefix(store, "http://") + "\n"; stderr != want {
+		t.Errorf("stderr = %q, want %q", stderr, want)
+	}
+}
+
+func TestShopify_FormatJSON(t *testing.T) {
+	store, _ := shopifyFixture(t, 3, nil)
+	var err error
+	var stdout string
+	stdout, _ = captureOutput(t, func() {
+		err = runShopify(t.Context(), store, shopifyOptions{Limit: 2, MaxPages: 10, Format: "json"})
+	})
+	if err != nil {
+		t.Fatalf("shopify --format json: %v", err)
+	}
+	var arr []map[string]any
+	if jerr := json.Unmarshal([]byte(stdout), &arr); jerr != nil {
+		t.Fatalf("stdout is not a JSON array: %v\n%s", jerr, stdout)
+	}
+	if len(arr) != 3 {
+		t.Errorf("array elements = %d, want 3", len(arr))
+	}
+}
+
+func TestShopify_Out(t *testing.T) {
+	store, _ := shopifyFixture(t, 3, nil)
+	path := t.TempDir() + "/catalog.jsonl"
+	var err error
+	var stdout, stderr string
+	stdout, stderr = captureOutput(t, func() {
+		err = runShopify(t.Context(), store, shopifyOptions{Limit: 2, MaxPages: 10, Out: path})
+	})
+	if err != nil {
+		t.Fatalf("shopify --out: %v", err)
+	}
+	if strings.TrimSpace(stdout) != "" {
+		t.Errorf("stdout = %q, want empty with --out", stdout)
+	}
+	if n := len(strings.Split(strings.TrimSpace(string(mustRead(t, path))), "\n")); n != 3 {
+		t.Errorf("--out file lines = %d, want 3", n)
+	}
+	if !strings.Contains(stderr, "shopify: 3 products, 2 pages") {
+		t.Errorf("stderr = %q, want the summary (it stays on stderr with --out)", stderr)
+	}
+}
+
+// TestShopify_NoCatalogExit3 — /products.json is a 404: the run exits 3
+// and the printed error names the missing catalog.
+func TestShopify_NoCatalogExit3(t *testing.T) {
+	store, _ := shopifyFixture(t, 0, func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
+	_, stderr, err := runRoot(t, "shopify", store)
+	if codeOf(err) != 3 {
+		t.Fatalf("exit = %d (err=%v), want 3", codeOf(err), err)
+	}
+	if !strings.Contains(stderr, "vertical: store catalog unavailable") {
+		t.Errorf("stderr = %q, want the no-catalog message", stderr)
+	}
+}
+
+// TestShopify_UsageExit2PreIO — every usage error dies before the first
+// request; the valid-args row is the guard that the counter can move.
+func TestShopify_UsageExit2PreIO(t *testing.T) {
+	store, hits := shopifyFixture(t, 3, nil)
+	for name, args := range map[string][]string{
+		"no args":       {"shopify"},
+		"two args":      {"shopify", store, store},
+		"non-http URL":  {"shopify", "ftp://x"},
+		"relative URL":  {"shopify", "shop.example.com"},
+		"limit 251":     {"shopify", store, "--limit", "251"},
+		"limit 0":       {"shopify", store, "--limit", "0"},
+		"max-pages 0":   {"shopify", store, "--max-pages", "0"},
+		"bad format":    {"shopify", store, "--format", "csv"},
+		"bad browser":   {"shopify", store, "--browser", "netscape"},
+		"lang ctrlchar": {"shopify", store, "--lang", "en\r\nX-Evil: 1"},
+	} {
+		_, _, err := runRoot(t, args...)
+		if codeOf(err) != 2 {
+			t.Errorf("%s: exit = %d (err=%v), want 2", name, codeOf(err), err)
+		}
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("requests = %d, want 0 (every usage error is pre-I/O)", n)
+	}
+	if _, _, err := runRoot(t, "shopify", store, "--max-pages", "1"); err != nil {
+		t.Fatalf("valid args: %v", err)
+	}
+	if n := hits.Load(); n < 1 {
+		t.Errorf("requests = %d after a valid run, want ≥1 (the counter must be able to move)", n)
+	}
+}
+
+func TestShopify_HelpListsFlags(t *testing.T) {
+	root := rootCmd()
+	var cmd *cobra.Command
+	for _, c := range root.Commands() {
+		if c.Name() == "shopify" {
+			cmd = c
+			break
+		}
+	}
+	if cmd == nil {
+		t.Fatal("root missing the shopify command")
+	}
+	for _, flag := range []string{"limit", "max-pages", "out", "format", "browser", "lang"} {
+		if cmd.Flags().Lookup(flag) == nil {
+			t.Errorf("shopify is missing --%s", flag)
+		}
+	}
+	if got := cmd.Flags().Lookup("format").DefValue; got != "jsonl" {
+		t.Errorf("--format default = %q, want jsonl", got)
+	}
+}
+
+// TestShopify_CompletesFormat — the shared completions registry knows the
+// shopify --format enum.
+func TestShopify_CompletesFormat(t *testing.T) {
+	got, directive := runComplete(t, "shopify", "--format", "")
+	if directive != ":4" {
+		t.Errorf("directive = %q, want \":4\"", directive)
+	}
+	if strings.Join(got, ",") != "jsonl,json" {
+		t.Errorf("__complete shopify --format = %v, want [jsonl json]", got)
+	}
+}

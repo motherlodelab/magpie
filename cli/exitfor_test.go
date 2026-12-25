@@ -40,6 +40,10 @@ func TestExitCode(t *testing.T) {
 		{"private address", fmt.Errorf("fetch: %w", fetch.ErrPrivateAddress), 2},
 		{"vertical mismatch", fmt.Errorf("scrape: vertical reddit: %w", vertical.ErrURLMismatch), 2},
 		{"sitemap-only empty", fmt.Errorf("crawl: %w", crawl.ErrSitemapOnlyEmpty), 3},
+		// Phase AA: a store with no catalog is the same shape — nothing to
+		// emit — and a plain error beside it proves the arm is sentinel-scoped.
+		{"no catalog", fmt.Errorf("vertical: shopify: shop.example: %w", vertical.ErrNoCatalog), 3},
+		{"plain error next to it", errors.New("x"), 1},
 		{"invalid config", fmt.Errorf("config: %w", config.ErrInvalid), 2},
 		{"usage cmdError", fail(3, "crawl: no records extracted"), 3},
 	}

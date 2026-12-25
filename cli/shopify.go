@@ -1,0 +1,177 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+
+	"github.com/motherlodelab/magpie/fetch"
+	"github.com/motherlodelab/magpie/scrape"
+	"github.com/motherlodelab/magpie/vertical"
+
+	"github.com/spf13/cobra"
+)
+
+// defaultShopifyMaxPages caps the pages fetched per store; the walk ends
+// earlier on a short or empty page.
+const defaultShopifyMaxPages = 50
+
+func newShopifyCmd() *cobra.Command {
+	var limit, maxPages int
+	var out, format, browser, lang string
+	cmd := &cobra.Command{
+		Use:   "shopify <store-url>",
+		Short: "Stream a Shopify store's whole catalog as product records, zero LLM",
+		Long: `Walk a Shopify store's /products.json and print one product record per line
+{title,vendor,price,type,images,url} — the shopify_product record shape, with
+zero per-product fetches and zero LLM calls (no schema, provider or API key).
+Static fetch only. Exit 3 when the store has no catalog.`,
+		Args: func(_ *cobra.Command, args []string) error {
+			if len(args) != 1 {
+				return fail(2, "shopify: exactly one store URL is required, got %d", len(args))
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runShopify(cmd.Context(), args[0], shopifyOptions{
+				Limit: limit, MaxPages: maxPages, Out: out, Format: format,
+				Browser: browser, Lang: lang,
+			})
+		},
+	}
+	cmd.Flags().IntVar(&limit, "limit", vertical.CatalogLimitMax,
+		fmt.Sprintf("products per page, 1..%d (Shopify's per-page ceiling)", vertical.CatalogLimitMax))
+	cmd.Flags().IntVar(&maxPages, "max-pages", defaultShopifyMaxPages,
+		"pages to fetch for the store; the walk ends earlier on the first short or empty page (a catalog that is an exact multiple of --limit costs one extra, empty request)")
+	cmd.Flags().StringVar(&out, "out", "", "output path (default stdout)")
+	cmd.Flags().StringVar(&format, "format", "jsonl", "jsonl|json")
+	cmd.Flags().StringVar(&browser, "browser", "", "TLS-impersonating browser fingerprint: "+fetch.BrowserHelp)
+	cmd.Flags().StringVar(&lang, "lang", "", "Accept-Language header value, e.g. fr-CA,fr;q=0.9 (no control characters)")
+	return cmd
+}
+
+type shopifyOptions struct {
+	Limit    int
+	MaxPages int
+	Out      string
+	Format   string
+	Browser  string
+	Lang     string
+}
+
+// runShopify streams a store's catalog. Every validation happens before
+// any I/O (usage errors exit 2); fetch outcomes keep their own classes —
+// no catalog is 3 via exitCode, a transport failure stays 1 — and the
+// summary line reports the pages actually fetched.
+func runShopify(ctx context.Context, storeURL string, o shopifyOptions) error {
+	u, ok := parseHTTPURL(storeURL)
+	if !ok {
+		return fail(2, "shopify: store must be an absolute http(s) URL, got %q", storeURL)
+	}
+	format := o.Format
+	if format == "" {
+		format = "jsonl"
+	}
+	if format != "jsonl" && format != "json" {
+		return fail(2, "shopify: --format %q must be jsonl|json", o.Format)
+	}
+	opts := vertical.CatalogOptions{Limit: o.Limit, MaxPages: o.MaxPages}
+	if err := vertical.ValidateCatalogOptions(opts); err != nil {
+		return fail(2, "%v", err)
+	}
+	// Pre-I/O: an unknown fingerprint or bad lang must exit 2, never burn a fetch.
+	if err := scrape.ValidateOptions(scrape.Options{Browser: o.Browser, Lang: o.Lang}); err != nil {
+		return err
+	}
+
+	static, err := fetch.NewStaticFetcher()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = static.Close() }() //nolint:errcheck // end of command; close error unactionable
+	// One fetcher for every page; the fingerprint and language ride the
+	// per-request fields, the same seam scrape uses.
+	f := shopifyFetcher{StaticFetcher: static, browser: o.Browser, lang: o.Lang}
+
+	var pages, count int
+	if format == "json" {
+		var all []map[string]any
+		pages, err = vertical.Catalog(ctx, f, u, opts, func(r map[string]any) error {
+			all = append(all, r)
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if all == nil {
+			all = []map[string]any{} // an empty catalog is [], never null
+		}
+		doc, merr := marshalOut(all, "shopify")
+		if merr != nil {
+			return merr
+		}
+		if werr := writeOut(o.Out, doc); werr != nil {
+			return werr
+		}
+		count = len(all)
+	} else {
+		count, pages, err = shopifyJSONL(ctx, f, u, opts, o.Out)
+		if err != nil {
+			return err
+		}
+	}
+	fmt.Fprintf(os.Stderr, "shopify: %d products, %d pages, store %s\n", count, pages, u.Host)
+	return nil
+}
+
+// shopifyFetcher sets Browser/Lang on every catalog request.
+type shopifyFetcher struct {
+	*fetch.StaticFetcher
+	browser, lang string
+}
+
+func (f shopifyFetcher) Fetch(ctx context.Context, req fetch.FetchRequest) (*fetch.FetchResponse, error) {
+	req.Browser, req.Lang = f.browser, f.lang
+	return f.StaticFetcher.Fetch(ctx, req)
+}
+
+// shopifyJSONL streams one record per line to stdout or --out and returns
+// the products written plus the pages fetched. Whatever was encoded before
+// a failure is flushed first, so a partial run keeps its records.
+func shopifyJSONL(ctx context.Context, f shopifyFetcher, u *url.URL, opts vertical.CatalogOptions, out string) (count, pages int, err error) {
+	w, closeSink, err := openShopifySink(out)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer closeSink()
+	bw := bufio.NewWriter(w)
+	enc := json.NewEncoder(bw)
+	pages, err = vertical.Catalog(ctx, f, u, opts, func(r map[string]any) error {
+		if eerr := enc.Encode(r); eerr != nil {
+			return fmt.Errorf("shopify: write record: %w", eerr)
+		}
+		count++
+		return nil
+	})
+	if ferr := bw.Flush(); ferr != nil && err == nil {
+		err = fmt.Errorf("shopify: write output: %w", ferr)
+	}
+	return count, pages, err
+}
+
+// openShopifySink is where JSONL records go: stdout, or a created --out
+// file. The returned close is a no-op on the stdout form.
+func openShopifySink(out string) (io.Writer, func(), error) {
+	if out == "" {
+		return os.Stdout, func() {}, nil
+	}
+	f, err := os.Create(out)
+	if err != nil {
+		return nil, nil, fmt.Errorf("shopify: create out: %w", err)
+	}
+	return f, func() { _ = f.Close() }, nil //nolint:errcheck // end of command; close error unactionable
+}

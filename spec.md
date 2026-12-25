@@ -705,9 +705,9 @@ magpie
 - `0` success.
 - `1` generic runtime error.
 - `2` CLI/usage error (bad flags).
-- `3` all pages failed / no records extracted.
+- `3` all pages failed / no records extracted — also a store with no catalog (`magpie shopify`: `/products.json` is a 404 or not a catalog; `vertical.ErrNoCatalog`).
 - `4` partial success (some pages errored) — for crawl.
-- `5` robots.txt disallowed the target / blocked by policy.
+- `5` robots.txt disallowed the target / blocked by policy — aborts a single-seed crawl; in a `crawl --seeds-file` run only when **every** seed is blocked (blocked seeds are otherwise skipped with a stderr warning and the run proceeds).
 - `6` cost ceiling exceeded (`--max-cost`).
 - `7` config/credential error (missing API key).
 

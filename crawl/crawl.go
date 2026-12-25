@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/motherlodelab/magpie/core"
-	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/selector"
 	"github.com/motherlodelab/magpie/store"
@@ -28,82 +27,6 @@ var ErrCostCeiling = errors.New("cost ceiling exceeded")
 // produced zero in-scope URLs. Mapped to exit 3 (all pages failed) —
 // never a silent 0-page success.
 var ErrSitemapOnlyEmpty = errors.New("sitemap-only: no URLs found")
-
-// ValidateSitemapOnly rejects the contradictory pair (--sitemap-only has
-// no seed to fall back to, so --no-sitemap would make it a no-op). Called
-// at both edges: CLI (exit 2 via fail) and MCP crawl_site (tool error).
-func ValidateSitemapOnly(sitemapOnly, noSitemap bool) error {
-	if sitemapOnly && noSitemap {
-		return errors.New("crawl: --sitemap-only and --no-sitemap are contradictory (sitemap-only has no seed to fall back to)")
-	}
-	return nil
-}
-
-// Options configures one crawl run.
-type Options struct {
-	SeedURL      string
-	Schema       *extract.Schema
-	Corpus       bool // schema-less corpus mode: emit {url,title,depth,markdown} per page; jsonl only; zero LLM calls
-	MaxPages     int
-	MaxDepth     int
-	SameHost     bool
-	FetchWorkers int
-	Rate         float64 // per-host rps; <=0 = 1
-	Format       string  // jsonl|json|csv|sqlite
-	Out          string
-	RunID        string // fresh id (cmd-generated); ignored when Resume is set
-	Resume       bool
-	ResumeID     string // id to resume (set iff Resume)
-	IgnoreRobots bool
-	Provider     string
-	Model        string
-	MaxCost      float64
-	Browser      string // TLS fingerprint: chrome|firefox|random ("" = stock)
-	Lang         string // verbatim Accept-Language override (control chars rejected by scrape.ValidateOptions)
-	// Proxy is a per-run egress override (pool-line grammar) for every
-	// page fetch (static + rod escalation); beats the env pool. Validated
-	// pre-I/O by the caller via fetch.ValidateRequestProxy.
-	Proxy string
-	DB    *store.DB
-	// Scope bounds (compiled once in Run; bad globs fail pre-I/O).
-	PathPrefix      string
-	Include         []string
-	Exclude         []string
-	AllowSubdomains bool
-	NoSitemap       bool // skip sitemap seed expansion
-	// SitemapOnly makes the frontier exactly the (scope-filtered) sitemap
-	// URLs: no seed enqueue, no link-following. Contradicts NoSitemap.
-	SitemapOnly bool
-	// AutoThrottle enables adaptive per-host pacing: Report backs off ×2
-	// on 429/5xx, decays on success (opt-in — Scrapy ships it off too).
-	AutoThrottle bool
-	// Progress is called once per done/errored page from the sink goroutine
-	// (nil = off). Total is intentionally omitted: the frontier total is
-	// unknowable upfront.
-	Progress func(done int)
-	// PageDone is called once per done/errored page from the sink goroutine
-	// — serially, never concurrently — after that page's OnRecord and before
-	// Progress. url is the frontier URL (pre-redirect); depth its link depth;
-	// err the page's failure (fetch/clean/extract, or the record write), nil
-	// on success. nil = off.
-	PageDone func(url string, depth int, err error)
-	// OnRecord receives each extracted record at the sink (nil = off).
-	// The MCP crawl_site handler captures records through it.
-	OnRecord func(map[string]any)
-	// Extractor serves per-page LLM (cold start + non-cacheable + heal).
-	Extractor extract.Extractor
-	// Propose is the LLM-proposal step inside synthesis (nil = free paths only).
-	Propose selector.ProposeFunc
-}
-
-// Result summarizes a finished crawl.
-// On error, the counts reached before the run stopped (QA C6).
-type Result struct {
-	RunID    string
-	PagesOK  int
-	PagesErr int
-	Records  int
-}
 
 // crawlContext carries the run-wide collaborators shared by Run's phases
 // (setup, seeding, pipeline stages, heal, finish) so helpers take one
@@ -138,6 +61,15 @@ type crawlContext struct {
 	// final null-rate flush.
 	domains   map[string]*domainState
 	domainsMu sync.Mutex
+}
+
+// seedList is the run's seed set — the one home for "which seeds":
+// Options.Seeds when set (multi-seed mode), else the single SeedURL.
+func (c *crawlContext) seedList() []string {
+	if len(c.opts.Seeds) > 0 {
+		return c.opts.Seeds
+	}
+	return []string{c.opts.SeedURL}
 }
 
 // Run executes a crawl: seed/resume → pump + pipeline → writer → FinishRun.
@@ -180,16 +112,6 @@ func Run(ctx context.Context, opts Options) (_ Result, err error) {
 		return Result{}, err
 	}
 	return cc.runPipeline(ctx)
-}
-
-// ValidateCorpus rejects an impossible corpus/format pair. Shared by the
-// CLI edge (exit 2) and newCrawlContext (Options error) so the rule can't
-// drift between them.
-func ValidateCorpus(corpus bool, format string) error {
-	if corpus && format != "" && format != "jsonl" {
-		return fmt.Errorf("crawl: corpus mode requires --format jsonl")
-	}
-	return nil
 }
 
 // newCrawlContext validates options and derives the run-wide defaults:

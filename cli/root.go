@@ -57,7 +57,7 @@ func rootCmd() *cobra.Command {
 	root.PersistentFlags().StringVar(&apiKey, "api-key", "", "LLM provider API key (overrides env/keyring; never sent to a search engine)")
 	root.PersistentFlags().StringVar(&proxyFile, "proxy-file", "", "proxy pool file: one URL (http|https|socks5) or host:port:user:pass per line; # comments (overrides MAGPIE_PROXY)")
 	root.AddCommand(newScrapeCmd(), newExtractCmd(), newConfigCmd(), newAuthCmd(), newCrawlCmd(), newCacheCmd(), newServeCmd(), newBuildCmd(),
-		newBatchCmd(), newMapCmd(), newSummarizeCmd(), newDiffCmd(), newBrandCmd(), newVerticalCmd(), newSearchCmd(), newWatchCmd(), newInitCmd(), newProfileCmd(), newResearchCmd(), newVersionCmd(), newDoctorCmd())
+		newBatchCmd(), newMapCmd(), newSummarizeCmd(), newDiffCmd(), newBrandCmd(), newVerticalCmd(), newShopifyCmd(), newSearchCmd(), newWatchCmd(), newInitCmd(), newProfileCmd(), newResearchCmd(), newVersionCmd(), newDoctorCmd())
 	registerCompletions(root)
 	return root
 }
@@ -121,6 +121,10 @@ func exitCode(err error) int {
 	case errors.Is(err, crawl.ErrSitemapOnlyEmpty):
 		// All "pages" failed to even enqueue — the no-pages code, not the
 		// default 1 (exit codes are documented contract).
+		code = 3
+	case errors.Is(err, vertical.ErrNoCatalog):
+		// No store catalog to read — nothing was fetched, nothing failed:
+		// the same no-pages code as ErrSitemapOnlyEmpty.
 		code = 3
 	case errors.Is(err, vertical.ErrURLMismatch),
 		errors.Is(err, fetch.ErrPrivateAddress),
