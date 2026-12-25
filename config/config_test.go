@@ -607,6 +607,45 @@ func TestDefaultConfig_ServeAddrLoopback(t *testing.T) {
 	}
 }
 
+// TestSchemaDir pins the one schema-library location the CLI and the
+// desktop both read: beside config.yaml (DefaultConfigPath). On the
+// APPDATA branch that is NOT DefaultConfigDir — the Windows trap, asserted
+// as an explicit negative. No t.Parallel: every branch sets env.
+func TestSchemaDir(t *testing.T) {
+	t.Run("XDG_CONFIG_HOME set", func(t *testing.T) {
+		t.Setenv("XDG_CONFIG_HOME", "/x")
+		t.Setenv("APPDATA", "")
+		if got, want := config.SchemaDir(), filepath.Join("/x", "magpie", "schemas"); got != want {
+			t.Errorf("SchemaDir() = %q, want %q", got, want)
+		}
+	})
+	t.Run("neither set", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("XDG_CONFIG_HOME", "")
+		t.Setenv("APPDATA", "")
+		if runtime.GOOS != "windows" {
+			want := filepath.Join(os.Getenv("HOME"), ".config", "magpie", "schemas")
+			if got := config.SchemaDir(); got != want {
+				t.Errorf("SchemaDir() = %q, want %q", got, want)
+			}
+		}
+		if got, want := config.SchemaDir(), filepath.Join(config.DefaultConfigDir(), "schemas"); got != want {
+			t.Errorf("SchemaDir() = %q, want DefaultConfigDir()/schemas %q", got, want)
+		}
+	})
+	t.Run("APPDATA set", func(t *testing.T) {
+		t.Setenv("XDG_CONFIG_HOME", "")
+		t.Setenv("APPDATA", `C:\Users\u\AppData\Roaming`)
+		want := filepath.Join(filepath.Dir(config.DefaultConfigPath()), "schemas")
+		if got := config.SchemaDir(); got != want {
+			t.Errorf("SchemaDir() = %q, want Dir(DefaultConfigPath())/schemas %q", got, want)
+		}
+		if got := config.SchemaDir(); got == filepath.Join(config.DefaultConfigDir(), "schemas") {
+			t.Errorf("SchemaDir() = %q: must not follow DefaultConfigDir() on the APPDATA branch", got)
+		}
+	})
+}
+
 func TestSave_AllAllowlistedKeys(t *testing.T) {
 	dir := isolatedXDG(t)
 	path := writeInitial(t, dir, `# user header comment
