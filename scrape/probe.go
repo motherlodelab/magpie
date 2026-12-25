@@ -126,14 +126,11 @@ type ProbeRec struct {
 // Probe pre-flights rawURL through the Fetcher seam (nil = the static
 // fetcher): one page fetch, then robots.txt and one sitemap document
 // through the same fetcher, then the selector cache when a DB is given.
-// Static-only by construction — the only options a probe could honor are
-// a static scrape's, so that is what it validates. The only error is a
-// pre-I/O OptionsError (unusable URL); every fetch outcome is a finding
-// in the report. Zero LLM, zero browser, no run row.
+// Static-only by construction: a probe has no options of its own to
+// validate. The only error is a pre-I/O OptionsError (unusable URL); every
+// fetch outcome is a finding in the report. Zero LLM, zero browser, no run
+// row.
 func Probe(ctx context.Context, d Deps, rawURL string) (ProbeReport, error) {
-	if err := ValidateOptions(Options{Render: "static"}); err != nil {
-		return ProbeReport{}, err
-	}
 	u, err := probeURL(rawURL)
 	if err != nil {
 		return ProbeReport{}, err
