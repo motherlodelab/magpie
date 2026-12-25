@@ -259,6 +259,66 @@ func TestCatalog_Page2TransportError(t *testing.T) {
 	}
 }
 
+// TestCatalog_StatusBeforeBody — the status is read before the body: a
+// non-2xx page carrying a well-formed {"products":[]} is a failure, never
+// a successfully truncated (or empty) catalog.
+func TestCatalog_StatusBeforeBody(t *testing.T) {
+	emptyCatalog := func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"products":[]}`)) //nolint:errcheck // httptest local
+	}
+	for name, tc := range map[string]struct {
+		status int
+		page   int
+		noCat  bool
+	}{
+		"404 page 1": {status: http.StatusNotFound, page: 1, noCat: true},
+		"429 page 1": {status: http.StatusTooManyRequests, page: 1},
+		"503 page 1": {status: http.StatusServiceUnavailable, page: 1},
+		"500 page 2": {status: http.StatusInternalServerError, page: 2},
+	} {
+		s := newCatalogStore(t, shopifyProducts(5))
+		s.fail = func(w http.ResponseWriter, _ *http.Request, page int) bool {
+			if page != tc.page {
+				return false
+			}
+			w.WriteHeader(tc.status)
+			emptyCatalog(w)
+			return true
+		}
+		recs, pages, err := runCatalog(t, s, vertical.CatalogOptions{Limit: 2, MaxPages: 10})
+		if err == nil {
+			t.Fatalf("%s: nil error with HTTP %d and an empty-array body", name, tc.status)
+		}
+		if errors.Is(err, vertical.ErrNoCatalog) != tc.noCat {
+			t.Errorf("%s: err = %v; errors.Is ErrNoCatalog = %v, want %v", name, err, errors.Is(err, vertical.ErrNoCatalog), tc.noCat)
+		}
+		if !tc.noCat && !strings.Contains(err.Error(), fmt.Sprintf("HTTP %d", tc.status)) {
+			t.Errorf("%s: err = %q, want it to name HTTP %d", name, err, tc.status)
+		}
+		wantRecs, wantPages := 0, 0
+		if tc.page == 2 {
+			wantRecs, wantPages = 2, 1 // page 1's records were already emitted
+		}
+		if len(recs) != wantRecs || pages != wantPages {
+			t.Errorf("%s: records/pages = %d/%d, want %d/%d", name, len(recs), pages, wantRecs, wantPages)
+		}
+	}
+	// Guard: the same empty-array body under 200 is a legitimate last page —
+	// the status, not the body, is what fails above.
+	s := newCatalogStore(t, shopifyProducts(5))
+	s.fail = func(w http.ResponseWriter, _ *http.Request, page int) bool {
+		if page != 2 {
+			return false
+		}
+		emptyCatalog(w)
+		return true
+	}
+	if recs, pages, err := runCatalog(t, s, vertical.CatalogOptions{Limit: 2, MaxPages: 10}); err != nil || len(recs) != 2 || pages != 2 {
+		t.Errorf("200 + empty array on page 2 = %d records/%d pages/%v, want 2/2/nil", len(recs), pages, err)
+	}
+}
+
 func TestCatalog_LimitAbove250(t *testing.T) {
 	s := newCatalogStore(t, shopifyProducts(3))
 	_, _, err := runCatalog(t, s, vertical.CatalogOptions{Limit: 251, MaxPages: 5})

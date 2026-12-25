@@ -81,10 +81,11 @@ func Catalog(ctx context.Context, f Fetcher, store *url.URL, opts CatalogOptions
 	return opts.MaxPages, nil
 }
 
-// catalogPage fetches and decodes one /products.json page. Only page 1
-// can mean "no catalog" (404, or a body that is not a catalog); every
-// other failure — transport, status, a malformed later page — surfaces
-// as-is.
+// catalogPage fetches and decodes one /products.json page. The status is
+// read before the body — a non-2xx page carrying a well-formed empty
+// catalog is a failure, never a truncated success. Only page 1 can mean
+// "no catalog" (404, or a 2xx body that is not a catalog); every other
+// failure — transport, status, a malformed later page — surfaces as-is.
 func catalogPage(ctx context.Context, f Fetcher, store *url.URL, limit, page int) ([]map[string]any, error) {
 	pageURL := store.Scheme + "://" + store.Host + "/products.json?" + url.Values{
 		"limit": {strconv.Itoa(limit)}, "page": {strconv.Itoa(page)},
@@ -93,15 +94,18 @@ func catalogPage(ctx context.Context, f Fetcher, store *url.URL, limit, page int
 	if err != nil {
 		return nil, err
 	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		if page == 1 && resp.StatusCode == http.StatusNotFound {
+			return nil, fmt.Errorf("vertical: shopify: %s: %w", store.Host, ErrNoCatalog)
+		}
+		return nil, fmt.Errorf("vertical: GET %s: HTTP %d", pageURL, resp.StatusCode)
+	}
 	products, perr := parseCatalog(resp.HTML)
 	if perr == nil {
 		return products, nil
 	}
-	if page == 1 && (resp.StatusCode == http.StatusNotFound || resp.StatusCode/100 == 2) {
+	if page == 1 {
 		return nil, fmt.Errorf("vertical: shopify: %s: %w", store.Host, ErrNoCatalog)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, fmt.Errorf("vertical: GET %s: HTTP %d", pageURL, resp.StatusCode)
 	}
 	return nil, perr
 }
