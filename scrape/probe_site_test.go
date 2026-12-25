@@ -153,7 +153,7 @@ func TestProbe_RobotsSitemap(t *testing.T) {
 	t.Run("huge sitemap is capped like map", func(t *testing.T) {
 		var b strings.Builder
 		b.WriteString(`<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">`)
-		for i := 0; i < maxProbeSitemapURLs+500; i++ {
+		for i := 0; i < MaxProbeSitemapURLs+500; i++ {
 			fmt.Fprintf(&b, "<url><loc>/p%d</loc></url>", i)
 		}
 		b.WriteString(`</urlset>`)
@@ -162,8 +162,8 @@ func TestProbe_RobotsSitemap(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if r.Sitemap == nil || !r.Sitemap.Present || len(r.Sitemap.URLs) != maxProbeSitemapURLs || !r.Sitemap.Truncated {
-			t.Fatalf("sitemap = %+v, want %d urls + truncated", r.Sitemap, maxProbeSitemapURLs)
+		if r.Sitemap == nil || !r.Sitemap.Present || len(r.Sitemap.URLs) != MaxProbeSitemapURLs || !r.Sitemap.Truncated {
+			t.Fatalf("sitemap = %+v, want %d urls + truncated", r.Sitemap, MaxProbeSitemapURLs)
 		}
 		raw, merr := json.Marshal(r.Sitemap)
 		if merr != nil || !strings.Contains(string(raw), `"truncated":true`) {

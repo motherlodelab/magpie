@@ -98,15 +98,17 @@ type ProbeRobots struct {
 type ProbeSitemap struct {
 	Present bool     `json:"present"`
 	URLs    []string `json:"urls,omitempty"` // page <loc> entries, or child sitemaps for an index
-	// Truncated: the document listed more than maxProbeSitemapURLs entries;
-	// `map` is the tool that pages through a whole sitemap.
+	// Truncated: the document listed more than MaxProbeSitemapURLs entries
+	// (`map` shares the ceiling, so the full list is reachable from neither
+	// tool).
 	Truncated bool `json:"truncated,omitempty"`
 }
 
-// maxProbeSitemapURLs bounds the URL list a probe reports, the same ceiling
-// as crawl's unexported maxSitemapURLs for `map`: a 50k-URL urlset must not
-// become a multi-megabyte probe_url response that buries `recommendation`.
-const maxProbeSitemapURLs = 10000
+// MaxProbeSitemapURLs bounds the URL list a probe reports — the same ceiling
+// as crawl's unexported maxSitemapURLs for `map`, which therefore cannot list
+// the rest either: a 50k-URL urlset must not become a multi-megabyte
+// probe_url response that buries `recommendation`. The CLI prints it.
+const MaxProbeSitemapURLs = 10000
 
 // ProbeCache mirrors the selector cache for the page's domain.
 type ProbeCache struct {
@@ -271,8 +273,8 @@ func collectSite(ctx context.Context, r *ProbeReport, vf vertical.Fetcher, pageU
 		urls[i] = clean.ResolveURL(target, loc)
 	}
 	truncated := false
-	if len(urls) > maxProbeSitemapURLs {
-		urls, truncated = urls[:maxProbeSitemapURLs], true
+	if len(urls) > MaxProbeSitemapURLs {
+		urls, truncated = urls[:MaxProbeSitemapURLs], true
 	}
 	r.Sitemap = &ProbeSitemap{Present: true, URLs: urls, Truncated: truncated}
 }
