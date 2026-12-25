@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -134,23 +136,46 @@ func TestWriter_OutJSONEmptyRunWritesEmptyArray(t *testing.T) {
 // TestWriter_OutPathValidatedUpFront — creation is deferred, but a --out
 // that could never be written still fails in newWriter, before the first
 // page fetch: a missing parent directory, a directory target, and (on
-// POSIX) a read-only existing file.
+// POSIX) a read-only existing file or an unwritable parent directory.
+// The permission cases self-calibrate: root (and ACL setups) bypass mode
+// bits, so each asks the filesystem whether the path is writable and then
+// expects newWriter to agree — the doctor precedent (cli/doctor_test.go)
+// of never assuming mode bits are enforced.
 func TestWriter_OutPathValidatedUpFront(t *testing.T) {
 	dir := t.TempDir()
+	sch := mustTestSchema(t)
 	cases := map[string]string{
 		"missing parent dir": filepath.Join(dir, "nope", "out.jsonl"),
 		"directory target":   dir,
 	}
+	var writableHere []string // paths this process may write despite the mode bits (root)
+	var ro, lockedOut string
 	if runtime.GOOS != "windows" {
-		ro := filepath.Join(dir, "ro.jsonl")
+		ro = filepath.Join(dir, "ro.jsonl")
 		if err := os.WriteFile(ro, []byte("x"), 0o444); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Chmod(ro, 0o644) }) //nolint:errcheck // cleanup only
-		cases["read-only file"] = ro
+		if opensForWrite(ro) {
+			writableHere = append(writableHere, ro)
+		} else {
+			cases["read-only file"] = ro
+		}
+		locked := filepath.Join(dir, "locked")
+		if err := os.Mkdir(locked, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		// LIFO: runs before t.TempDir's RemoveAll, which needs the mode back.
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o755) }) //nolint:errcheck // cleanup only
+		lockedOut = filepath.Join(locked, "out.jsonl")
+		if createsIn(locked) {
+			writableHere = append(writableHere, lockedOut)
+		} else {
+			cases["unwritable parent dir"] = lockedOut
+		}
 	}
 	for name, path := range cases {
-		w, err := newWriter(path, "jsonl", mustTestSchema(t), nil, "run", false)
+		w, err := newWriter(path, "jsonl", sch, nil, "run", false)
 		if err == nil {
 			_ = w.close() //nolint:errcheck
 			t.Errorf("%s: newWriter succeeded, want a create-out error", name)
@@ -160,13 +185,57 @@ func TestWriter_OutPathValidatedUpFront(t *testing.T) {
 			t.Errorf("%s: err = %v, want the crawl: create out prefix", name, err)
 		}
 	}
-	// Guard: the same paths are rejected, not merely reported late — the
-	// read-only file still holds its bytes and the missing dir is untouched.
-	if ro, ok := cases["read-only file"]; ok {
-		if got := mustOutRead(t, ro); got != "x" {
-			t.Errorf("read-only file = %q, want untouched", got)
+	// Guards: the rejected paths are untouched — the read-only file keeps its
+	// bytes and the locked directory holds nothing (not even the probe's temp file).
+	if _, rejected := cases["read-only file"]; rejected && mustOutRead(t, ro) != "x" {
+		t.Errorf("read-only file = %q, want untouched", mustOutRead(t, ro))
+	}
+	if _, ok := cases["unwritable parent dir"]; ok {
+		if ents, err := os.ReadDir(filepath.Dir(lockedOut)); err != nil || len(ents) != 0 {
+			t.Errorf("locked dir entries = %v (%v), want none", ents, err)
 		}
 	}
+	// The other direction: where the filesystem allows the write, construction
+	// must not refuse — and must not touch the target (no truncation, no file).
+	for _, p := range writableHere {
+		w, err := newWriter(p, "jsonl", sch, nil, "run", false)
+		if err != nil {
+			t.Errorf("%s: writable here (root?), newWriter = %v, want success", p, err)
+			continue
+		}
+		_ = w.close() //nolint:errcheck // nothing written
+		if p == ro && mustOutRead(t, ro) != "x" {
+			t.Errorf("probed read-only file = %q, want untouched (no truncation)", mustOutRead(t, ro))
+		}
+		if p == lockedOut {
+			if _, serr := os.Stat(lockedOut); !errors.Is(serr, fs.ErrNotExist) {
+				t.Errorf("probed locked dir: stat %s = %v, want not-exist", lockedOut, serr)
+			}
+		}
+	}
+}
+
+// opensForWrite reports whether this process can open path for writing
+// right now — the oracle for the permission cases above.
+func opensForWrite(path string) bool {
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return false
+	}
+	_ = f.Close() //nolint:errcheck // probe only
+	return true
+}
+
+// createsIn reports whether this process can create a file in dir right
+// now (a temp file is created and removed).
+func createsIn(dir string) bool {
+	tf, err := os.CreateTemp(dir, ".out-probe-*")
+	if err != nil {
+		return false
+	}
+	_ = tf.Close()           //nolint:errcheck // probe only
+	_ = os.Remove(tf.Name()) //nolint:errcheck // probe only
+	return true
 }
 
 // TestRun_OutUntouchedWhenNoPageSucceeds — end to end: every page fails

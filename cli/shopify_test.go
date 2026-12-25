@@ -341,6 +341,9 @@ func TestShopify_OutLazy(t *testing.T) {
 
 // TestShopify_OutPathValidatedUpFront — creation is deferred, but a --out
 // that could never be written still fails before the first request.
+// Permission cases self-calibrate (root bypasses mode bits): each asks the
+// filesystem first and expects the command to agree — the doctor precedent
+// (cli/doctor_test.go) of never assuming mode bits are enforced.
 func TestShopify_OutPathValidatedUpFront(t *testing.T) {
 	store, hits := shopifyFixture(t, 1, nil)
 	dir := t.TempDir()
@@ -348,13 +351,30 @@ func TestShopify_OutPathValidatedUpFront(t *testing.T) {
 		"missing parent dir": filepath.Join(dir, "nope", "x.jsonl"),
 		"directory target":   dir,
 	}
+	var writableHere []string // paths this process may write despite the mode bits (root)
 	if runtime.GOOS != "windows" {
 		ro := filepath.Join(dir, "ro.jsonl")
 		if err := os.WriteFile(ro, []byte("x"), 0o444); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Chmod(ro, 0o644) }) //nolint:errcheck // cleanup only
-		cases["read-only file"] = ro
+		if opensForWrite(ro) {
+			writableHere = append(writableHere, ro)
+		} else {
+			cases["read-only file"] = ro
+		}
+		locked := filepath.Join(dir, "locked")
+		if err := os.Mkdir(locked, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		// LIFO: runs before t.TempDir's RemoveAll, which needs the mode back.
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o755) }) //nolint:errcheck // cleanup only
+		lockedOut := filepath.Join(locked, "x.jsonl")
+		if createsIn(locked) {
+			writableHere = append(writableHere, lockedOut)
+		} else {
+			cases["unwritable parent dir"] = lockedOut
+		}
 	}
 	for name, path := range cases {
 		var err error
@@ -368,4 +388,38 @@ func TestShopify_OutPathValidatedUpFront(t *testing.T) {
 	if n := hits.Load(); n != 0 {
 		t.Errorf("requests = %d, want 0 (a bad --out fails before the first request)", n)
 	}
+	// The other direction: where the filesystem allows the write, the command
+	// must not refuse it.
+	for _, p := range writableHere {
+		var err error
+		captureOutput(t, func() {
+			err = runShopify(t.Context(), store, shopifyOptions{Limit: 2, MaxPages: 3, Out: p})
+		})
+		if err != nil {
+			t.Errorf("%s: writable here (root?), runShopify = %v, want success", p, err)
+		}
+	}
+}
+
+// opensForWrite reports whether this process can open path for writing
+// right now — the oracle for the permission cases above.
+func opensForWrite(path string) bool {
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return false
+	}
+	_ = f.Close() //nolint:errcheck // probe only
+	return true
+}
+
+// createsIn reports whether this process can create a file in dir right
+// now (a temp file is created and removed).
+func createsIn(dir string) bool {
+	tf, err := os.CreateTemp(dir, ".out-probe-*")
+	if err != nil {
+		return false
+	}
+	_ = tf.Close()           //nolint:errcheck // probe only
+	_ = os.Remove(tf.Name()) //nolint:errcheck // probe only
+	return true
 }

@@ -202,27 +202,40 @@ type lazySink struct {
 }
 
 // newLazySink validates --out without creating it: parent directory
-// present, an existing target a writable regular file (so a read-only or
-// directory target fails now, not on the first record).
+// present and writable (probed by creating and removing a temp file), an
+// existing regular-file target writable (so a read-only or directory
+// target fails now, not on the first record). Non-regular targets are not
+// probed — opening a FIFO blocks until a reader attaches.
 func newLazySink(path string) (*lazySink, error) {
 	fi, err := os.Stat(path)
 	switch {
 	case err == nil && fi.IsDir():
 		return nil, fmt.Errorf("shopify: create out: open %s: is a directory", path)
 	case err == nil:
-		f, oerr := os.OpenFile(path, os.O_WRONLY, 0)
-		if oerr != nil {
-			return nil, fmt.Errorf("shopify: create out: %w", oerr)
+		if fi.Mode().IsRegular() {
+			f, oerr := os.OpenFile(path, os.O_WRONLY, 0)
+			if oerr != nil {
+				return nil, fmt.Errorf("shopify: create out: %w", oerr)
+			}
+			_ = f.Close() //nolint:errcheck // probe only; nothing was written
 		}
-		_ = f.Close() //nolint:errcheck // probe only; nothing was written
 	case errors.Is(err, fs.ErrNotExist):
-		di, derr := os.Stat(filepath.Dir(path))
+		dir := filepath.Dir(path)
+		di, derr := os.Stat(dir)
 		switch {
 		case derr != nil:
 			return nil, fmt.Errorf("shopify: create out: %w", derr)
 		case !di.IsDir():
-			return nil, fmt.Errorf("shopify: create out: %s: not a directory", filepath.Dir(path))
+			return nil, fmt.Errorf("shopify: create out: %s: not a directory", dir)
 		}
+		// Prove the directory is writable now (mode bits are not enough:
+		// ACLs, root, Windows) — the first record is too late to find out.
+		tf, terr := os.CreateTemp(dir, ".magpie-out-*")
+		if terr != nil {
+			return nil, fmt.Errorf("shopify: create out: %w", terr)
+		}
+		_ = tf.Close()           //nolint:errcheck // probe only; nothing was written
+		_ = os.Remove(tf.Name()) //nolint:errcheck // probe only
 	default:
 		return nil, fmt.Errorf("shopify: create out: %w", err)
 	}

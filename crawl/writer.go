@@ -38,9 +38,11 @@ type writer struct {
 // lazyOut is --out: created on the first write, never before. A run that
 // ends without a record leaves a pre-existing file untouched and creates
 // nothing (robots aborts, no-catalog, transport failures used to wipe it).
-// The path is still validated at construction — parent directory present,
-// an existing target a writable regular file — so a bad --out fails before
-// the first page fetch, exactly as the eager os.Create did.
+// The path is still validated at construction — parent directory present
+// and writable (probed by creating and removing a temp file), an existing
+// regular-file target writable — so a bad --out fails before the first
+// page fetch, exactly as the eager os.Create did. Non-regular targets
+// (/dev/null from MCP, FIFOs) are not probed; the first write owns them.
 type lazyOut struct {
 	path string
 	f    *os.File
@@ -53,20 +55,32 @@ func newLazyOut(path string) (*lazyOut, error) {
 		return nil, fmt.Errorf("crawl: create out: open %s: is a directory", path)
 	case err == nil:
 		// Writable now, without truncating: a read-only target fails here,
-		// before the first page fetch, not on the first record.
-		f, oerr := os.OpenFile(path, os.O_WRONLY, 0)
-		if oerr != nil {
-			return nil, fmt.Errorf("crawl: create out: %w", oerr)
+		// before the first page fetch, not on the first record. Regular
+		// files only — opening a FIFO blocks until a reader attaches.
+		if fi.Mode().IsRegular() {
+			f, oerr := os.OpenFile(path, os.O_WRONLY, 0)
+			if oerr != nil {
+				return nil, fmt.Errorf("crawl: create out: %w", oerr)
+			}
+			_ = f.Close() //nolint:errcheck // probe only; nothing was written
 		}
-		_ = f.Close() //nolint:errcheck // probe only; nothing was written
 	case errors.Is(err, fs.ErrNotExist):
-		di, derr := os.Stat(filepath.Dir(path))
+		dir := filepath.Dir(path)
+		di, derr := os.Stat(dir)
 		switch {
 		case derr != nil:
 			return nil, fmt.Errorf("crawl: create out: %w", derr)
 		case !di.IsDir():
-			return nil, fmt.Errorf("crawl: create out: %s: not a directory", filepath.Dir(path))
+			return nil, fmt.Errorf("crawl: create out: %s: not a directory", dir)
 		}
+		// Prove the directory is writable now (mode bits are not enough:
+		// ACLs, root, Windows) — the first record is too late to find out.
+		tf, terr := os.CreateTemp(dir, ".magpie-out-*")
+		if terr != nil {
+			return nil, fmt.Errorf("crawl: create out: %w", terr)
+		}
+		_ = tf.Close()           //nolint:errcheck // probe only; nothing was written
+		_ = os.Remove(tf.Name()) //nolint:errcheck // probe only
 	default:
 		return nil, fmt.Errorf("crawl: create out: %w", err)
 	}
