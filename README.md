@@ -421,7 +421,8 @@ JS score, embedded data islands (JSON-LD, `__NEXT_DATA__`, `__NUXT__`),
 `og:*` metadata, matching zero-LLM verticals, robots.txt, sitemap,
 selectors cached for the domain, then the recommendation and a
 copy-pasteable `command:`. Strategies: `vertical` (a typed extractor
-handles the URL), `api` (the URL already returns JSON), `static`
+handles the URL — and wins even over a bot challenge or a blocked page,
+which then ride along as `alternatives`), `api` (the URL already returns JSON), `static`
 (server-rendered HTML, or the content sits in an embedded data island —
 `--render static` skips a needless browser launch), `browser` (bot
 challenge, blocked or empty page, or a JS-rendered shell), `schema`

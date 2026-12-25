@@ -154,7 +154,7 @@ func Probe(ctx context.Context, d Deps, rawURL string) (ProbeReport, error) {
 		collectPage(ctx, &r, resp)
 	case errors.As(ferr, &ce):
 		// The fetcher raises a typed challenge as an error once it survives
-		// the warmup retry: a finding (rule 2), never a transport failure.
+		// the warmup retry: a finding (rule 3), never a transport failure.
 		r.FinalURL, r.StatusCode, r.Challenge = rawURL, ce.StatusCode, ce.Vendor
 	default:
 		// Three requests are a ceiling, not a quota: a dead host gets no
@@ -309,17 +309,22 @@ func cacheSection(db *store.DB, domain string) *ProbeCache {
 // recommend maps a report to the strategy a scrape should use. Pure; the
 // first rule that applies wins (plan §3.3's table, in order):
 //  1. main fetch transport error            → unreachable
-//  2. typed challenge or blocked/empty page → browser
-//  3. strict vertical match                 → vertical
+//  2. strict vertical match                 → vertical (a challenge or
+//     quality finding rides along as the fallback alternative)
+//  3. typed challenge or blocked/empty page → browser
 //  4. JSON response                         → api
 //  5. embedded data island                  → static
 //  6. JS score says the shell needs a render → browser
 //  7. cached selectors on this domain       → schema
 //  8. otherwise                             → static
 //
-// Rules 3 and 4 precede 5 and 6 on purpose: a typed extractor or a JSON
-// endpoint beats any rendering strategy. The robots warning is appended
-// to every strategy when robots.txt disallows the path.
+// Rules 2, 4 and 5 precede the rendering rules on purpose: a typed
+// extractor or a JSON endpoint beats any rendering strategy. The vertical
+// goes first because Run dispatches it from the URL alone, even when the
+// main page is challenged or thin (API-backed extractors fetch their own
+// targets) — the probe's advice must match what a scrape would do. The
+// robots warning is appended to every strategy when robots.txt disallows
+// the path.
 func recommend(r ProbeReport) ProbeRec {
 	base := "magpie scrape " + shellArg(r.URL)
 	browser := func(reason string, alt ...string) ProbeRec {
@@ -330,6 +335,15 @@ func recommend(r ProbeReport) ProbeRec {
 	switch {
 	case r.fetchErr != nil:
 		rec = ProbeRec{Strategy: ProbeStrategyUnreachable, Reason: "fetch failed: " + r.fetchErr.Error()}
+	case strict:
+		name := r.Verticals[0].Name
+		rec = ProbeRec{Strategy: ProbeStrategyVertical, Reason: "zero-LLM extractor " + name, Command: base + " --vertical " + name}
+		for _, v := range r.Verticals[1:] {
+			rec.Alternatives = append(rec.Alternatives, "--vertical "+v.Name+" (explicit)")
+		}
+		if alt := blockedFallback(r); alt != "" {
+			rec.Alternatives = append(rec.Alternatives, alt)
+		}
 	case r.Challenge != "":
 		rec = browser(fmt.Sprintf("bot challenge (%s)", r.Challenge))
 	case r.Quality == clean.IssueEmpty:
@@ -338,12 +352,6 @@ func recommend(r ProbeReport) ProbeRec {
 		rec = browser("quality: " + string(r.Quality))
 		if r.Quality == clean.IssueLoginRequired {
 			rec.Alternatives = []string{"--as <profile>"}
-		}
-	case strict:
-		name := r.Verticals[0].Name
-		rec = ProbeRec{Strategy: ProbeStrategyVertical, Reason: "zero-LLM extractor " + name, Command: base + " --vertical " + name}
-		for _, v := range r.Verticals[1:] {
-			rec.Alternatives = append(rec.Alternatives, "--vertical "+v.Name+" (explicit)")
 		}
 	case strings.Contains(strings.ToLower(r.ContentType), "json") || r.bodyJSON:
 		// --render static: a JSON endpoint never needs the browser a thin
@@ -366,6 +374,23 @@ func recommend(r ProbeReport) ProbeRec {
 		rec.Reason += "; " + robotsWarning
 	}
 	return rec
+}
+
+// blockedFallback names the rule-3 finding a strict vertical outranked,
+// as the fallback the user tries if the extractor fails on that page.
+// "" when the page carries no such finding.
+func blockedFallback(r ProbeReport) string {
+	switch {
+	case r.Challenge != "":
+		return fmt.Sprintf("bot challenge (%s) — if the extractor fails, retry with --as <profile>", r.Challenge)
+	case r.Quality == clean.IssueEmpty:
+		return fmt.Sprintf("empty page (status %d) — if the extractor fails, retry with --suggest-api", r.StatusCode)
+	case r.Quality == clean.IssueAccessDenied, r.Quality == clean.IssueLoginRequired:
+		return fmt.Sprintf("quality: %s — if the extractor fails, retry with --as <profile>", r.Quality)
+	case r.Quality == clean.IssueUnavailable:
+		return "quality: unavailable — if the extractor fails, retry later"
+	}
+	return ""
 }
 
 // shellArg quotes a URL for the printed command only when a shell would
