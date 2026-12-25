@@ -93,6 +93,36 @@ func TestIslandText_Empty(t *testing.T) {
 	}
 }
 
+// TestIslands pins per-island presence: JSON-LD count (valid blocks only),
+// __NEXT_DATA__ and __NUXT__ flags, zeros on plain/empty input.
+func TestIslands(t *testing.T) {
+	rows := []struct {
+		name string
+		in   string
+		want clean.IslandsReport
+	}{
+		{"two jsonld + next_data", `<html><head>` +
+			`<script type="application/ld+json">{"@type":"Product","name":"A"}</script>` +
+			`<script type="application/ld+json">{"@type":"Offer","price":"1"}</script>` +
+			`<script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{}}}</script>` +
+			`</head><body><p>x</p></body></html>`, clean.IslandsReport{JSONLDBlocks: 2, NextData: true}},
+		{"nuxt", `<html><body><script>window.__NUXT__={"state":{"a":1}};</script></body></html>`, clean.IslandsReport{Nuxt: true}},
+		{"nuxt unquoted spacing", "<html><body><script>window.__NUXT__ = {\"a\":1};\n</script></body></html>", clean.IslandsReport{Nuxt: true}},
+		{"plain", `<html><head><title>P</title></head><body><p>plain page</p></body></html>`, clean.IslandsReport{}},
+		{"empty", ``, clean.IslandsReport{}},
+		{"nil bytes", string([]byte(nil)), clean.IslandsReport{}},
+		{"malformed jsonld not counted", `<html><head><script type="application/ld+json">{"@type":</script></head><body></body></html>`, clean.IslandsReport{}},
+		{"mention outside script is not an island", `<html><body><p>id="__NEXT_DATA__" window.__NUXT__= {} text about islands</p></body></html>`, clean.IslandsReport{}},
+	}
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			if got := clean.Islands(r.in); got != r.want {
+				t.Errorf("Islands() = %+v, want %+v", got, r.want)
+			}
+		})
+	}
+}
+
 func TestPlayerResponseHTML_Table(t *testing.T) {
 	full := `<script>var ytInitialPlayerResponse = {"videoDetails": {"title": "T", "author": "A"}};</script>`
 	m, ok := clean.PlayerResponseHTML([]byte(full))

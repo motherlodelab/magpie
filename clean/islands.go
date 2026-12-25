@@ -3,6 +3,8 @@ package clean
 import (
 	"encoding/json"
 	"strings"
+
+	"github.com/PuerkitoBio/goquery"
 )
 
 // BraceObjects yields top-level balanced-brace fragments of s (JSON aware:
@@ -90,6 +92,35 @@ func PlayerDetails(html []byte) map[string]string {
 	desc, _ := vd["shortDescription"].(string)
 	views, _ := vd["viewCount"].(string)
 	return map[string]string{"title": title, "author": author, "description": desc, "views": views}
+}
+
+// IslandsReport is per-island presence in a page: how many usable
+// JSON-LD blocks it carries and which framework hydration payload it
+// embeds. Probe-oriented (which island carries the content) where
+// HarvestSidecar returns the merged JSON of all of them.
+type IslandsReport struct {
+	JSONLDBlocks int  `json:"jsonld_blocks"`
+	NextData     bool `json:"next_data"`
+	Nuxt         bool `json:"nuxt"`
+}
+
+// Islands counts valid JSON-LD blocks (a malformed block carries nothing,
+// same rule as HarvestSidecar) and reports __NEXT_DATA__ / __NUXT__
+// presence. Zeros on plain, empty, or unparseable input; never panics.
+func Islands(html string) IslandsReport {
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(html))
+	if err != nil {
+		return IslandsReport{}
+	}
+	var r IslandsReport
+	doc.Find(`script[type="application/ld+json"]`).Each(func(_ int, s *goquery.Selection) {
+		if json.Valid([]byte(strings.TrimSpace(s.Text()))) {
+			r.JSONLDBlocks++
+		}
+	})
+	r.NextData = doc.Find("#__NEXT_DATA__").Length() > 0
+	r.Nuxt = nuxtRe.MatchString(html)
+	return r
 }
 
 // IslandText walks sidecar JSON leaf strings (JSON-LD, __NEXT_DATA__,
