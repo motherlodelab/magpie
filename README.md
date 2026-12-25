@@ -521,7 +521,7 @@ cat stores.txt | magpie crawl --seeds-file - --corpus --max-pages 20000
 | `--seeds-file` | path (`-` = stdin) | Multi-store run: one absolute http(s) URL per line, replacing `<url>` (mutually exclusive with it and with `--status`); no line-count cap. Read but unused with `--resume` |
 | `--format` | `jsonl\|json\|csv\|sqlite` (default jsonl) | Output shape |
 | `--out` | path (default stdout) | Write records to a file |
-| `--max-pages` | int (default 100) | Max pages to claim/fetch — the **global** budget across every `--seeds-file` seed |
+| `--max-pages` | int (default 100) | Max pages to claim/fetch — the **global** budget across every `--seeds-file` seed; seeds are claimed before sitemap expansions, and a multi-seed run cut short says so on stderr (`--resume` continues the pending rows) |
 | `--max-depth` | int (default 3) | Max link depth from the seed |
 | `--concurrency` | int (default 8) | Fetch workers |
 | `--rate` | float (default 1) | Per-host requests/sec |
@@ -549,8 +549,12 @@ a stderr warning** while the rest of the run proceeds (exit 5 only when
 *every* seed is blocked). Sitemap expansion is scoped against each seed
 — under the default `--same-host`, one store's sitemap cannot pull in
 another host — and `--max-pages` is the single page budget for the whole
-run, so raise it to the total you want across all stores. Repeated lines
-and overlapping sitemaps are deduped.
+run, so raise it to the total you want across all stores. Seeds are
+enqueued before their sitemap expansions, so every store's front page is
+fetched before any store's sitemap is walked; when `--max-pages` cuts a
+multi-seed run short, magpie says so on stderr and `--resume <run_id>`
+continues the pending rows. Repeated lines and overlapping sitemaps are
+deduped.
 
 #### `magpie search <query>` — SERP search, optional scrape-through
 
