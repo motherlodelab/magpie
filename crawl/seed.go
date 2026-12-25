@@ -63,7 +63,7 @@ func (c *crawlContext) seed(ctx context.Context) error {
 		// warned, exactly as robots does — unless every seed comes up empty,
 		// which is still ErrSitemapOnlyEmpty below, never a silent empty run.
 		// A Stop that lands during the fetch is an interruption (the robots
-		// arm's QA B3 rule), never a skip.
+		// arm's QA B3 rule), never a skip or a seed-only fallback.
 		expanded, _, serr := ListSitemapURLs(ctx, c.static, seed)
 		if serr != nil {
 			if c.opts.SitemapOnly {
@@ -75,6 +75,9 @@ func (c *crawlContext) seed(ctx context.Context) error {
 				}
 				fmt.Fprintf(os.Stderr, "crawl: seed %s: sitemap: %v; skipping\n", seedHost, serr)
 				continue
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
 			fmt.Fprintf(os.Stderr, "crawl: sitemap expansion: %v; continuing seed-only\n", serr)
 			queue = append(queue, seed)
