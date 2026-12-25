@@ -47,6 +47,12 @@ func registerCompletions(root *cobra.Command) {
 			registerFlagCompletion(cmd, "format", completeValues("lines", "json"))
 		case "vertical":
 			registerFlagCompletion(cmd, "name", completeDynamic(verticalNames))
+		case "schema":
+			// <vertical> completes from the command's ValidArgs; --from
+			// lives on the `new` subcommand.
+			for _, sub := range cmd.Commands() {
+				registerFlagCompletion(sub, "from", completeDynamic(verticalNames))
+			}
 		case "init":
 			registerFlagCompletion(cmd, "client", completeDynamic(initClientNames))
 		case "serve":

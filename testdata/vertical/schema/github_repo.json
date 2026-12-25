@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "author": {
+      "type": "string"
+    },
+    "body": {
+      "type": "string"
+    },
+    "comments": {
+      "type": "number"
+    },
+    "description": {
+      "type": "string"
+    },
+    "forks": {
+      "type": "number"
+    },
+    "full_name": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "language": {
+      "type": "string"
+    },
+    "license": {
+      "type": "string"
+    },
+    "open_issues": {
+      "type": "number"
+    },
+    "stars": {
+      "type": "number"
+    },
+    "state": {
+      "type": "string"
+    },
+    "tag": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    }
+  },
+  "required": [],
+  "title": "GitHub",
+  "type": "object"
+}

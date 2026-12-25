@@ -61,9 +61,8 @@ List in "required" only the fields every such page will have. No $ref, $defs, $i
 // (command "schema"); each attempt is one Prompt call logged as "schema",
 // retries as "repair" (the extract convention). An unusable reply is
 // repaired up to 3 attempts with the validator error verbatim; provider,
-// key and cost-ceiling errors return at once, never repaired.
-// ponytail: no `magpie schema draft` command yet; the upgrade is a
-// ~30-line cli/ wrapper printing DraftOut.Schema once someone asks.
+// key and cost-ceiling errors return at once, never repaired. The CLI
+// wrapper is `magpie schema draft` (cli/schema.go).
 func DraftSchema(ctx context.Context, d Deps, o DraftOptions) (DraftOut, error) {
 	desc := strings.TrimSpace(o.Description)
 	switch {

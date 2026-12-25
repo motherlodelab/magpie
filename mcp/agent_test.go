@@ -21,6 +21,7 @@ import (
 	"github.com/motherlodelab/magpie/scrape"
 	"github.com/motherlodelab/magpie/selector"
 	"github.com/motherlodelab/magpie/store"
+	"github.com/motherlodelab/magpie/vertical"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -164,7 +165,7 @@ func TestToolCatalog(t *testing.T) {
 		got = append(got, tl.Name)
 	}
 	want := []string{"scrape_url", "crawl_site", "extract_structured", "get_cached_selectors",
-		"batch", "map", "summarize", "diff", "brand", "list_extractors", "vertical_scrape", "search", "research", "probe_url"}
+		"batch", "map", "summarize", "diff", "brand", "list_extractors", "vertical_scrape", "search", "research", "probe_url", "get_vertical_schema"}
 	if len(got) != len(want) {
 		t.Fatalf("tool count = %d (%v), want %d", len(got), got, len(want))
 	}
@@ -181,7 +182,7 @@ func TestToolCatalog(t *testing.T) {
 
 // TestMCPServer_ToolCount is the ONE place the tool count is asserted;
 // the lane that lands a tool updates it (14 after probe_url, 15 after
-// F-06's get_vertical_schema).
+// F-06's get_vertical_schema — now 15).
 func TestMCPServer_ToolCount(t *testing.T) {
 	db := openMCPDB(t)
 	cs := dialInMemory(t, testMCPServer(t, db, &fakeExtractor{}), nil)
@@ -189,12 +190,12 @@ func TestMCPServer_ToolCount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	if len(tools.Tools) != 14 {
+	if len(tools.Tools) != 15 {
 		var names []string
 		for _, tl := range tools.Tools {
 			names = append(names, tl.Name)
 		}
-		t.Errorf("tool count = %d (%v), want 14", len(tools.Tools), names)
+		t.Errorf("tool count = %d (%v), want 15", len(tools.Tools), names)
 	}
 }
 
@@ -279,6 +280,50 @@ func TestMCP_ProbeURL(t *testing.T) {
 		return
 	}
 	t.Error("probe_url missing from the catalog")
+}
+
+// TestMCP_GetVerticalSchema: the tool returns vertical.Schema(name) for
+// every registered extractor, zero LLM, and an unknown name is a tool
+// error naming the valid set (the typo'd-provider precedent).
+func TestMCP_GetVerticalSchema(t *testing.T) {
+	db := openMCPDB(t)
+	fx := &fakeExtractor{}
+	cs := dialInMemory(t, magpiemcp.NewServer(agentDeps(db, fx, nil, &fakeAgentFetcher{bodies: map[string]fakeAgentResp{}})), nil)
+
+	out := decodeOut(t, callTool(t, cs, "get_vertical_schema", map[string]any{"name": "arxiv"}, ""))
+	if out["name"] != "arxiv" {
+		t.Errorf("name = %v, want arxiv", out["name"])
+	}
+	sch, ok := out["schema"].(map[string]any)
+	if !ok {
+		t.Fatalf("schema = %#v, want an object", out["schema"])
+	}
+	if sch["$schema"] != "https://json-schema.org/draft/2020-12/schema" || sch["additionalProperties"] != false || sch["title"] != "arXiv" {
+		t.Errorf("arxiv schema head = %v / %v / %v, want 2020-12, closed, titled arXiv", sch["$schema"], sch["additionalProperties"], sch["title"])
+	}
+	if props, _ := sch["properties"].(map[string]any); len(props) != 5 {
+		t.Errorf("arxiv properties = %v, want 5", props)
+	}
+
+	var names []string
+	for _, info := range vertical.List() {
+		names = append(names, info.Name)
+		got := decodeOut(t, callTool(t, cs, "get_vertical_schema", map[string]any{"name": info.Name}, ""))
+		if s, _ := got["schema"].(map[string]any); got["name"] != info.Name || s["title"] != info.Label {
+			t.Errorf("get_vertical_schema(%s) = name %v, title %v; want %s / %s", info.Name, got["name"], s["title"], info.Name, info.Label)
+		}
+	}
+	if fx.total() != 0 {
+		t.Errorf("extractor calls = %d, want 0", fx.total())
+	}
+
+	res, err := cs.CallTool(context.Background(), &sdk.CallToolParams{Name: "get_vertical_schema", Arguments: map[string]any{"name": "nope"}})
+	if err != nil {
+		t.Fatalf("transport error: %v", err)
+	}
+	if text := toolErrText(t, res); !strings.Contains(text, "nope") || !strings.Contains(text, strings.Join(names, ", ")) {
+		t.Errorf("unknown-name error = %s, want it to name nope and the valid set %s", text, strings.Join(names, ", "))
+	}
 }
 
 func TestWiden_PreservesRequired(t *testing.T) {

@@ -81,7 +81,7 @@ func newCrawlCmd() *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().StringVar(&schema, "schema", "", "JSON Schema file (yaml/json, required unless --corpus)")
+	cmd.Flags().StringVar(&schema, "schema", "", "JSON Schema: file path (yaml/json) or a schema-library name (see `magpie schema`; required unless --corpus)")
 	cmd.Flags().BoolVar(&corpus, "corpus", false, "schema-less corpus mode: one {url,title,depth,markdown} JSONL record per page with cleaned main-content text; zero LLM calls, no API key (jsonl only; mutually exclusive with --schema)")
 	cmd.Flags().StringVar(&format, "format", "jsonl", "jsonl|json|csv|sqlite")
 	cmd.Flags().StringVar(&out, "out", "", "output path (default stdout)")
@@ -303,7 +303,7 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 			return err
 		}
 		var lerr error
-		sch, lerr = extract.LoadSchema(cfg.Schema)
+		sch, lerr = loadSchemaRef(cfg.Schema)
 		if lerr != nil {
 			return lerr
 		}

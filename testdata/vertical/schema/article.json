@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "authors": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "dateModified": {
+      "type": "string"
+    },
+    "datePublished": {
+      "type": "string"
+    },
+    "headline": {
+      "type": "string"
+    },
+    "image": {
+      "type": "string"
+    },
+    "publisher": {
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    }
+  },
+  "required": [],
+  "title": "Article",
+  "type": "object"
+}

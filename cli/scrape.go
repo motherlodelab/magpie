@@ -63,7 +63,7 @@ func newScrapeCmd() *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().StringVar(&schema, "schema", "", "JSON Schema file (yaml/json)")
+	cmd.Flags().StringVar(&schema, "schema", "", "JSON Schema: file path (yaml/json) or a schema-library name (see `magpie schema`)")
 	cmd.Flags().StringVar(&render, "render", "", "auto|static|browser")
 	cmd.Flags().StringVar(&provider, "provider", "", ProviderHelp)
 	cmd.Flags().StringVar(&model, "model", "", "model name")
@@ -185,7 +185,7 @@ func runScrape(ctx context.Context, rawURL string, o scrapeOptions) error {
 
 	var sch *extract.Schema
 	if cfg.Schema != "" {
-		sch, err = extract.LoadSchema(cfg.Schema)
+		sch, err = loadSchemaRef(cfg.Schema)
 		if err != nil {
 			return err
 		}

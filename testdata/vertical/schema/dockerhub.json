@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "description": {
+      "type": "string"
+    },
+    "last_updated": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "pull_count": {
+      "type": "number"
+    },
+    "star_count": {
+      "type": "number"
+    }
+  },
+  "required": [],
+  "title": "Docker Hub",
+  "type": "object"
+}

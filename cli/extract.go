@@ -28,7 +28,7 @@ func newExtractCmd() *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().StringVar(&schema, "schema", "", "JSON Schema file (yaml/json)")
+	cmd.Flags().StringVar(&schema, "schema", "", "JSON Schema: file path (yaml/json) or a schema-library name (see `magpie schema`)")
 	cmd.Flags().StringVar(&contentType, "content-type", "html", "html|markdown")
 	cmd.Flags().StringVar(&provider, "provider", "", ProviderHelp+"|auto")
 	cmd.Flags().StringVar(&model, "model", "", "model name")
@@ -103,7 +103,7 @@ func runExtract(ctx context.Context, o extractOptions) error {
 
 	var sch *extract.Schema
 	if o.Prompt == "" {
-		sch, err = extract.LoadSchema(cfg.Schema)
+		sch, err = loadSchemaRef(cfg.Schema)
 		if err != nil {
 			return err
 		}

@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "datePosted": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "employmentType": {
+      "type": "string"
+    },
+    "locations": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "organization": {
+      "type": "string"
+    },
+    "remote": {
+      "type": "boolean"
+    },
+    "salary": {
+      "additionalProperties": false,
+      "properties": {
+        "currency": {
+          "type": "string"
+        },
+        "max": {
+          "type": "number"
+        },
+        "min": {
+          "type": "number"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "value": {
+          "type": "number"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "title": {
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    },
+    "validThrough": {
+      "type": "string"
+    }
+  },
+  "required": [],
+  "title": "Job posting",
+  "type": "object"
+}

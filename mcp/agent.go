@@ -1,7 +1,8 @@
 package mcp
 
 // Agent-surface tools (Phase C): batch, map, summarize, diff, brand,
-// list_extractors, vertical_scrape. Handlers are thin shims over scrape/,
+// list_extractors, vertical_scrape; plus get_vertical_schema (F-06).
+// Handlers are thin shims over scrape/,
 // crawl/, clean/, and vertical/ — same as tools.go. Item errors are data,
 // never whole-tool aborts.
 
@@ -9,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/crawl"
@@ -285,6 +287,35 @@ func handleProbe(d Deps) func(context.Context, *sdk.CallToolRequest, ProbeIn) (*
 			return nil, ProbeOut{}, fmt.Errorf("mcp: probe_url: %w", err)
 		}
 		return nil, report, nil
+	}
+}
+
+// --- get_vertical_schema ---
+
+// VerticalSchemaIn is the get_vertical_schema input.
+type VerticalSchemaIn struct {
+	Name string `json:"name" jsonschema:"extractor name (see list_extractors)"`
+}
+
+// VerticalSchemaOut is the get_vertical_schema output: the JSON Schema
+// (draft 2020-12) of the record vertical_scrape returns for this vertical —
+// zero LLM, zero I/O.
+type VerticalSchemaOut struct {
+	Name   string         `json:"name" jsonschema:"the extractor name"`
+	Schema map[string]any `json:"schema" jsonschema:"JSON Schema (draft 2020-12) of the record vertical_scrape returns; additionalProperties is false"`
+}
+
+func handleVerticalSchema(_ Deps) func(context.Context, *sdk.CallToolRequest, VerticalSchemaIn) (*sdk.CallToolResult, VerticalSchemaOut, error) {
+	return func(_ context.Context, _ *sdk.CallToolRequest, in VerticalSchemaIn) (*sdk.CallToolResult, VerticalSchemaOut, error) {
+		sch, ok := vertical.Schema(in.Name)
+		if !ok {
+			names := make([]string, 0, len(vertical.List()))
+			for _, info := range vertical.List() {
+				names = append(names, info.Name)
+			}
+			return nil, VerticalSchemaOut{}, fmt.Errorf("mcp: get_vertical_schema: unknown vertical %q (valid: %s)", in.Name, strings.Join(names, ", "))
+		}
+		return nil, VerticalSchemaOut{Name: in.Name, Schema: sch}, nil
 	}
 }
 

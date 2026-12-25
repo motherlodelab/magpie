@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "author": {
+      "type": "string"
+    },
+    "comments": {
+      "type": "number"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "parent_id": {
+      "type": "number"
+    },
+    "points": {
+      "type": "number"
+    },
+    "text": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    }
+  },
+  "required": [],
+  "title": "Hacker News",
+  "type": "object"
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -131,6 +132,40 @@ func newExtractor(provider, key, model string, sch *extract.Schema, db *store.DB
 		return nil, fail(2, "%v", err)
 	}
 	return ex, err
+}
+
+// schemaRefIsPath reports whether a --schema ref must load from disk:
+// it contains a path separator, wears a schema file extension, or names
+// something that exists. Everything else is a library name.
+func schemaRefIsPath(ref string) bool {
+	if strings.ContainsAny(ref, `/\`) || slices.Contains(extract.SchemaExts, filepath.Ext(ref)) {
+		return true
+	}
+	_, err := os.Stat(ref)
+	return err == nil
+}
+
+// loadSchemaRef is the one resolver behind every --schema flag: "" → nil
+// (no schema); a path-like ref (schemaRefIsPath) loads from disk with the
+// historical error text and exit class; anything else is a name in the
+// shared schema library (config.SchemaDir). A name that is neither a file
+// nor a library entry is a usage error naming the library (exit 2) — the
+// one behaviour change: it used to exit 1 with "read schema: no such file".
+func loadSchemaRef(ref string) (*extract.Schema, error) {
+	if ref == "" {
+		return nil, nil
+	}
+	if schemaRefIsPath(ref) {
+		return extract.LoadSchema(ref)
+	}
+	sch, path, err := extract.ResolveSchema(config.SchemaDir(), ref)
+	if err != nil {
+		if path == "" {
+			return nil, fail(2, "schema %q is not a file and not in the library %s — see `magpie schema ls`", ref, config.SchemaDir())
+		}
+		return nil, err // in the library but broken: surface the compile error
+	}
+	return sch, nil
 }
 
 // openCmdDB opens the cache DB from resolved config. Called after all

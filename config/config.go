@@ -72,6 +72,15 @@ func DefaultConfigPath() string {
 	return filepath.Join(DefaultConfigDir(), "config.yaml")
 }
 
+// SchemaDir is the shared schema library: plain .json/.yaml/.yml files
+// beside config.yaml, so a schema saved by the desktop app is a
+// --schema <name> for the CLI and vice versa. Derived from
+// DefaultConfigPath, never DefaultConfigDir — on Windows those differ
+// (%APPDATA% vs XDG) and the library must sit where config.yaml does.
+func SchemaDir() string {
+	return filepath.Join(filepath.Dir(DefaultConfigPath()), "schemas")
+}
+
 // DefaultDBPath is where history, snapshots and records live. An existing
 // store under the cache dir keeps working (it is never moved — QA §4: a move
 // races the CLI and loses WAL/records on a cross-volume rename); a new

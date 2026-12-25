@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "description": {
+      "type": "string"
+    },
+    "downloads": {
+      "type": "number"
+    },
+    "name": {
+      "type": "string"
+    },
+    "newest_version": {
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    }
+  },
+  "required": [],
+  "title": "crates.io",
+  "type": "object"
+}
