@@ -17,7 +17,7 @@ fetch (static → challenge detect → optional real browser)
 
 **Highlights:** SSRF-guarded fetching · TLS impersonation · proxy pool
 with failover · bot-challenge detection · PDF support · sitemap mapping ·
-scoped crawling · zero-LLM verticals · 12-tool MCP server · WASM plugins.
+scoped crawling · zero-LLM verticals · schema library · 14-tool MCP server · WASM plugins.
 
 ## Table of Contents
 
@@ -194,7 +194,7 @@ magpie scrape https://example.com/docs --include '.main,.content' --exclude 'nav
 
 | Flag | Values / default | Action |
 | :-- | :-- | :-- |
-| `--schema` | yaml/json file | Extract structured data with this JSON Schema |
+| `--schema` | file path or library name | Extract structured data with this JSON Schema (yaml/json file, or a name from the schema library — see [`magpie schema`](#magpie-schema)) |
 | `--render` | `auto\|static\|browser` | Fetch mode (`browser` launches real Chrome) |
 | `--page-format` | `markdown\|llm\|text\|json\|html\|raw\|screenshot` | Page output shape (default markdown) |
 | `--browser` | `chrome\|firefox\|safari\|edge\|ios\|chrome_android\|random` | TLS-impersonating fingerprint (static fetch only) |
@@ -224,11 +224,47 @@ magpie extract --prompt "list every price mentioned" < page.md
 
 | Flag | Values / default | Action |
 | :-- | :-- | :-- |
-| `--schema` | yaml/json file | JSON Schema to fill (mutually exclusive with `--prompt`) |
+| `--schema` | file path or library name | JSON Schema to fill (mutually exclusive with `--prompt`; a library name — see `magpie schema` — works too) |
 | `--prompt` | free text | Plain-text instruction; returns text, no schema |
 | `--content-type` | `html\|markdown` (default html) | Input markup flavour |
 | `--provider` / `--model` | `…\|auto` | LLM provider + model (`auto` tries the keyed providers in its ladder, then the local ones) |
 | `--out` | path (default stdout) | Write output to a file |
+
+#### `magpie schema` — vertical schemas + the schema library
+
+Every built-in vertical has a formal JSON Schema (draft 2020-12,
+`additionalProperties: false`): the exact record shape `magpie vertical`
+returns for it, pinned by a contract test against each vertical's
+fixtures. Print one, save it as a starting point, and manage the
+**schema library** — plain `.json`/`.yaml` files in `<config dir>/schemas`
+(next to `config.yaml`) that `--schema <name>` resolves on `scrape`,
+`extract`, `crawl` and `cache heal`, and that the desktop app reads too.
+
+```bash
+magpie schema arxiv                               # print the schema (pretty JSON)
+magpie schema arxiv --save arxiv-base             # ...and save it into the library to customise
+magpie schema ls                                  # NAME / FIELDS / ERR per entry
+magpie schema new product                         # starter schema with x-magpie hints to edit
+magpie schema new paper --from arxiv              # a vertical's schema under your own name
+magpie schema validate product                    # ok: N fields (M cacheable)
+magpie schema validate product --record r.json    # also check a record; exit 1 + the validator's message
+magpie schema draft "book title and price" --sample page.md --save   # LLM-drafted (needs a key)
+```
+
+| Form | Action | Exit |
+| :-- | :-- | :-- |
+| `<vertical>` | Print that vertical's JSON Schema; `--save <name>` also writes it into the library | 0; 2 unknown name (lists the valid ones) |
+| `ls [--json]` | List the library — name, fields, error; a broken entry shows its error instead of hiding the rest. `--json` prints `[{name,path,text,fields,err}]` | 0 |
+| `new <name> [--from <vertical>] [--replace]` | Save a starter object schema (or a vertical's) into the library | 0; 2 bad name, or the name exists without `--replace` |
+| `validate <file\|name> [--record <file.json>]` | Compile a schema and report `ok: N fields (M cacheable)` (a field is cacheable when it is scalar-typed or carries a `jsonld_path` hint); with `--record`, validate the record and print the `jsonschema` error verbatim | 0 ok; 1 invalid |
+| `draft "<description>" [--sample <file>] [--save] [--provider --model]` | Ask the LLM for a JSON Schema (`--max-cost` applies); `--save` stores it under a name derived from the schema's title | as `extract`: 7 missing key, 6 cost ceiling |
+
+Library names are 1–64 lowercase letters, digits, `-` or `_`. The
+`--schema` resolution rule, on every command that takes it: a value with a
+path separator, a `.json`/`.yaml`/`.yml` extension, or one that names an
+existing file loads from disk exactly as before; anything else is a
+library name. A name that is neither a file nor a library entry is a
+usage error (exit 2) that names the library.
 
 #### `magpie batch [urls...]` — scrape ≤100 URLs, zero LLM
 
@@ -401,7 +437,7 @@ magpie crawl --status <run_id>
 
 | Flag | Values / default | Action |
 | :-- | :-- | :-- |
-| `--schema` | yaml/json file (**required unless `--corpus`**) | Schema applied to every page |
+| `--schema` | file path or library name (**required unless `--corpus`**) | Schema applied to every page (see `magpie schema`) |
 | `--corpus` | flag | Schema-less corpus mode: one `{url,title,depth,markdown}` JSONL record per page with cleaned main-content text; zero LLM calls, no API key (jsonl only; mutually exclusive with `--schema`) |
 | `--format` | `jsonl\|json\|csv\|sqlite` (default jsonl) | Output shape |
 | `--out` | path (default stdout) | Write records to a file |
@@ -501,7 +537,7 @@ HTTP mode exposes unauthenticated `GET /healthz` (`200 ok`) alongside `/mcp`
 (and `/` alias) guarded by `Origin` validation and optional Bearer auth.
 `crawl_site` runs synchronously to completion (no background jobs):
 keep MaxPages bounded or use HTTP mode with generous client timeouts.
-See [MCP server](#mcp-server) for the 13-tool list.
+See [MCP server](#mcp-server) for the 14-tool list.
 
 #### `magpie build` — compile a custom binary with extra modules
 
@@ -609,7 +645,7 @@ keyring > config file.
 | :-- | :-- |
 | 0 | ok |
 | 1 | runtime error |
-| 2 | usage error — incl. non-public/SSRF-rejected URLs and proxy-pool config errors |
+| 2 | usage error — incl. non-public/SSRF-rejected URLs, proxy-pool config errors, and a `--schema <name>` that is neither a file nor a library entry |
 | 3 | all-failed (batch/crawl) |
 | 4 | partial success — incl. `crawl --status` with an unknown run_id |
 | 5 | robots-blocked |
@@ -811,7 +847,7 @@ print the generic stanza:
 ```
 
 A ready-made agent skill lives in [`skill/SKILL.md`](skill/SKILL.md) — CLI verbs,
-the 13 tools below, and zero-LLM-first guidance for skill-compatible runners
+the 14 tools below, and zero-LLM-first guidance for skill-compatible runners
 (Claude Code, Cursor, …).
 
 | Tool | Action |
@@ -827,6 +863,7 @@ the 13 tools below, and zero-LLM-first guidance for skill-compatible runners
 | `brand` | Brand colors, fonts, logo, favicon (zero LLM) |
 | `list_extractors` | List zero-LLM vertical extractors |
 | `vertical_scrape` | Extract one URL with a named vertical (zero LLM) |
+| `get_vertical_schema` | JSON Schema (draft 2020-12) of a vertical's record — the exact shape `vertical_scrape` returns (zero LLM) |
 | `search` | Search the web via BYOK/no-key SERP providers, optionally scrape the top hits |
 | `research` | Deep research: plan, search, read, verify every quote against a stored snapshot, write a cited report (`max_cost_usd` cap, at most the server's `--max-cost`, default $1; poll with `run_id` alone — the first progress message carries it) |
 

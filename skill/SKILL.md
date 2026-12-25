@@ -26,7 +26,8 @@ stanza by hand:
 Extraction costs no tokens unless you ask for it. In order of preference:
 
 1. `vertical` / `vertical_scrape` — typed extraction from a known vertical
-   (job postings, products, events, articles, …), zero LLM.
+   (job postings, products, events, articles, …), zero LLM. `get_vertical_schema`
+   (or `magpie schema <vertical>`) is each vertical's exact JSON Schema.
 2. `extract` / `extract_structured` with a JSON Schema — CSS-selector and
    JSON-LD hints do the work; LLM only repairs if configured.
 3. Plain markdown via `scrape` / `scrape_url` — usually enough to answer.
@@ -46,6 +47,7 @@ Extraction costs no tokens unless you ask for it. In order of preference:
 | `magpie diff <url> --against <file>` | Word-level diff of a URL vs a previous markdown snapshot |
 | `magpie brand <url>` | Brand colors, fonts, logo, favicon (zero LLM) |
 | `magpie vertical [--list] [<url> --name]` | Zero-LLM typed extraction |
+| `magpie schema [<vertical> \| ls \| new \| validate \| draft]` | Print a vertical's JSON Schema; manage the schema library that `--schema <name>` resolves |
 
 Run `magpie <verb> --help` for flags (output format, selectors, schema,
 browser escalation, proxy, cookies, …).
@@ -65,6 +67,7 @@ browser escalation, proxy, cookies, …).
 | `brand` | Brand colors, fonts, logo, favicon (zero LLM) |
 | `list_extractors` | List zero-LLM vertical extractors |
 | `vertical_scrape` | Extract one URL with a named vertical (zero LLM) |
+| `get_vertical_schema` | JSON Schema (draft 2020-12) of a vertical's record — the exact shape `vertical_scrape` returns (zero LLM) |
 | `search` | Search the web via BYOK/no-key SERP providers, optionally scrape the top hits |
 | `research` | Deep research with verified citations (spends LLM tokens — cap it with `max_cost_usd`; poll a run with `run_id`) |
 

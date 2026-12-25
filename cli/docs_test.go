@@ -14,6 +14,8 @@ func TestDocs_Phase3Surface(t *testing.T) {
 	for _, want := range []string{
 		"scrape_url", "crawl_site", "extract_structured", "get_cached_selectors",
 		"magpie serve", "magpie build --with", "magpie_api_version",
+		// F-06: the schema library surface and its MCP twin.
+		"magpie schema", "get_vertical_schema",
 	} {
 		if !strings.Contains(string(readme), want) {
 			t.Errorf("README.md does not mention %q", want)

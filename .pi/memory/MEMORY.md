@@ -23,3 +23,5 @@ routing" section). Repo-private entries stay in this file.
   (scrape/prompt.go) intentionally does NOT include the new vendors (curated fallback ladder).
   Live smoke (CC.8) still owed by the operator; watch Gemini `strict:true` acceptance and Kimi's
   always-on reasoning tokens.
+- 2026-12-25 Lane 1.1-D (F-06, branch `core-h1-f06`): MCP tool count is **14** on this branch — the 13 pre-existing + `get_vertical_schema` (`mcp/server.go` doc comment, `TestToolCatalog`, `TestMCPServer_ToolCount`, README MCP section, `skill/SKILL.md`). The parallel F-05 lane adds `probe_url` and merges first: the integrator bumps every "14" to **15** (the root `.pi/memory/MEMORY.md` "13 tools" fact lives outside the lane worktree and needs the same bump). Schema library = `config.SchemaDir()` + dir-parameterised `extract/library.go`; `cli.loadSchemaRef` is the one `--schema` resolver (path-like → file as before, else library name, not found → exit 2); `vertical.Schema(name)` + 27 goldens under `testdata/vertical/schema/` with `TestVerticalSchema_Contract` as the done-when (`go test ./vertical/ -run TestVerticalSchema_Contract -v | grep -c validated` must print 27).
+

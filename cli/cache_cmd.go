@@ -27,7 +27,7 @@ func newCacheCmd() *cobra.Command {
 	clear.Flags().String("schema-hash", "", "evict only this schema hash")
 	heal := &cobra.Command{Use: "heal", Short: "Force re-synthesis for a domain", RunE: runCacheHeal}
 	heal.Flags().String("domain", "", "domain to heal (required)")
-	heal.Flags().String("schema", "", "schema file (required)")
+	heal.Flags().String("schema", "", "schema: file path or schema-library name (required)")
 	heal.Flags().String("seed-url", "", "BFS seed URL (required)")
 	heal.Flags().String("provider", "", ProviderHelp)
 	heal.Flags().String("model", "", "model name")
