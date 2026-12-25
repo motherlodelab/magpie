@@ -26,6 +26,7 @@ func newScrapeCmd() *cobra.Command {
 	var actionLines []string
 	var actionsFile, lang string
 	var captureXHR []string
+	var suggestAPI bool
 	var cdpURL string
 	var headers []string
 	var asProfile string
@@ -58,6 +59,7 @@ func newScrapeCmd() *cobra.Command {
 				Actions: actions, Lang: lang,
 				Headers:    headers,
 				CaptureXHR: captureXHR, CDP: cdpURL,
+				SuggestAPI: suggestAPI,
 			})
 		},
 	}
@@ -83,6 +85,7 @@ func newScrapeCmd() *cobra.Command {
 	cmd.Flags().StringSliceVar(&headers, "header", nil, "raw request header, repeatable: \"Name: value\" (no control characters; wins over profile defaults)")
 	cmd.Flags().StringVar(&asProfile, "as", "", "use a saved credential profile (magpie profile save); explicit --cookies/--header win field-by-field")
 	cmd.Flags().StringSliceVar(&captureXHR, "capture-xhr", nil, "Go regexp: capture matching XHR/fetch response bodies (repeatable; browser rendering only)")
+	cmd.Flags().BoolVar(&suggestAPI, "suggest-api", false, "rank XHR/fetch responses and suggest the JSON API endpoints behind the page (browser rendering only)")
 	cmd.Flags().StringVar(&cdpURL, "cdp-url", "", "remote browser CDP endpoint (ws://, wss://, http(s)://); overrides MAGPIE_CDP_URL — never launches a local browser")
 	return cmd
 }
@@ -126,6 +129,10 @@ type scrapeOptions struct {
 	// scrape.ValidateOptions (render=static + capture-xhr rejected).
 	CaptureXHR []string
 	CDP        string
+	// SuggestAPI ranks the page's XHR/fetch JSON responses as endpoint
+	// suggestions; validated pre-I/O by scrape.ValidateOptions too
+	// (render=static rejected).
+	SuggestAPI bool
 	// Headers are raw "Name: value" request headers (--header,
 	// repeatable); validated pre-I/O by scrape.ValidateOptions.
 	Headers []string
@@ -156,6 +163,7 @@ func runScrape(ctx context.Context, rawURL string, o scrapeOptions) error {
 		Actions: o.Actions, Lang: o.Lang,
 		Headers:    o.Headers,
 		CaptureXHR: o.CaptureXHR, CDP: o.CDP,
+		SuggestAPI: o.SuggestAPI,
 	}); err != nil {
 		return err
 	}
@@ -193,6 +201,7 @@ func runScrape(ctx context.Context, rawURL string, o scrapeOptions) error {
 		Actions: o.Actions, Lang: o.Lang,
 		Headers:    o.Headers,
 		CaptureXHR: o.CaptureXHR, CDP: o.CDP,
+		SuggestAPI: o.SuggestAPI,
 	})
 	if err != nil {
 		return keyHint(err, provider) // exitFor owns the code mapping
@@ -227,17 +236,14 @@ func runScrape(ctx context.Context, rawURL string, o scrapeOptions) error {
 		// content (the screenshot-drop bug, again).
 		switch o.PageFormat {
 		case "json":
-			// XHR captures ride the json envelope when present; output
-			// stays byte-identical when --capture-xhr is absent (Phase-G
-			// lesson: one cohesive block per output contract).
-			if len(res.XHR) > 0 {
-				doc, merr := xhrJSONEnvelope(res.Rendered, res.XHR)
-				if merr != nil {
-					return merr
-				}
-				return writeOut(cfg.Out, doc)
+			// XHR captures and API suggestions ride the json envelope when
+			// either exists; output stays byte-identical when neither flag
+			// is set (Phase-G lesson: one cohesive block per output contract).
+			doc, merr := pageJSONDoc(res)
+			if merr != nil {
+				return merr
 			}
-			return writeOut(cfg.Out, res.Rendered)
+			return writeOut(cfg.Out, doc)
 		case "llm", "text", "html", "raw":
 			return writeOut(cfg.Out, res.Rendered)
 		}
@@ -284,13 +290,27 @@ func markdownDoc(r scrape.Result) (string, error) {
 	return marshalOut(markdownOut{
 		URL: r.URL, FinalURL: r.FinalURL, Title: r.Title,
 		Markdown: r.Markdown, StructuredData: orEmpty(r.StructuredData),
-		XHR: r.XHR,
+		XHR: r.XHR, SuggestedAPI: r.SuggestedEndpoints,
 	}, "scrape")
 }
 
-// xhrJSONEnvelope injects captured XHR bodies into the page-format json
-// envelope (same keys + xhr; only called when captures exist).
-func xhrJSONEnvelope(rendered string, xhr []fetch.XHRCapture) (string, error) {
+// pageJSONDoc renders the page-format json output: the rendered page
+// verbatim, unless the run produced captures or API suggestions — then
+// the envelope carries them. Suggestions count on their own: a
+// suggest-only run has no captures (scrape keeps XHR to pattern matches),
+// and a guard on captures alone would drop every suggestion.
+func pageJSONDoc(r scrape.Result) (string, error) {
+	if len(r.XHR) > 0 || len(r.SuggestedEndpoints) > 0 {
+		return xhrJSONEnvelope(r.Rendered, r.XHR, r.SuggestedEndpoints)
+	}
+	return r.Rendered, nil
+}
+
+// xhrJSONEnvelope injects captured XHR bodies and API suggestions into
+// the page-format json envelope. Each key is set only when it has
+// entries: an empty one must stay absent, never null (the no-flag output
+// is byte-identical to the rendered page).
+func xhrJSONEnvelope(rendered string, xhr []fetch.XHRCapture, suggested []scrape.EndpointSuggestion) (string, error) {
 	// UseNumber keeps the page JSON's number literals verbatim on the
 	// re-marshal — plain Unmarshal makes every number a float64 and
 	// silently rounds IDs above 2^53 (the data this flag exists to fetch).
@@ -300,7 +320,12 @@ func xhrJSONEnvelope(rendered string, xhr []fetch.XHRCapture) (string, error) {
 	if err := dec.Decode(&env); err != nil {
 		return "", fmt.Errorf("xhr envelope: %w", err)
 	}
-	env["xhr"] = xhr
+	if len(xhr) > 0 {
+		env["xhr"] = xhr
+	}
+	if len(suggested) > 0 {
+		env["suggested_api"] = suggested
+	}
 	b, err := json.MarshalIndent(env, "", "  ")
 	if err != nil {
 		return "", err

@@ -195,12 +195,13 @@ func keyHint(err error, provider string) error {
 }
 
 type markdownOut struct {
-	URL            string             `json:"url"`
-	FinalURL       string             `json:"final_url"`
-	Title          string             `json:"title"`
-	Markdown       string             `json:"markdown"`
-	StructuredData json.RawMessage    `json:"structured_data"`
-	XHR            []fetch.XHRCapture `json:"xhr,omitempty"`
+	URL            string                      `json:"url"`
+	FinalURL       string                      `json:"final_url"`
+	Title          string                      `json:"title"`
+	Markdown       string                      `json:"markdown"`
+	StructuredData json.RawMessage             `json:"structured_data"`
+	XHR            []fetch.XHRCapture          `json:"xhr,omitempty"`
+	SuggestedAPI   []scrape.EndpointSuggestion `json:"suggested_api,omitempty"`
 }
 
 type usageOut struct {

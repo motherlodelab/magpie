@@ -192,6 +192,7 @@ magpie scrape https://example.com/article --render static
 magpie scrape https://example.com/product --schema price.yaml --provider openai --model gpt-4o-mini
 magpie scrape https://example.com/page --page-format screenshot --viewport 1280x800 --out shot.png
 magpie scrape https://example.com/docs --include '.main,.content' --exclude 'nav,footer'
+magpie scrape https://example.com/app --suggest-api --page-format json   # list the JSON API behind the page, then scrape that URL
 ```
 
 | Flag | Values / default | Action |
@@ -209,12 +210,23 @@ magpie scrape https://example.com/docs --include '.main,.content' --exclude 'nav
 | `--action` | DSL line (repeatable, see [Actions DSL](#actions-dsl)) | Browser interaction executed by rod before capture |
 | `--actions` | path | Action file: one action per line, `#` comments (file lines run first) |
 | `--capture-xhr` | Go regexp (repeatable) | Capture XHR/fetch response bodies the page loads into the `xhr` envelope array (caps: 50 × 64 KiB, truncated past cap; browser rendering only) |
+| `--suggest-api` | flag | Rank the XHR/fetch JSON responses the page loads and list the top 5 API endpoint candidates in the `suggested_api` envelope key (same 50 × 64 KiB capture caps; browser rendering only) |
 | `--cdp-url` | `ws://`, `wss://`, `http(s)://` endpoint | Drive a remote/already-running browser over CDP instead of launching one (no local download; overrides `MAGPIE_CDP_URL`; userinfo is redacted from errors) |
 | `--lang` | e.g. `fr-CA,fr;q=0.9` | Accept-Language header value (overrides the profile bundle; no control characters) |
 | `--provider` / `--model` | see [Providers](#providers) | LLM provider + model for `--schema` extraction |
 | `--format` | `json\|jsonl` (default json) | Envelope format |
 | `--no-cache` | flag | Bypass the learned selector cache |
 | `--out` | path (default stdout) | Write output to a file |
+
+With `--suggest-api`, each `suggested_api` entry carries the endpoint `url`,
+a `score`, the `items` count, the first object's `keys` and the `reasons` it
+scored — so the next run is `magpie scrape <endpoint-url>`, extracting
+stable JSON instead of a brittle DOM. Suggestions are observations only:
+magpie never fetches a suggested endpoint for you; a re-run against one
+goes through the normal fetch path and its SSRF guard like any URL.
+`suggested_api` appears in the page-format `json` and markdown envelopes
+only — a `--schema` or `--vertical` run is not a discovery run, so those
+envelopes never carry it. Without the flag, every output is unchanged.
 
 #### `magpie extract` — structured extraction from stdin/file, no fetch
 

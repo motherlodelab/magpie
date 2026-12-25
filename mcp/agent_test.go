@@ -635,6 +635,7 @@ func TestIn_RoundTrip(t *testing.T) {
 			Include: []string{"article"}, Exclude: []string{"nav"}, OnlyMainContent: flexTrue(),
 			Profile: "chrome", Cookies: "a=b",
 			Actions: []string{"click #consent", "wait-for .row:nth-child(30)"}, Lang: "fr-CA,fr;q=0.9",
+			SuggestAPI: flexTrue(),
 		}
 		raw, err := json.Marshal(want)
 		if err != nil {
@@ -654,6 +655,14 @@ func TestIn_RoundTrip(t *testing.T) {
 		}
 		if len(coerced.Actions) != 1 || coerced.Actions[0] != "click #x" || coerced.Lang != "fr" {
 			t.Errorf("coerced = %+v, want single action + lang", coerced)
+		}
+		// The bool flag coerces too (widened schema admits "true").
+		var flagged magpiemcp.ScrapeIn
+		if err := json.Unmarshal([]byte(`{"suggest_api":"true"}`), &flagged); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if flagged.SuggestAPI == nil || !bool(*flagged.SuggestAPI) {
+			t.Errorf("suggest_api = %+v, want the coerced true (shadow dropped it?)", flagged.SuggestAPI)
 		}
 	})
 	t.Run("crawl", func(t *testing.T) {
@@ -1063,6 +1072,93 @@ func TestScrapeURL_CaptureXHRStaticRejected(t *testing.T) {
 	if len(ff.order) != 0 {
 		t.Errorf("fetcher called %v times; rejection must be pre-I/O", len(ff.order))
 	}
+}
+
+// TestMCP_ScrapeSuggestAPI — scrape_url's suggest_api input and
+// suggested_api output. suggest_api forces the browser path inside
+// scrape.Run, so the value round trip is the browser-tagged fetch test
+// (fetch/xhr_suggest_browser_test.go); this pins the output shape and
+// proves the flag crosses the MCP boundary into scrape.Options: the
+// static rejection is produced only when the option arrived.
+func TestMCP_ScrapeSuggestAPI(t *testing.T) {
+	t.Run("output shape", func(t *testing.T) {
+		canned := []scrape.EndpointSuggestion{{
+			URL: "https://spa.example/api/items", Score: 6, Items: 12,
+			Keys: []string{"id", "name"}, Reasons: []string{"array of 12 objects", "same host"},
+		}}
+		raw, err := json.Marshal(magpiemcp.ScrapeOut{URL: "https://spa.example/", SuggestedAPI: canned})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out map[string]any
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatal(err)
+		}
+		list, ok := out["suggested_api"].([]any)
+		if !ok || len(list) != 1 {
+			t.Fatalf("out suggested_api = %#v, want exactly one candidate", out["suggested_api"])
+		}
+		first, _ := list[0].(map[string]any)
+		if first["url"] != "https://spa.example/api/items" || first["score"] != float64(6) ||
+			first["items"] != float64(12) || first["keys"] == nil || first["reasons"] == nil {
+			t.Errorf("candidate = %#v, want the canned suggestion intact", first)
+		}
+		raw, err = json.Marshal(magpiemcp.ScrapeOut{URL: "https://spa.example/"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var bare map[string]any
+		if err := json.Unmarshal(raw, &bare); err != nil {
+			t.Fatal(err)
+		}
+		if _, present := bare["suggested_api"]; present {
+			t.Error("nil suggestions must omit the suggested_api key entirely")
+		}
+	})
+
+	t.Run("flag reaches the options boundary pre-I/O", func(t *testing.T) {
+		db := openMCPDB(t)
+		ff := &fakeAgentFetcher{bodies: map[string]fakeAgentResp{
+			"https://x.example/": {body: agentHTML("X")},
+		}}
+		cs := dialInMemory(t, magpiemcp.NewServer(agentDeps(db, &fakeExtractor{}, nil, ff)), nil)
+		// Both the boolean and the string a widened schema must admit.
+		for _, flag := range []any{true, "true"} {
+			res := callTool(t, cs, "scrape_url", map[string]any{
+				"url": "https://x.example/", "render": "static", "suggest_api": flag,
+			}, "")
+			if !res.IsError {
+				t.Fatalf("suggest_api=%v + render=static returned success; the flag never reached scrape.Options", flag)
+			}
+			text, merr := json.Marshal(res.Content)
+			if merr != nil {
+				t.Fatal(merr)
+			}
+			for _, want := range []string{"suggest-api", "static"} {
+				if !strings.Contains(string(text), want) {
+					t.Errorf("suggest_api=%v: error %s missing %q", flag, text, want)
+				}
+			}
+		}
+		if len(ff.order) != 0 {
+			t.Errorf("fetcher called %v times; rejection must be pre-I/O", len(ff.order))
+		}
+	})
+
+	t.Run("default: key absent", func(t *testing.T) {
+		db := openMCPDB(t)
+		ff := &fakeAgentFetcher{bodies: map[string]fakeAgentResp{
+			"https://x.example/": {body: agentHTML("X")},
+		}}
+		cs := dialInMemory(t, magpiemcp.NewServer(agentDeps(db, &fakeExtractor{}, nil, ff)), nil)
+		out := decodeOut(t, callTool(t, cs, "scrape_url", map[string]any{"url": "https://x.example/"}, ""))
+		if out["url"] != "https://x.example/" || len(ff.order) != 1 {
+			t.Fatalf("out = %v, fetches %v; want a real scrape result (the absence below must mean something)", out, ff.order)
+		}
+		if _, present := out["suggested_api"]; present {
+			t.Errorf("default output carries suggested_api: %v", out["suggested_api"])
+		}
+	})
 }
 
 // TestScrapeURL_CDPBadSchemeRejected — cdp_url is validated through the

@@ -2,6 +2,7 @@ package fetch
 
 import (
 	"encoding/base64"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -106,5 +107,69 @@ func TestCollectorAdmit(t *testing.T) {
 	}
 	if c.pending[maxXHRCaptures-1].url != "" {
 		t.Error("the 51st record must not displace an earlier capture")
+	}
+}
+
+// TestXHRCollector_AllModeAdmits — --suggest-api: all mode admits every
+// XHR/Fetch response regardless of patterns (nil, and a non-match with
+// patterns set); the resource-type gate still comes first.
+func TestXHRCollector_AllModeAdmits(t *testing.T) {
+	pats, err := ValidateXHRPatterns([]string{"/api/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	collectors := map[string]*xhrCollector{
+		"nil patterns":  {all: true},
+		"with patterns": {all: true, patterns: pats},
+	}
+	for name, c := range collectors {
+		for _, rt := range []proto.NetworkResourceType{proto.NetworkResourceTypeXHR, proto.NetworkResourceTypeFetch} {
+			for _, u := range []string{"https://x/api/data", "https://cdn.other/anything"} {
+				if !c.admit(rt, u) {
+					t.Errorf("%s: %s %s must be admitted (all mode ignores patterns)", name, rt, u)
+				}
+			}
+		}
+		for _, rt := range []proto.NetworkResourceType{proto.NetworkResourceTypeDocument, proto.NetworkResourceTypeScript} {
+			if c.admit(rt, "https://x/api/data") {
+				t.Errorf("%s: %s must not be admitted (resource-type gate comes first)", name, rt)
+			}
+		}
+	}
+}
+
+// TestXHRCollector_NonAllNilPatternsAdmitsNothing — today's behavior,
+// pinned: without all mode and without patterns nothing is captured
+// (the vacuity guard for AllModeAdmits — matchesAny(nil) is false).
+func TestXHRCollector_NonAllNilPatternsAdmitsNothing(t *testing.T) {
+	c := &xhrCollector{}
+	for _, rt := range []proto.NetworkResourceType{proto.NetworkResourceTypeXHR, proto.NetworkResourceTypeFetch} {
+		if c.admit(rt, "https://x/api/data") {
+			t.Errorf("%s admitted with no patterns and all=false; want nothing captured", rt)
+		}
+	}
+}
+
+// TestXHRCollector_AllModeCap — the 50-capture cap holds in all mode:
+// 60 records → 50 pending, in arrival order, every one a real record (the
+// cap drops the excess; it never turns an earlier capture into a
+// metadata-only entry). Same ceiling as pattern mode, so drain's output
+// is unchanged: one capture per pending entry.
+func TestXHRCollector_AllModeCap(t *testing.T) {
+	c := &xhrCollector{all: true}
+	urlAt := func(i int) string { return fmt.Sprintf("https://x/api/items/%d", i) }
+	for i := 0; i < maxXHRCaptures+10; i++ {
+		if !c.admit(proto.NetworkResourceTypeFetch, urlAt(i)) {
+			t.Fatalf("record %d not admitted in all mode", i)
+		}
+		c.record(xhrPending{id: proto.NetworkRequestID(fmt.Sprint(i)), url: urlAt(i), status: 200})
+	}
+	if len(c.pending) != maxXHRCaptures {
+		t.Fatalf("pending = %d, want the %d cap (all mode adds no headroom)", len(c.pending), maxXHRCaptures)
+	}
+	for i, p := range c.pending {
+		if p.url != urlAt(i) || p.status != 200 {
+			t.Errorf("pending[%d] = %+v, want the record in arrival order", i, p)
+		}
 	}
 }

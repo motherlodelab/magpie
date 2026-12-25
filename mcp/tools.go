@@ -42,20 +42,22 @@ type ScrapeIn struct {
 	Lang            string     `json:"lang,omitempty" jsonschema:"Accept-Language header value, e.g. fr-CA,fr;q=0.9 (no control characters)"`
 	Headers         StringList `json:"headers,omitempty" jsonschema:"raw request headers, repeatable: Name: value (no control characters; wins over profile defaults)"`
 	CaptureXHR      StringList `json:"capture_xhr,omitempty" jsonschema:"Go regexps: capture matching XHR/fetch response bodies (browser rendering only)"`
+	SuggestAPI      *FlexBool  `json:"suggest_api,omitempty" jsonschema:"rank the page's XHR/fetch JSON responses and suggest the API endpoints behind it (browser rendering only; output key suggested_api)"`
 	CDP             string     `json:"cdp_url,omitempty" jsonschema:"remote browser CDP endpoint (ws://, wss://, http(s)://); overrides MAGPIE_CDP_URL"`
 }
 
 // ScrapeOut is the scrape_url output.
 type ScrapeOut struct {
-	URL       string             `json:"url" jsonschema:"requested URL"`
-	FinalURL  string             `json:"final_url" jsonschema:"final URL after redirects"`
-	Title     string             `json:"title" jsonschema:"page title"`
-	Markdown  string             `json:"markdown,omitempty" jsonschema:"cleaned markdown (no schema)"`
-	Content   string             `json:"content,omitempty" jsonschema:"rendered page content in page_format (no schema)"`
-	Extracted map[string]any     `json:"extracted,omitempty" jsonschema:"extracted record (with schema)"`
-	FromCache bool               `json:"from_cache" jsonschema:"served from selector cache with zero LLM calls"`
-	Usage     map[string]any     `json:"usage,omitempty" jsonschema:"LLM usage when the extractor ran"`
-	XHR       []fetch.XHRCapture `json:"xhr,omitempty" jsonschema:"captured XHR/fetch response bodies (with capture_xhr)"`
+	URL          string                      `json:"url" jsonschema:"requested URL"`
+	FinalURL     string                      `json:"final_url" jsonschema:"final URL after redirects"`
+	Title        string                      `json:"title" jsonschema:"page title"`
+	Markdown     string                      `json:"markdown,omitempty" jsonschema:"cleaned markdown (no schema)"`
+	Content      string                      `json:"content,omitempty" jsonschema:"rendered page content in page_format (no schema)"`
+	Extracted    map[string]any              `json:"extracted,omitempty" jsonschema:"extracted record (with schema)"`
+	FromCache    bool                        `json:"from_cache" jsonschema:"served from selector cache with zero LLM calls"`
+	Usage        map[string]any              `json:"usage,omitempty" jsonschema:"LLM usage when the extractor ran"`
+	XHR          []fetch.XHRCapture          `json:"xhr,omitempty" jsonschema:"captured XHR/fetch response bodies (with capture_xhr)"`
+	SuggestedAPI []scrape.EndpointSuggestion `json:"suggested_api,omitempty" jsonschema:"ranked API endpoint candidates behind the page (with suggest_api)"`
 }
 
 func handleScrape(d Deps) func(context.Context, *sdk.CallToolRequest, ScrapeIn) (*sdk.CallToolResult, ScrapeOut, error) {
@@ -101,11 +103,13 @@ func handleScrape(d Deps) func(context.Context, *sdk.CallToolRequest, ScrapeIn) 
 			Actions: []string(in.Actions), Lang: in.Lang,
 			Headers:    []string(in.Headers),
 			CaptureXHR: []string(in.CaptureXHR), CDP: in.CDP,
+			SuggestAPI: flexBool(in.SuggestAPI, false),
 		})
 		if err != nil {
 			return nil, ScrapeOut{}, fmt.Errorf("mcp: scrape_url: %w", err)
 		}
-		out := ScrapeOut{URL: res.URL, FinalURL: res.FinalURL, Title: res.Title, FromCache: res.FromCache, XHR: res.XHR}
+		out := ScrapeOut{URL: res.URL, FinalURL: res.FinalURL, Title: res.Title, FromCache: res.FromCache,
+			XHR: res.XHR, SuggestedAPI: res.SuggestedEndpoints}
 		if sch == nil {
 			out.Markdown = res.Markdown
 			if in.PageFormat != "" {

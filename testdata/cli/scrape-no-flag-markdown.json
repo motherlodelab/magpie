@@ -1,0 +1,7 @@
+{
+  "url": "file://<FIXTURE>",
+  "final_url": "file://<FIXTURE>",
+  "title": "Test Article on Widget Prices",
+  "markdown": "# The Widget Price Guide\n\nThis is a comprehensive guide to widget pricing in 2026. Widgets have become increasingly popular among collectors and hobbyists alike, and understanding their price dynamics is essential for anyone looking to buy or sell.\n\nOur research team surveyed over two hundred retailers across Europe and North America to compile the average prices shown below. The data reflects real market conditions observed during the first quarter of the year.\n\n![A shiny widget on a table](https://example.com/widget.jpg)\n\n## Price table\n\n| Model                  | Region | Price | Stock |\n|------------------------|--------|-------|-------|\n| Widget Basic           | EU     | 12.99 | 120   |\n| Widget Pro bundle (EU) |        | 49.99 | 35    |\n| Widget Max             | US     | 99.00 | 7     |\n\n## Details\n\n- Durable steel body\n  \n  - Brushed finish\n  - Polished finish\n- Two-year warranty\n- Ships worldwide\n\nRead more in our [buying guide](https://example.com/widgets/buying-guide).\n\n\u003e Widgets are the future of desk accessories.",
+  "structured_data": null
+}

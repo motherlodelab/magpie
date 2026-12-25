@@ -80,6 +80,11 @@ type Options struct {
 	// CaptureXHR lists Go regexps for XHR/fetch response capture (rod
 	// only; render=static rejected at this boundary). Validated here.
 	CaptureXHR []string
+	// SuggestAPI ranks every captured XHR/fetch JSON response and fills
+	// Result.SuggestedEndpoints (browser rendering only — render=static
+	// rejected here like CaptureXHR). Observation only: a suggestion is
+	// never fetched. With CaptureXHR, XHR still holds pattern matches only.
+	SuggestAPI bool
 	// CDP is a remote browser endpoint (ws://, wss://, http(s)://);
 	// MAGPIE_CDP_URL is the env fallback (flag wins). Scheme validated
 	// here pre-I/O; empty = launch locally as always.
@@ -121,6 +126,9 @@ type Result struct {
 	// XHR carries captured XHR/fetch bodies (additive-omitempty; nil
 	// unless --capture-xhr matched something).
 	XHR []fetch.XHRCapture `json:",omitempty"`
+	// SuggestedEndpoints are the ranked JSON API candidates behind the
+	// page (additive-omitempty; nil unless --suggest-api ranked something).
+	SuggestedEndpoints []EndpointSuggestion `json:",omitempty"`
 	// Cleaned is the page every non-raw format renders from:
 	// clean.Render(res.Cleaned, f) is what Rendered would hold had the run
 	// used PageFormat f, so a caller can show several formats from one
@@ -168,6 +176,9 @@ func ValidateOptions(o Options) error {
 		if _, err := fetch.ValidateXHRPatterns(o.CaptureXHR); err != nil {
 			return &OptionsError{fmt.Sprintf("scrape: %v", err)}
 		}
+	}
+	if o.SuggestAPI && render == "static" {
+		return &OptionsError{"scrape: suggest-api requires browser rendering (render auto|browser, not static)"}
 	}
 	if cdp := resolveCDP(o); cdp != "" {
 		u, err := url.Parse(cdp)
@@ -389,8 +400,22 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 		}
 		return Result{}, &clean.QualityError{Issue: cleaned.Quality, URL: rawURL}
 	}
+	// The browser collector drained EVERYTHING under SuggestAPI: rank the
+	// full drain first, then put the pattern filter back on XHR so it keeps
+	// meaning "pattern matches" (nil without patterns — raw bodies are
+	// never dumped).
+	xhr := page.XHR
+	var suggested []EndpointSuggestion
+	if o.SuggestAPI {
+		suggested = SuggestEndpoints(page.URL, page.XHR, suggestTopN)
+		xhr, err = filterXHR(page.XHR, o.CaptureXHR)
+		if err != nil {
+			return Result{}, err
+		}
+	}
 	base := Result{RunID: runID, URL: page.URL, FinalURL: cleaned.FinalURL, Title: cleaned.Title,
-		Markdown: cleaned.Markdown, StructuredData: cleaned.StructuredData, XHR: page.XHR, Cleaned: cleaned}
+		Markdown: cleaned.Markdown, StructuredData: cleaned.StructuredData, XHR: xhr,
+		SuggestedEndpoints: suggested, Cleaned: cleaned}
 	if o.PageFormat == "raw" {
 		// The decoded response body, untouched (quality gate above still
 		// classified it — challenge raw is a typed error, never bytes).
@@ -468,8 +493,9 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 
 func fetchURL(ctx context.Context, vf vertical.Fetcher, rawURL, render string, o Options) (*fetch.FetchResponse, error) {
 	// Actions force the browser path: their whole point is DOM interaction
-	// a static fetch cannot honor (ValidateOptions rejected static).
-	if render == "browser" || len(o.Actions) > 0 || len(o.CaptureXHR) > 0 {
+	// a static fetch cannot honor (ValidateOptions rejected static). XHR
+	// capture and endpoint suggestion need the browser's network events.
+	if render == "browser" || len(o.Actions) > 0 || len(o.CaptureXHR) > 0 || o.SuggestAPI {
 		return fetchBrowserChecked(ctx, rawURL, o)
 	}
 	// file:// never auto-escalates to the browser: a local file that failed
