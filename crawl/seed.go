@@ -20,13 +20,15 @@ func (c *crawlContext) seed(ctx context.Context) error {
 	}
 	all := c.seedList()
 	var queue, blocked, kept []string
-	// Sitemap expansions enqueue after every seed (still one Add, depth 0):
-	// store.Claim takes the earliest-inserted pending rows (ORDER BY rowid),
-	// so seeds first means each store's front page is claimed before any
-	// store's sitemap is walked — the first seed's expansion cannot spend the
-	// whole --max-pages budget.
-	// A single seed is [seed, expansion…] exactly as before.
-	var expansions []string
+	// Sitemap expansions enqueue after every seed (still one Add, depth 0),
+	// interleaved round-robin across seeds: store.Claim takes the
+	// earliest-inserted pending rows (ORDER BY rowid), so seeds first means
+	// each store's front page is claimed before any store's sitemap is
+	// walked, and the round-robin means a --max-pages cut inside the
+	// expansions costs every store about the same number of pages instead
+	// of spending the expansion budget on the first store. A single seed is
+	// [seed, expansion…] exactly as before.
+	var expansions [][]string
 	for _, seed := range all {
 		seedHost, herr := hostOf(seed)
 		if herr != nil {
@@ -85,12 +87,12 @@ func (c *crawlContext) seed(ctx context.Context) error {
 		if !c.opts.SitemapOnly { // the seed itself: excluded in sitemap-only mode unless the sitemap lists it
 			queue = append(queue, seed)
 		}
-		expansions = append(expansions, filtered...)
+		expansions = append(expansions, filtered)
 	}
-	// ponytail: in --sitemap-only the seed is never enqueued, so multi-seed
-	// expansions still enqueue store by store (A's before B's); seeds-first
-	// does not apply there — revisit if that mode needs budget fairness.
-	queue = append(queue, expansions...)
+	// ponytail: in --sitemap-only the seed itself is never enqueued, so
+	// there is no seeds-first pass — the round-robin-interleaved expansions
+	// are the whole frontier (fair per rotation, not weighted by store size).
+	queue = append(queue, interleaveURLs(expansions)...)
 	if len(blocked) > 0 && len(blocked) == len(all) {
 		if ferr := c.db.FinishRun(c.runID, 0, 0, "robots_blocked"); ferr != nil {
 			fmt.Fprintf(os.Stderr, "warning: finish run: %v\n", ferr)
@@ -114,6 +116,26 @@ func (c *crawlContext) seed(ctx context.Context) error {
 	}
 	c.outstanding.Add(int64(n))
 	return nil
+}
+
+// interleaveURLs round-robins per-seed URL lists: A1, B1, C1, A2, B2, C2,
+// A3 …. Each list keeps its own order and a shorter one drops out of the
+// rotation, so no page is lost and no budget is reserved for a store with
+// nothing left. One list comes back unchanged (the single-seed order).
+func interleaveURLs(lists [][]string) []string {
+	total := 0
+	for _, l := range lists {
+		total += len(l)
+	}
+	out := make([]string, 0, total)
+	for i := 0; len(out) < total; i++ {
+		for _, l := range lists {
+			if i < len(l) {
+				out = append(out, l[i])
+			}
+		}
+	}
+	return out
 }
 
 // warnBudgetLeftPending says when --max-pages ended a multi-seed run with
