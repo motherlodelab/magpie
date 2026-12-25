@@ -23,3 +23,16 @@ routing" section). Repo-private entries stay in this file.
   (scrape/prompt.go) intentionally does NOT include the new vendors (curated fallback ladder).
   Live smoke (CC.8) still owed by the operator; watch Gemini `strict:true` acceptance and Kimi's
   always-on reasoning tokens.
+- [2026-12-25] Phase BB `--suggest-api` (lane `h1-phase-bb`, branch `core-h1-phase-bb`): `scrape.Options.SuggestAPI` forces the browser path;
+  `fetch.FetchRequest.SuggestAPI` puts `xhrCollector` in `all` mode (every XHR/Fetch admitted, same 50 × 64 KiB caps); `scrape.SuggestEndpoints`
+  (scrape/suggest.go, pure, token-walked so `keys` keep document order) ranks the FULL drain into `Result.SuggestedEndpoints`; `Result.XHR` is then
+  re-filtered by the CaptureXHR patterns (nil without patterns). Surfaced as `suggested_api` in the page-json and markdown envelopes ONLY
+  (`extractedDoc`/`verticalDoc` never carry it) and as MCP `scrape_url` input `suggest_api` / output `suggested_api`. Gotchas: (1) the CLI page-json
+  guard must count suggestions too (`pageJSONDoc`) — a suggest-only run has nil XHR, so a captures-only guard never printed the key; each envelope key
+  is set only when non-empty (absent, never null — goldens `testdata/cli/scrape-no-flag-*.json` were captured at master b10fd6d and pin the no-flag
+  bytes). (2) `mcp.ScrapeIn` decodes through a HAND-WRITTEN shadow in `mcp/coerce.go` — a new field needs the struct tag AND the shadow entry +
+  `decodeFlexField`, or it is silently dropped (`TestIn_RoundTrip` is the guard); `ScrapeOut` is an explicit struct, not a passthrough.
+  (3) `scrape.fetchBrowserChecked` is a package var now (test seam, same reason as `autoBrowser`); the browser path's FetchRequest is
+  `browserRequest`. KNOWN, UNFIXED: the ScrapeIn shadow is missing `browser` and `headers` — MCP `scrape_url` silently ignores both inputs
+  (pre-existing; found during BB, left for the lane that next owns mcp/coerce.go). CEILING: a JSON API response > 64 KiB is truncated, fails
+  `json.Valid`, and is never suggested — big list APIs are invisible to the flag until the cap or a tolerant parse is decided.
