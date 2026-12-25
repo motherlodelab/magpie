@@ -778,40 +778,6 @@ func TestScrape_PageJSONDoc(t *testing.T) {
 // usage error before any I/O: exit 2, the house message, zero requests on
 // an origin that would answer — through runScrape and through the cobra
 // command (the flag reaches scrape's boundary).
-// TestScrape_SuggestHintOnQualityGate — a --suggest-api run whose page
-// fails the quality gate (exit 8) still surfaces its suggestions: one
-// stderr line each, stdout untouched (the page-json envelope is
-// success-only). Guards: a non-quality error, and a quality error with no
-// suggestions, print nothing.
-func TestScrape_SuggestHintOnQualityGate(t *testing.T) {
-	qe := &clean.QualityError{Issue: clean.IssueEmpty, URL: "https://x"}
-	stdout, stderr := captureOutput(t, func() { printSuggestHints(scrape.Result{SuggestedEndpoints: suggestedFixture()}, qe) })
-	if stdout != "" {
-		t.Errorf("stdout = %q, want empty on the error path", stdout)
-	}
-	want := "suggested_api: https://x/api/items  (score 6, items 12, keys: id,name)\n" +
-		"suggested_api: https://x/api/stock  (score 4, items 3, keys: id)\n"
-	if stderr != want {
-		t.Errorf("stderr = %q, want %q", stderr, want)
-	}
-	if code := exitFor(qe); code != 8 {
-		t.Errorf("exitFor(QualityError) = %d, want 8", code)
-	}
-	for _, tc := range []struct {
-		name string
-		res  scrape.Result
-		err  error
-	}{
-		{"plain error", scrape.Result{SuggestedEndpoints: suggestedFixture()}, errors.New("boom")},
-		{"quality error without suggestions", scrape.Result{}, qe},
-	} {
-		_, stderr := captureOutput(t, func() { printSuggestHints(tc.res, tc.err) })
-		if stderr != "" {
-			t.Errorf("%s: stderr = %q, want nothing", tc.name, stderr)
-		}
-	}
-}
-
 func TestScrape_SuggestStaticExit2PreIO(t *testing.T) {
 	testEnv(t, "cache.db")
 	var hits atomic.Int32
@@ -841,6 +807,40 @@ func TestScrape_SuggestStaticExit2PreIO(t *testing.T) {
 	}
 	if n := hits.Load(); n != 0 {
 		t.Errorf("server hit %d times; the rejection must be pre-I/O", n)
+	}
+}
+
+// TestScrape_SuggestHintOnQualityGate — a --suggest-api run whose page
+// fails the quality gate (exit 8) still surfaces its suggestions: one
+// stderr line each, stdout untouched (the page-json envelope is
+// success-only). Guards: a non-quality error, and a quality error with no
+// suggestions, print nothing.
+func TestScrape_SuggestHintOnQualityGate(t *testing.T) {
+	qe := &clean.QualityError{Issue: clean.IssueEmpty, URL: "https://x"}
+	stdout, stderr := captureOutput(t, func() { printSuggestHints(scrape.Result{SuggestedEndpoints: suggestedFixture()}, qe) })
+	if stdout != "" {
+		t.Errorf("stdout = %q, want empty on the error path", stdout)
+	}
+	want := "suggested_api: https://x/api/items  (score 6, items 12, keys: id,name)\n" +
+		"suggested_api: https://x/api/stock  (score 4, items 3, keys: id)\n"
+	if stderr != want {
+		t.Errorf("stderr = %q, want %q", stderr, want)
+	}
+	if code := exitCode(qe); code != 8 {
+		t.Errorf("exitCode(QualityError) = %d, want 8", code)
+	}
+	for _, tc := range []struct {
+		name string
+		res  scrape.Result
+		err  error
+	}{
+		{"plain error", scrape.Result{SuggestedEndpoints: suggestedFixture()}, errors.New("boom")},
+		{"quality error without suggestions", scrape.Result{}, qe},
+	} {
+		_, stderr := captureOutput(t, func() { printSuggestHints(tc.res, tc.err) })
+		if stderr != "" {
+			t.Errorf("%s: stderr = %q, want nothing", tc.name, stderr)
+		}
 	}
 }
 
