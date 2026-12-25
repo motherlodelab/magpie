@@ -307,7 +307,11 @@ func printSuggestHints(res scrape.Result, err error) {
 		return
 	}
 	for _, s := range res.SuggestedEndpoints {
-		fmt.Fprintf(os.Stderr, "suggested_api: %s  (score %d, items %d, keys: %s)\n", s.URL, s.Score, s.Items, strings.Join(s.Keys, ","))
+		items := fmt.Sprintf("%d", s.Items)
+		if s.Truncated {
+			items = fmt.Sprintf("≥%d truncated", s.Items) // cut at the 64 KiB capture cap: a lower bound
+		}
+		fmt.Fprintf(os.Stderr, "suggested_api: %s  (score %d, items %s, keys: %s)\n", s.URL, s.Score, items, strings.Join(s.Keys, ","))
 	}
 }
 

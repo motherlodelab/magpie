@@ -826,6 +826,13 @@ func TestScrape_SuggestHintOnQualityGate(t *testing.T) {
 	if stderr != want {
 		t.Errorf("stderr = %q, want %q", stderr, want)
 	}
+	// A capture cut at the 64 KiB cap: items is a lower bound, and the line says so.
+	_, stderr = captureOutput(t, func() {
+		printSuggestHints(scrape.Result{SuggestedEndpoints: []scrape.EndpointSuggestion{{URL: "https://x/api/big", Score: 7, Items: 40, Keys: []string{"id"}, Truncated: true}}}, qe)
+	})
+	if want := "suggested_api: https://x/api/big  (score 7, items ≥40 truncated, keys: id)\n"; stderr != want {
+		t.Errorf("truncated stderr = %q, want %q", stderr, want)
+	}
 	if code := exitCode(qe); code != 8 {
 		t.Errorf("exitCode(QualityError) = %d, want 8", code)
 	}
