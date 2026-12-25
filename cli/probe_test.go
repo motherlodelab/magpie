@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -120,7 +121,15 @@ func TestProbe_HumanGolden(t *testing.T) {
 	}
 	unreachable := scrape.ProbeReport{URL: "https://dead.example/page?a=1&b=2", Ms: 12,
 		Recommendation: scrape.ProbeRec{Strategy: scrape.ProbeStrategyUnreachable, Reason: "fetch failed: dial tcp: connection refused"}}
-	for _, c := range []struct{ name, got string }{{"human", probeHuman(rich)}, {"human-unreachable", probeHuman(unreachable)}} {
+	// The same report with a sitemap list cut at the cap: the suffix names the
+	// ceiling, and the renderer still lists only the first 10 URLs.
+	truncated := rich
+	urls := make([]string, scrape.MaxProbeSitemapURLs)
+	for i := range urls {
+		urls[i] = fmt.Sprintf("https://www.trustpilot.com/s%d.xml", i)
+	}
+	truncated.Sitemap = &scrape.ProbeSitemap{Present: true, URLs: urls, Truncated: true}
+	for _, c := range []struct{ name, got string }{{"human", probeHuman(rich)}, {"human-unreachable", probeHuman(unreachable)}, {"human-truncated", probeHuman(truncated)}} {
 		path := filepath.Join("..", "testdata", "probe", c.name+".txt")
 		if *updateGolden {
 			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

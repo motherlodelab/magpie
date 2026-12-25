@@ -616,10 +616,13 @@ func (d *DB) Enqueue(runID string, urls []string, depth int) (int, error) {
 }
 
 // Claim atomically flips up to n pending rows to inflight and returns them.
+// The claimed set is the earliest-inserted pending rows (ORDER BY rowid), a
+// contract callers rely on: crawl enqueues seeds before their sitemap
+// expansions so one seed's expansion cannot spend the whole --max-pages budget.
 func (d *DB) Claim(runID string, n int) ([]ClaimedURL, error) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	rows, err := d.db.Query(`UPDATE crawl_state SET status='inflight', updated_at=? WHERE run_id=? AND url_hash IN
-		(SELECT url_hash FROM crawl_state WHERE run_id=? AND status='pending' LIMIT ?)
+		(SELECT url_hash FROM crawl_state WHERE run_id=? AND status='pending' ORDER BY rowid LIMIT ?)
 		RETURNING url, url_hash, depth`, now, runID, runID, n)
 	if err != nil {
 		return nil, fmt.Errorf("store: claim: %w", err)

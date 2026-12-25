@@ -100,7 +100,7 @@ func newCrawlCmd() *cobra.Command {
 	cmd.Flags().StringVar(&browser, "browser", "", "TLS-impersonating browser fingerprint: "+fetch.BrowserHelp)
 	cmd.Flags().StringVar(&lang, "lang", "", "Accept-Language header value, e.g. fr-CA,fr;q=0.9 (no control characters)")
 	cmd.Flags().StringVar(&status, "status", "", "print a run's status row + pending/inflight/done/errors counts instead of crawling")
-	cmd.Flags().StringVar(&seedsFile, "seeds-file", "", "store URL list file: one absolute http(s) URL per line, '-' = stdin; replaces the <url> argument (mutually exclusive); no line-count cap (--max-pages is the global budget across seeds); read but unused with --resume")
+	cmd.Flags().StringVar(&seedsFile, "seeds-file", "", "store URL list file: one absolute http(s) URL per line, '-' = stdin; replaces the <url> argument (mutually exclusive); no line-count cap (--max-pages is the global budget across seeds); on --resume, read only so the multi-seed budget warning stays active (seeds are never re-fetched)")
 	cmd.Flags().Float64Var(&rate, "rate", 1, "per-host requests/sec")
 	cmd.Flags().BoolVar(&ignoreRobots, "ignore-robots", false, "fetch despite robots.txt (prints a warning)")
 	cmd.Flags().StringVar(&provider, "provider", "", ProviderHelp)
@@ -277,7 +277,8 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 	}
 	// Multi-seed mode: the file replaces the <url> argument (Args enforces
 	// the either/or). Read and validated here, pre-I/O, like every other
-	// input; on --resume it is still read but crawl.Run never consults it.
+	// input; on --resume it is still read, and crawl.Run consults it only for
+	// the multi-seed budget-warning gate (seeds are never re-fetched).
 	var seeds []string
 	if o.SeedsFile != "" {
 		var serr error

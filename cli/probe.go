@@ -15,12 +15,14 @@ func newProbeCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "probe <url>",
 		Short: "Pre-flight a URL: what it is, what blocks it, and how to scrape it (zero LLM, zero browser)",
-		Long: `Fetch a URL once with the static fetcher (plus its robots.txt and one
-sitemap document) and print nine signals — status, quality, bot-challenge
-vendor, JS score, data islands, og metadata, matching vertical extractors,
-robots.txt, sitemap, cached selectors — ending with the recommended scrape
-strategy and a copy-pasteable command. Never launches a browser and never
-calls an LLM: it reports whether a browser is needed instead.
+		Long: `Fetch a URL with the static fetcher (plus its robots.txt and one
+sitemap document) and print eleven signals — status, content type, quality,
+bot-challenge vendor, JS score, data islands, og metadata, matching vertical
+extractors, robots.txt, sitemap, cached selectors — ending with the recommended
+scrape strategy and a copy-pasteable command (for the schema strategy the
+command is the base run; the --schema <file> to add rides in alternatives).
+Never launches a browser and never calls an LLM: it reports whether a browser
+is needed instead.
 
 Exit 0 for every completed probe (blocked, challenged and robots-disallowed
 pages are findings); exit 1 only when the URL could not be fetched at all;
@@ -160,7 +162,7 @@ func probeHuman(r scrape.ProbeReport) string {
 	case !r.Sitemap.Present:
 		line("sitemap: none")
 	default:
-		line("sitemap: present, %d urls", len(r.Sitemap.URLs))
+		line("sitemap: present, %d urls%s", len(r.Sitemap.URLs), map[bool]string{true: fmt.Sprintf(" (truncated at %d)", scrape.MaxProbeSitemapURLs), false: ""}[r.Sitemap.Truncated])
 		// ponytail: first 10 listed — the human line is a summary; --json has them all.
 		for _, u := range r.Sitemap.URLs[:min(len(r.Sitemap.URLs), 10)] {
 			line("  - %s", u)

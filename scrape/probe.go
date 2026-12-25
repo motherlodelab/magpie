@@ -1,6 +1,6 @@
 // Probe: the zero-LLM, zero-browser pre-flight behind `magpie probe` and
 // the MCP probe_url tool. One static fetch plus robots.txt and one
-// sitemap document, nine signals, one recommended strategy (spec: plan
+// sitemap document, eleven signals, one recommended strategy (spec: plan
 // §3.3 D1–D7). A probe never launches a browser — it reports whether one
 // is needed — and never writes a run row (a probe is not a run).
 
@@ -41,7 +41,7 @@ const (
 // path, whatever the strategy (verbatim contract, plan §3.3).
 const robotsWarning = "warning: robots.txt disallows this path; magpie refuses without --ignore-robots (exit 5)"
 
-// ProbeReport is one probe: nine signals about a URL plus the recommended
+// ProbeReport is one probe: eleven signals about a URL plus the recommended
 // strategy. A completed probe always yields a report — blocked, challenged
 // and robots-disallowed pages are findings, not errors. Pointer sections
 // are omitted (nil) when there was nothing to check.
@@ -98,7 +98,17 @@ type ProbeRobots struct {
 type ProbeSitemap struct {
 	Present bool     `json:"present"`
 	URLs    []string `json:"urls,omitempty"` // page <loc> entries, or child sitemaps for an index
+	// Truncated: the document listed more than MaxProbeSitemapURLs entries
+	// (`map` shares the ceiling, so the full list is reachable from neither
+	// tool).
+	Truncated bool `json:"truncated,omitempty"`
 }
+
+// MaxProbeSitemapURLs bounds the URL list a probe reports — the same ceiling
+// as crawl's unexported maxSitemapURLs for `map`, which therefore cannot list
+// the rest either: a 50k-URL urlset must not become a multi-megabyte
+// probe_url response that buries `recommendation`. The CLI prints it.
+const MaxProbeSitemapURLs = 10000
 
 // ProbeCache mirrors the selector cache for the page's domain.
 type ProbeCache struct {
@@ -118,14 +128,11 @@ type ProbeRec struct {
 // Probe pre-flights rawURL through the Fetcher seam (nil = the static
 // fetcher): one page fetch, then robots.txt and one sitemap document
 // through the same fetcher, then the selector cache when a DB is given.
-// Static-only by construction — the only options a probe could honor are
-// a static scrape's, so that is what it validates. The only error is a
-// pre-I/O OptionsError (unusable URL); every fetch outcome is a finding
-// in the report. Zero LLM, zero browser, no run row.
+// Static-only by construction: a probe has no options of its own to
+// validate. The only error is a pre-I/O OptionsError (unusable URL); every
+// fetch outcome is a finding in the report. Zero LLM, zero browser, no run
+// row.
 func Probe(ctx context.Context, d Deps, rawURL string) (ProbeReport, error) {
-	if err := ValidateOptions(Options{Render: "static"}); err != nil {
-		return ProbeReport{}, err
-	}
 	u, err := probeURL(rawURL)
 	if err != nil {
 		return ProbeReport{}, err
@@ -265,7 +272,11 @@ func collectSite(ctx context.Context, r *ProbeReport, vf vertical.Fetcher, pageU
 	for i, loc := range urls {
 		urls[i] = clean.ResolveURL(target, loc)
 	}
-	r.Sitemap = &ProbeSitemap{Present: true, URLs: urls}
+	truncated := false
+	if len(urls) > MaxProbeSitemapURLs {
+		urls, truncated = urls[:MaxProbeSitemapURLs], true
+	}
+	r.Sitemap = &ProbeSitemap{Present: true, URLs: urls, Truncated: truncated}
 }
 
 // cacheSection mirrors ListSelectors for the domain: one row per cached

@@ -210,7 +210,7 @@ magpie scrape https://example.com/app --suggest-api --page-format json   # list 
 | `--action` | DSL line (repeatable, see [Actions DSL](#actions-dsl)) | Browser interaction executed by rod before capture |
 | `--actions` | path | Action file: one action per line, `#` comments (file lines run first) |
 | `--capture-xhr` | Go regexp (repeatable) | Capture XHR/fetch response bodies the page loads into the `xhr` envelope array (caps: 50 × 64 KiB, truncated past cap; browser rendering only) |
-| `--suggest-api` | flag | Rank the XHR/fetch JSON responses the page loads and list the top 5 API endpoint candidates in the `suggested_api` envelope key (same 50 × 64 KiB capture caps; browser rendering only) |
+| `--suggest-api` | flag | Rank the XHR/fetch JSON responses the page loads and list the top 5 API endpoint candidates in the `suggested_api` envelope key (same 50 × 64 KiB capture caps — a JSON API response over 64 KiB is truncated and not suggested; browser rendering only) |
 | `--cdp-url` | `ws://`, `wss://`, `http(s)://` endpoint | Drive a remote/already-running browser over CDP instead of launching one (no local download; overrides `MAGPIE_CDP_URL`; userinfo is redacted from errors) |
 | `--lang` | e.g. `fr-CA,fr;q=0.9` | Accept-Language header value (overrides the profile bundle; no control characters) |
 | `--provider` / `--model` | see [Providers](#providers) | LLM provider + model for `--schema` extraction |
@@ -407,13 +407,15 @@ never empty. Only flag is `--out`.
 #### `magpie probe <url>` — pre-flight a URL, zero LLM
 
 ```bash
-magpie probe https://quotes.toscrape.com/            # nine signals + the command to run next
+magpie probe https://quotes.toscrape.com/            # eleven signals + the command to run next
 magpie probe https://quotes.toscrape.com/ --json     # the full report as JSON
 ```
 
-One static fetch plus the site's `robots.txt` and one sitemap document —
-never a browser, never an LLM — and the report says what the URL is and
-how to scrape it: status, content type, quality (`empty`,
+Three probe requests in the usual case — the page, its `robots.txt`, one
+sitemap document; redirects and the fetcher's own challenge warm-up/retry
+can add GETs, and a `file://` URL or an unreachable host makes one — never
+a browser, never an LLM — and the report says
+what the URL is and how to scrape it: status, content type, quality (`empty`,
 `access-denied`, `login-required`, `unavailable`), bot-challenge vendor,
 JS score, embedded data islands (JSON-LD, `__NEXT_DATA__`, `__NUXT__`),
 `og:*` metadata, matching zero-LLM verticals, robots.txt, sitemap,
@@ -423,8 +425,10 @@ handles the URL), `api` (the URL already returns JSON), `static`
 (server-rendered HTML, or the content sits in an embedded data island —
 `--render static` skips a needless browser launch), `browser` (bot
 challenge, blocked or empty page, or a JS-rendered shell), `schema`
-(cached selectors on this domain mean a 0-LLM `--schema` run),
-`unreachable` (the fetch itself failed).
+(cached selectors on this domain mean a 0-LLM `--schema` run; the probe
+cannot know the schema file's path, so `command:` is the base run and the
+`--schema <file>` to add rides in `alternatives`), `unreachable` (the fetch
+itself failed).
 
 Blocked, challenged and robots-disallowed pages are findings, not
 failures: the probe exits `0` and prints them. Exit `1` only when the URL
@@ -515,10 +519,10 @@ cat stores.txt | magpie crawl --seeds-file - --corpus --max-pages 20000
 | :-- | :-- | :-- |
 | `--schema` | file path or library name (**required unless `--corpus`**) | Schema applied to every page (see `magpie schema`) |
 | `--corpus` | flag | Schema-less corpus mode: one `{url,title,depth,markdown}` JSONL record per page with cleaned main-content text; zero LLM calls, no API key (jsonl only; mutually exclusive with `--schema`) |
-| `--seeds-file` | path (`-` = stdin) | Multi-store run: one absolute http(s) URL per line, replacing `<url>` (mutually exclusive with it and with `--status`); no line-count cap. Read but unused with `--resume` |
+| `--seeds-file` | path (`-` = stdin) | Multi-store run: one absolute http(s) URL per line, replacing `<url>` (mutually exclusive with it and with `--status`); no line-count cap. On `--resume`, read only so the multi-seed budget warning stays active (seeds are never re-fetched) |
 | `--format` | `jsonl\|json\|csv\|sqlite` (default jsonl) | Output shape |
 | `--out` | path (default stdout) | Write records to a file |
-| `--max-pages` | int (default 100) | Max pages to claim/fetch — the **global** budget across every `--seeds-file` seed |
+| `--max-pages` | int (default 100) | Max pages to claim/fetch — the **global** budget across every `--seeds-file` seed; in the default mode seeds are claimed before sitemap expansions (not in `--sitemap-only`, where the seed itself is never enqueued), and a multi-seed run cut short says so on stderr (`--resume` continues the pending rows; pass the same `--seeds-file` so the warning stays active) |
 | `--max-depth` | int (default 3) | Max link depth from the seed |
 | `--concurrency` | int (default 8) | Fetch workers |
 | `--rate` | float (default 1) | Per-host requests/sec |
@@ -546,8 +550,15 @@ a stderr warning** while the rest of the run proceeds (exit 5 only when
 *every* seed is blocked). Sitemap expansion is scoped against each seed
 — under the default `--same-host`, one store's sitemap cannot pull in
 another host — and `--max-pages` is the single page budget for the whole
-run, so raise it to the total you want across all stores. Repeated lines
-and overlapping sitemaps are deduped.
+run, so raise it to the total you want across all stores. In the default
+mode seeds are enqueued before their sitemap expansions, so every store's
+front page is **claimed** before any store's sitemap is walked (not in
+`--sitemap-only`, where the seed itself is never enqueued and expansions
+still go store by store); when `--max-pages` cuts a multi-seed run short,
+magpie says so on stderr and `--resume <run_id>` continues the pending
+rows — pass the same `--seeds-file` on resume so the warning stays active
+(a single-URL `--resume` is a one-seed run and stays silent by design).
+Repeated lines and overlapping sitemaps are deduped.
 
 #### `magpie search <query>` — SERP search, optional scrape-through
 
@@ -984,6 +995,8 @@ export `magpie_api_version` and `run`. Full ABI contract:
 go test ./...                                  # hermetic: no network, browser, or keys
 go test -tags browser ./fetch/ -run 'TestRodSmoke|TestUTLS'  # needs Chrome + network; skips otherwise
 go test ./clean/ -update                       # regenerate markdown goldens
+go test ./vertical/ -update                    # regenerate the 27 vertical schema goldens
+go test ./cli/ -run TestProbe_HumanGolden -update   # regenerate the probe human-output golden
 golangci-lint run ./... && go vet ./... && test -z "$(gofmt -l .)"
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...  # + linux/amd64, darwin/arm64
 ```

@@ -197,6 +197,10 @@ func newSchemaValidateCmd() *cobra.Command {
 }
 
 func runSchemaValidate(ref, recordPath string) error {
+	// loadSchemaRef("") is (nil, nil) by contract; the ref must name something.
+	if strings.TrimSpace(ref) == "" {
+		return fail(2, "schema validate: name a schema file or a library name")
+	}
 	sch, err := loadSchemaRef(ref)
 	if err != nil {
 		return err

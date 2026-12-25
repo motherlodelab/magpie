@@ -18,7 +18,8 @@ import (
 // magpie-desktop/internal/service/schemas_test.go: the name rule, the
 // extension order, replace-keeps-ext, the atomic write and the 256 KiB cap
 // behave exactly as the desktop's copy did, so F-06b can delete that copy.
-// No t.Parallel in this file: every test owns a t.TempDir() library.
+// The FS rows (each owns a t.TempDir() library) run serially; the pure
+// rows (name rule, fields, slug) take t.Parallel().
 
 const libraryBookSchema = `{"type":"object","title":"Book","properties":{"title":{"type":"string"},"price":{"type":"number"}}}`
 
@@ -154,6 +155,19 @@ func TestResolveSchema(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), dir) || !strings.Contains(err.Error(), "nope") {
 			t.Errorf("err = %v, want it to name %s and nope", err, dir)
+		}
+	})
+
+	t.Run("an oversized entry is refused with ls's verdict", func(t *testing.T) {
+		dir := t.TempDir()
+		path := writeLibraryFile(t, dir, "big.yaml", `{"type":"object"}`+strings.Repeat(" ", extract.MaxSchemaBytes))
+		sch, got, err := extract.ResolveSchema(dir, "big")
+		if err == nil || sch != nil || got != path || !strings.Contains(err.Error(), "larger than 256 KiB") {
+			t.Fatalf("ResolveSchema(big) = %v, %q, %v; want the path and the cap error", sch, got, err)
+		}
+		entries, lerr := extract.ListSchemas(dir)
+		if lerr != nil || len(entries) != 1 || entries[0].Err != "larger than 256 KiB" {
+			t.Errorf("ListSchemas = %+v, %v; want the same verdict", entries, lerr)
 		}
 	})
 
