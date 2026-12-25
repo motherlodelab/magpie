@@ -252,6 +252,33 @@ func TestMCP_ProbeURL(t *testing.T) {
 	if fx.total() != 0 {
 		t.Errorf("probe made %d extractor calls, want 0 (zero LLM)", fx.total())
 	}
+
+	// D6: zero options — `url` is the one property, and it is required.
+	tools, err := cs.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	for _, tl := range tools.Tools {
+		if tl.Name != "probe_url" {
+			continue
+		}
+		raw, merr := json.Marshal(tl.InputSchema)
+		if merr != nil {
+			t.Fatal(merr)
+		}
+		var sch struct {
+			Required   []string                   `json:"required"`
+			Properties map[string]json.RawMessage `json:"properties"`
+		}
+		if jerr := json.Unmarshal(raw, &sch); jerr != nil {
+			t.Fatalf("probe_url schema not JSON: %v", jerr)
+		}
+		if _, only := sch.Properties["url"]; len(sch.Properties) != 1 || !only || len(sch.Required) != 1 || sch.Required[0] != "url" {
+			t.Errorf("probe_url input schema = required %v properties %v, want exactly a required url", sch.Required, sch.Properties)
+		}
+		return
+	}
+	t.Error("probe_url missing from the catalog")
 }
 
 func TestWiden_PreservesRequired(t *testing.T) {
