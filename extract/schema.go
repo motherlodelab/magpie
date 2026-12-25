@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -37,6 +38,27 @@ func LoadSchema(path string) (*Schema, error) {
 		return nil, fmt.Errorf("extract: read schema %s: %w", path, err)
 	}
 	return ParseSchema(data)
+}
+
+// SchemaFields returns the schema's top-level property names, sorted —
+// nil when the root is not an object or has no properties. One definition
+// for the selector engine, the library listing and the draft check
+// (selector.SchemaFields delegates here).
+func SchemaFields(sch *Schema) []string {
+	obj, ok := sch.Raw.(map[string]any)
+	if !ok {
+		return nil
+	}
+	props, ok := obj["properties"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	var out []string
+	for name := range props {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
 }
 
 var errExternalRef = errors.New("magpie doesn't load other files or URLs")

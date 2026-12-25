@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"sort"
 	"strings"
 
 	"github.com/motherlodelab/magpie/extract"
@@ -55,22 +54,11 @@ func SchemaHash(sch *extract.Schema) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// SchemaFields returns top-level property names, sorted.
+// SchemaFields returns top-level property names, sorted. A delegate of
+// extract.SchemaFields: same name, same signature, one definition (the
+// library listing and the draft check read the same list).
 func SchemaFields(sch *extract.Schema) []string {
-	obj, ok := sch.Raw.(map[string]any)
-	if !ok {
-		return nil
-	}
-	props, ok := obj["properties"].(map[string]any)
-	if !ok {
-		return nil
-	}
-	var out []string
-	for name := range props {
-		out = append(out, name)
-	}
-	sort.Strings(out)
-	return out
+	return extract.SchemaFields(sch)
 }
 
 // HasXPathHint reports whether the schema mentions xpath_hint anywhere
