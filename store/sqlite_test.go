@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -218,6 +219,45 @@ func TestFrontierVector(t *testing.T) {
 	}
 	if p, i, d, e, serr := db.CrawlStats("r1"); serr != nil || p != 3 || i != 0 || d != 1 || e != 1 {
 		t.Fatalf("stats final = %d/%d/%d/%d,%v want 3/0/1/1", p, i, d, e, serr)
+	}
+}
+
+// TestClaim_InsertionOrder pins the store contract crawl's seeds-first
+// enqueue relies on: the claimed set is the earliest-inserted pending rows,
+// not an index-choice accident. Order within one batch is unspecified
+// (RETURNING order), so the set is what is asserted.
+func TestClaim_InsertionOrder(t *testing.T) {
+	db := openTempDB(t)
+	a, b, c := "http://ex.com/a", "http://ex.com/b", "http://ex.com/c"
+	if n, err := db.Enqueue("r1", []string{a, b, c}, 0); err != nil || n != 3 {
+		t.Fatalf("Enqueue = %d,%v want 3", n, err)
+	}
+	claimedURLs := func(cs []store.ClaimedURL) []string {
+		out := make([]string, 0, len(cs))
+		for _, cl := range cs {
+			out = append(out, cl.URL)
+		}
+		slices.Sort(out)
+		return out
+	}
+	first, err := db.Claim("r1", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := claimedURLs(first), []string{a, b}; !slices.Equal(got, want) {
+		t.Fatalf("Claim(2) = %v, want the two earliest-inserted %v", got, want)
+	}
+	for _, cl := range first {
+		if err := db.MarkDone("r1", cl.URLHash); err != nil {
+			t.Fatal(err)
+		}
+	}
+	second, err := db.Claim("r1", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := claimedURLs(second), []string{c}; !slices.Equal(got, want) {
+		t.Fatalf("Claim(2) after two done = %v, want exactly %v", got, want)
 	}
 }
 

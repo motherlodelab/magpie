@@ -21,9 +21,10 @@ func (c *crawlContext) seed(ctx context.Context) error {
 	all := c.seedList()
 	var queue, blocked, kept []string
 	// Sitemap expansions enqueue after every seed (still one Add, depth 0):
-	// the frontier is claimed in insertion order, so seeds first means each
-	// store's front page is fetched before any store's sitemap is walked —
-	// the first seed's expansion cannot spend the whole --max-pages budget.
+	// store.Claim takes the earliest-inserted pending rows (ORDER BY rowid),
+	// so seeds first means each store's front page is claimed before any
+	// store's sitemap is walked — the first seed's expansion cannot spend the
+	// whole --max-pages budget.
 	// A single seed is [seed, expansion…] exactly as before.
 	var expansions []string
 	for _, seed := range all {
