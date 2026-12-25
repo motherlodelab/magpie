@@ -345,6 +345,10 @@ func TestProbe_BadURL(t *testing.T) {
 		if !errors.As(err, &oe) {
 			t.Errorf("Probe(%q) err = %v, want *OptionsError", bad, err)
 		}
+		// The CLI's pre-I/O gate must be the same check.
+		if verr := ValidateProbeURL(bad); !errors.As(verr, &oe) {
+			t.Errorf("ValidateProbeURL(%q) err = %v, want the OptionsError Probe returns", bad, verr)
+		}
 		if n := len(f.requests()); n != 0 {
 			t.Errorf("Probe(%q) made %d requests before validation", bad, n)
 		}

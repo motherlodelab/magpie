@@ -168,6 +168,14 @@ func Probe(ctx context.Context, d Deps, rawURL string) (ProbeReport, error) {
 	return r, nil
 }
 
+// ValidateProbeURL is the usage boundary for a probe target — the same
+// check Probe applies. Exported so the CLI can reject a bad URL before it
+// opens the cache DB (usage errors do no I/O).
+func ValidateProbeURL(rawURL string) error {
+	_, err := probeURL(rawURL)
+	return err
+}
+
 // probeURL accepts what the static fetcher can serve: http(s) with a
 // host, or file://.
 func probeURL(rawURL string) (*url.URL, error) {

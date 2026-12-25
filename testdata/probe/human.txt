@@ -1,0 +1,28 @@
+url: https://www.trustpilot.com/review/acme.com
+status: 403
+ms: 184
+content_type: text/html; charset=utf-8
+bytes: 48213
+quality: access-denied
+challenge: cloudflare
+js:
+  score: 3
+  needs_browser: true
+  embedded: false
+islands:
+  jsonld_blocks: 1
+  next_data: false
+  nuxt: false
+og: true
+verticals: trustpilot, og (explicit), article (explicit)
+robots:
+  allowed: false
+  crawl_delay_ms: 0
+  fetched: true
+sitemap: present, 2 urls
+  - https://www.trustpilot.com/s1.xml
+  - https://www.trustpilot.com/s2.xml
+selector_cache: 2 schemas on www.trustpilot.com, fields: rating, title
+recommendation: browser — bot challenge (cloudflare); warning: robots.txt disallows this path; magpie refuses without --ignore-robots (exit 5)
+alternatives: --as <profile>
+command: magpie scrape https://www.trustpilot.com/review/acme.com --render browser
