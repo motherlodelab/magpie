@@ -136,13 +136,20 @@ func newExtractor(provider, key, model string, sch *extract.Schema, db *store.DB
 
 // schemaRefIsPath reports whether a --schema ref must load from disk:
 // it contains a path separator, wears a schema file extension, or names
-// something that exists. Everything else is a library name.
+// something on disk. Everything else is a library name. Only a regular
+// FILE shadows a library entry (README: "names an existing file") — a cwd
+// directory called product/ must not hide the library's product. A ref
+// that could never be a library name ("..", "Product") keeps the
+// historical read error rather than a not-in-library usage error.
 func schemaRefIsPath(ref string) bool {
 	if strings.ContainsAny(ref, `/\`) || slices.Contains(extract.SchemaExts, filepath.Ext(ref)) {
 		return true
 	}
-	_, err := os.Stat(ref)
-	return err == nil
+	fi, err := os.Stat(ref)
+	if err != nil {
+		return false
+	}
+	return fi.Mode().IsRegular() || !extract.SchemaNameRe.MatchString(ref)
 }
 
 // loadSchemaRef is the one resolver behind every --schema flag: "" → nil

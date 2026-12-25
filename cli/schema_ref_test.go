@@ -137,6 +137,26 @@ func TestLoadSchemaRef_NotFound(t *testing.T) {
 	}
 }
 
+// TestLoadSchemaRef_CwdDirDoesNotShadowLibrary — only a regular FILE in the
+// cwd shadows a library name (README: "names an existing file"); a
+// directory named like an entry must not hide it.
+func TestLoadSchemaRef_CwdDirDoesNotShadowLibrary(t *testing.T) {
+	libraryDir(t)
+	wd := t.TempDir()
+	t.Chdir(wd)
+	saveLibrary(t, "product")
+	if err := os.Mkdir(filepath.Join(wd, "product"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sch, err := loadSchemaRef("product")
+	if err != nil {
+		t.Fatalf("loadSchemaRef(product) with a cwd dir of that name = %v, want the library entry", err)
+	}
+	if got := extract.SchemaFields(sch); len(got) != 2 || got[0] != "name" || got[1] != "price" {
+		t.Errorf("fields = %v, want [name price] from the library entry", got)
+	}
+}
+
 func TestLoadSchemaRef_BareNameIsCwdFile(t *testing.T) {
 	libraryDir(t)
 	wd := t.TempDir()
@@ -153,8 +173,9 @@ func TestLoadSchemaRef_BareNameIsCwdFile(t *testing.T) {
 	if raw, _ := sch.Raw.(map[string]any); raw["title"] != "cwd file" {
 		t.Errorf("product resolved to %v, want the cwd file", raw)
 	}
-	// Anything that exists on disk stays a path — even a directory keeps
-	// today's exit-1 read error rather than becoming a library lookup.
+	// A directory that could never be a library name ("..") keeps today's
+	// exit-1 read error rather than becoming a library lookup. (A directory
+	// named like an entry does not shadow it — see CwdDirDoesNotShadowLibrary.)
 	if _, err := loadSchemaRef(".."); codeOf(err) != 1 || !strings.HasPrefix(err.Error(), "extract: read schema ..: ") {
 		t.Errorf("loadSchemaRef(..) = %d, %v; want today's exit-1 read error", codeOf(err), err)
 	}
