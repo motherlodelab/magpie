@@ -236,6 +236,47 @@ func TestShopify_MaxPagesNotice(t *testing.T) {
 			t.Errorf("stderr = %q, want summary + notice %q", stderr, want)
 		}
 	})
+	t.Run("short page landing on the cap", func(t *testing.T) {
+		// 3 products at limit 2 with max-pages 2: page 2 is the short last
+		// page AND the cap — the walk is complete, nothing may be said about
+		// more pages (the review repro).
+		store, hits := shopifyFixture(t, 3, nil)
+		var err error
+		var stderr string
+		_, stderr = captureOutput(t, func() {
+			err = runShopify(t.Context(), store, shopifyOptions{Limit: 2, MaxPages: 2})
+		})
+		if err != nil {
+			t.Fatalf("shopify: %v", err)
+		}
+		if n := hits.Load(); n != 2 {
+			t.Fatalf("requests = %d, want 2 (the walk reached its last page on the cap)", n)
+		}
+		if want := "shopify: 3 products, 2 pages, store " + strings.TrimPrefix(store, "http://") + "\n"; stderr != want {
+			t.Errorf("stderr = %q, want only the summary %q (a complete walk is not a capped one)", stderr, want)
+		}
+	})
+	t.Run("exactly at the cap", func(t *testing.T) {
+		// 4 products at limit 2 with max-pages 2: two full pages and no way
+		// to know whether a third exists — "may have more" is honest here.
+		store, hits := shopifyFixture(t, 4, nil)
+		var err error
+		var stderr string
+		_, stderr = captureOutput(t, func() {
+			err = runShopify(t.Context(), store, shopifyOptions{Limit: 2, MaxPages: 2})
+		})
+		if err != nil {
+			t.Fatalf("shopify: %v", err)
+		}
+		if n := hits.Load(); n != 2 {
+			t.Fatalf("requests = %d, want 2 (the cap)", n)
+		}
+		want := "shopify: 4 products, 2 pages, store " + strings.TrimPrefix(store, "http://") + "\n" +
+			"shopify: --max-pages 2 reached; the catalog may have more pages — raise --max-pages to continue\n"
+		if stderr != want {
+			t.Errorf("stderr = %q, want summary + notice %q", stderr, want)
+		}
+	})
 	t.Run("short page before the cap", func(t *testing.T) {
 		store, hits := shopifyFixture(t, 3, nil)
 		var err error

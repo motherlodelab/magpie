@@ -53,32 +53,33 @@ func ValidateCatalogOptions(o CatalogOptions) error {
 // arrives — the shopify_product record shape, from the shared mapper.
 // The callback keeps memory flat for very large stores and lets the
 // caller write incrementally. Stops at the first short or empty page or
-// after MaxPages pages; returns the pages fetched. A paginator is not an
-// Extractor (one URL → one record), so it is a plain function and is
-// never registered.
+// after MaxPages pages; returns the pages fetched and whether the CAP —
+// not a short or empty page — ended the walk (the operator's cue that the
+// catalog may have more pages). A paginator is not an Extractor (one URL
+// → one record), so it is a plain function and is never registered.
 //
 // ponytail: no pacing between pages — a page-per-request hammer is
 // possible today; add it only if a store ever complains.
-func Catalog(ctx context.Context, f Fetcher, store *url.URL, opts CatalogOptions, emit func(map[string]any) error) (int, error) {
+func Catalog(ctx context.Context, f Fetcher, store *url.URL, opts CatalogOptions, emit func(map[string]any) error) (pages int, capped bool, err error) {
 	if err := ValidateCatalogOptions(opts); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	for page := 1; page <= opts.MaxPages; page++ {
 		products, err := catalogPage(ctx, f, store, opts.Limit, page)
 		if err != nil {
-			return page - 1, err
+			return page - 1, false, err
 		}
 		for _, p := range products {
 			rec := shopifyProductRecord(p, store.Scheme, store.Host, str(p, "handle"), catalogPrice(p))
 			if err := emit(rec); err != nil {
-				return page, err
+				return page, false, err
 			}
 		}
 		if len(products) < opts.Limit {
-			return page, nil
+			return page, false, nil // a short or empty page: the walk is complete
 		}
 	}
-	return opts.MaxPages, nil
+	return opts.MaxPages, true, nil // the cap ended it: more pages may exist
 }
 
 // catalogPage fetches and decodes one /products.json page. The status is

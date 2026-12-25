@@ -98,9 +98,10 @@ func runShopify(ctx context.Context, storeURL string, o shopifyOptions) error {
 	f := shopifyFetcher{StaticFetcher: static, browser: o.Browser, lang: o.Lang}
 
 	var pages, count int
+	var capped bool
 	if format == "json" {
 		var all []map[string]any
-		pages, err = vertical.Catalog(ctx, f, u, opts, func(r map[string]any) error {
+		pages, capped, err = vertical.Catalog(ctx, f, u, opts, func(r map[string]any) error {
 			all = append(all, r)
 			return nil
 		})
@@ -119,16 +120,17 @@ func runShopify(ctx context.Context, storeURL string, o shopifyOptions) error {
 		}
 		count = len(all)
 	} else {
-		count, pages, err = shopifyJSONL(ctx, f, u, opts, o.Out)
+		count, pages, capped, err = shopifyJSONL(ctx, f, u, opts, o.Out)
 		if err != nil {
 			return err
 		}
 	}
 	fmt.Fprintf(os.Stderr, "shopify: %d products, %d pages, store %s\n", count, pages, u.Host)
-	// The walk stopping at the cap is worth a line: a 30k-product store
-	// would otherwise report 12,500 products and exit 0 (crawl's budget
-	// warning is the precedent). Stderr only; stdout is the records.
-	if pages == opts.MaxPages {
+	// The CAP ending the walk is worth a line: a 30k-product store would
+	// otherwise report 12,500 products and exit 0 (crawl's budget warning is
+	// the precedent). A short or empty page that happens to land on the cap
+	// is a complete walk and says nothing. Stderr only; stdout is the records.
+	if capped {
 		fmt.Fprintf(os.Stderr, "shopify: --max-pages %d reached; the catalog may have more pages — raise --max-pages to continue\n", opts.MaxPages)
 	}
 	return nil
@@ -148,15 +150,15 @@ func (f shopifyFetcher) Fetch(ctx context.Context, req fetch.FetchRequest) (*fet
 // shopifyJSONL streams one record per line to stdout or --out and returns
 // the products written plus the pages fetched. Whatever was encoded before
 // a failure is flushed first, so a partial run keeps its records.
-func shopifyJSONL(ctx context.Context, f shopifyFetcher, u *url.URL, opts vertical.CatalogOptions, out string) (count, pages int, err error) {
+func shopifyJSONL(ctx context.Context, f shopifyFetcher, u *url.URL, opts vertical.CatalogOptions, out string) (count, pages int, capped bool, err error) {
 	w, closeSink, err := openShopifySink(out)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, false, err
 	}
 	defer closeSink()
 	bw := bufio.NewWriter(w)
 	enc := json.NewEncoder(bw)
-	pages, err = vertical.Catalog(ctx, f, u, opts, func(r map[string]any) error {
+	pages, capped, err = vertical.Catalog(ctx, f, u, opts, func(r map[string]any) error {
 		if eerr := enc.Encode(r); eerr != nil {
 			return fmt.Errorf("shopify: write record: %w", eerr)
 		}
@@ -166,7 +168,7 @@ func shopifyJSONL(ctx context.Context, f shopifyFetcher, u *url.URL, opts vertic
 	if ferr := bw.Flush(); ferr != nil && err == nil {
 		err = fmt.Errorf("shopify: write output: %w", ferr)
 	}
-	return count, pages, err
+	return count, pages, capped, err
 }
 
 // openShopifySink is where JSONL records go: stdout, or a created --out
