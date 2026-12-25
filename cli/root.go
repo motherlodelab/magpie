@@ -28,10 +28,20 @@ var (
 // The cmd/magpie shim is `os.Exit(cli.Execute())` so generated custom
 // binaries share the exact tree.
 func Execute() int {
-	if err := rootCmd().Execute(); err != nil {
-		return exitFor(err)
+	code, _ := executeFor(rootCmd()) //nolint:errcheck // already printed by exitFor inside executeFor
+	return code
+}
+
+// executeFor runs root the way the process edge does — an error is
+// printed once by exitFor, paired with the exit code — and returns both.
+// Tests that assert on stderr route through it: root.Execute() alone
+// prints nothing (SilenceErrors), which is exactly what a user never sees.
+func executeFor(root *cobra.Command) (int, error) {
+	err := root.Execute()
+	if err != nil {
+		return exitFor(err), err
 	}
-	return 0
+	return 0, nil
 }
 
 func rootCmd() *cobra.Command {
@@ -49,7 +59,10 @@ func rootCmd() *cobra.Command {
 			}
 			return nil
 		},
-		SilenceUsage: true,
+		// SilenceErrors: exitFor prints the error once, paired with the exit
+		// code; cobra's own "Error: …" would duplicate every usage error.
+		SilenceUsage:  true,
+		SilenceErrors: true,
 	}
 	root.PersistentFlags().StringVar(&cfgFile, "config", "", "config file path")
 	root.PersistentFlags().StringVar(&cacheDB, "cache-db", "", "SQLite cache DB path")

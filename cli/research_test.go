@@ -75,7 +75,7 @@ func runRoot(t *testing.T, args ...string) (stdout, stderr string, err error) {
 	stdout, stderr = captureOutput(t, func() {
 		root := rootCmd()
 		root.SetArgs(args)
-		err = root.Execute()
+		_, err = executeFor(root) // the process edge: the error reaches stderr once
 	})
 	return stdout, stderr, err
 }

@@ -373,7 +373,7 @@ func TestCacheCmd_HealTooFewSamples(t *testing.T) {
 	root := rootCmd()
 	root.SetArgs([]string{"cache", "heal", "--domain", host, "--schema", priceSchema(t), "--seed-url", srv + "/only", "--provider", "openai", "--model", "gpt-4o-mini"})
 	_, stderr := captureOutput(t, func() {
-		if err := root.Execute(); err == nil {
+		if _, err := executeFor(root); err == nil {
 			t.Error("heal with 1 sample = nil error, want loud failure")
 		}
 	})
@@ -1004,7 +1004,7 @@ func TestSearchCmd_Validation(t *testing.T) {
 	root2 := rootCmd()
 	root2.SetArgs([]string{"search", "q", "--provider", "brave"})
 	_, stderr2 := captureOutput(t, func() {
-		err = root2.Execute()
+		_, err = executeFor(root2)
 	})
 	if codeOf(err) != 7 {
 		t.Errorf("missing-key exit = %d, want 7 (err=%v)", codeOf(err), err)
