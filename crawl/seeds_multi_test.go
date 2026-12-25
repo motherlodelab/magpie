@@ -396,4 +396,40 @@ func TestSeeds_MaxPagesGlobal(t *testing.T) {
 	if _, _, d, _, serr := db.CrawlStats(res.RunID); serr != nil || d != 4 {
 		t.Errorf("done = %d (%v), want 4 with rows left pending", d, serr)
 	}
+	// Seeds before expansions: both stores' front pages are among the
+	// claimed rows even though A's expansion alone would fill the budget.
+	for name, o := range map[string]*sitemapOnlyOrigin{"a": a, "b": b} {
+		if n := o.count("/" + name); n != 1 {
+			t.Errorf("seed %s page fetched %d times, want 1 (every seed precedes every expansion)", name, n)
+		}
+	}
+}
+
+// TestSeeds_SeedsBeforeExpansions — with a budget smaller than one seed's
+// sitemap, the frontier's first claims are the seeds themselves: each
+// store's front page is fetched before any store's expansion.
+func TestSeeds_SeedsBeforeExpansions(t *testing.T) {
+	a := newSitemapOnlyOrigin(t, allowAllRobots, map[string]string{"/a": itemPage(), "/a0": itemPage()}, "/a0")
+	b := newSitemapOnlyOrigin(t, allowAllRobots, map[string]string{"/b": itemPage(), "/b0": itemPage()}, "/b0")
+	res, db, err := seedsRun(t, func(o *Options) {
+		o.Seeds = []string{a.srv.URL + "/a", b.srv.URL + "/b"}
+		o.MaxPages = 2
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.PagesOK+res.PagesErr != 2 {
+		t.Fatalf("pages ok/err = %d/%d, want 2 (the two seeds)", res.PagesOK, res.PagesErr)
+	}
+	for name, o := range map[string]*sitemapOnlyOrigin{"a": a, "b": b} {
+		if n := o.count("/" + name); n != 1 {
+			t.Errorf("seed %s fetched %d times, want 1", name, n)
+		}
+		if n := o.count("/" + name + "0"); n != 0 {
+			t.Errorf("expansion page /%s0 fetched %d times, want 0 (the budget went to the seeds first)", name, n)
+		}
+	}
+	if p, _, d, _, serr := db.CrawlStats(res.RunID); serr != nil || d != 2 || p != 2 {
+		t.Errorf("pending/done = %d/%d (%v), want 2/2 (both expansions left pending)", p, d, serr)
+	}
 }

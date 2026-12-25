@@ -20,6 +20,12 @@ func (c *crawlContext) seed(ctx context.Context) error {
 	}
 	all := c.seedList()
 	var queue, blocked, kept []string
+	// Sitemap expansions enqueue after every seed (still one Add, depth 0):
+	// the frontier is claimed in insertion order, so seeds first means each
+	// store's front page is fetched before any store's sitemap is walked —
+	// the first seed's expansion cannot spend the whole --max-pages budget.
+	// A single seed is [seed, expansion…] exactly as before.
+	var expansions []string
 	for _, seed := range all {
 		seedHost, herr := hostOf(seed)
 		if herr != nil {
@@ -39,35 +45,36 @@ func (c *crawlContext) seed(ctx context.Context) error {
 			}
 		}
 		kept = append(kept, seed)
-		seeds := []string{seed}
-		if isHTTP(seed) && !c.opts.NoSitemap {
-			// Expand the seed through the sitemap (page URLs, capped at
-			// maxPages — per seed; the pump enforces the global budget)
-			// instead of enqueuing raw sitemap-XML URLs, scoped against THIS
-			// seed. In normal mode expansion NEVER fails the crawl: warn and
-			// proceed seed-only. In sitemap-only mode the expansion IS the
-			// frontier, so an expansion error is fatal (there is no seed-only
-			// fallback — the seed URL is explicitly excluded from the contract).
-			expanded, _, serr := ListSitemapURLs(ctx, c.static, seed)
-			if serr != nil {
-				if c.opts.SitemapOnly {
-					return fmt.Errorf("crawl: sitemap-only: %w", serr)
-				}
-				fmt.Fprintf(os.Stderr, "crawl: sitemap expansion: %v; continuing seed-only\n", serr)
-			} else {
-				if len(expanded) > c.maxPages {
-					expanded = expanded[:c.maxPages]
-				}
-				filtered := scopeFilterExpansion(c.scope, seed, expanded)
-				if c.opts.SitemapOnly {
-					seeds = filtered // seed itself excluded unless the sitemap lists it
-				} else {
-					seeds = append(seeds, filtered...)
-				}
-			}
+		if !isHTTP(seed) || c.opts.NoSitemap {
+			queue = append(queue, seed)
+			continue
 		}
-		queue = append(queue, seeds...)
+		// Expand the seed through the sitemap (page URLs, capped at
+		// maxPages — per seed; the pump enforces the global budget)
+		// instead of enqueuing raw sitemap-XML URLs, scoped against THIS
+		// seed. In normal mode expansion NEVER fails the crawl: warn and
+		// proceed seed-only. In sitemap-only mode the expansion IS the
+		// frontier, so an expansion error is fatal (there is no seed-only
+		// fallback — the seed URL is explicitly excluded from the contract).
+		expanded, _, serr := ListSitemapURLs(ctx, c.static, seed)
+		if serr != nil {
+			if c.opts.SitemapOnly {
+				return fmt.Errorf("crawl: sitemap-only: %w", serr)
+			}
+			fmt.Fprintf(os.Stderr, "crawl: sitemap expansion: %v; continuing seed-only\n", serr)
+			queue = append(queue, seed)
+			continue
+		}
+		if len(expanded) > c.maxPages {
+			expanded = expanded[:c.maxPages]
+		}
+		filtered := scopeFilterExpansion(c.scope, seed, expanded)
+		if !c.opts.SitemapOnly { // the seed itself: excluded in sitemap-only mode unless the sitemap lists it
+			queue = append(queue, seed)
+		}
+		expansions = append(expansions, filtered...)
 	}
+	queue = append(queue, expansions...)
 	if len(blocked) > 0 && len(blocked) == len(all) {
 		if ferr := c.db.FinishRun(c.runID, 0, 0, "robots_blocked"); ferr != nil {
 			fmt.Fprintf(os.Stderr, "warning: finish run: %v\n", ferr)
