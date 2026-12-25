@@ -251,6 +251,10 @@ func resolveCDP(o Options) string {
 // Run fetches, cleans, and optionally extracts one URL. An extraction
 // failure after a clean fetch returns the page (no Record) with the error
 // (QA S9); a fetch or clean failure returns an empty Result (its RunID set).
+// A page that cleans but fails the quality gate returns a bare Result —
+// URL and FinalURL, plus the ranked endpoints when SuggestAPI is set —
+// beside a *clean.QualityError, so a caller that checks err first can still
+// name the API behind a thin or blocked page.
 func Run(ctx context.Context, d Deps, rawURL string, o Options) (Result, error) {
 	return runAs(ctx, d, rawURL, o, "scrape")
 }
