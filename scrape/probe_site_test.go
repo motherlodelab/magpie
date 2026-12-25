@@ -146,8 +146,8 @@ func TestProbe_RobotsSitemap(t *testing.T) {
 		if got := *reqs; len(got) != 3 || got[2] != "GET /sitemap-index.xml" {
 			t.Errorf("requests = %v, want the declared sitemap and nothing else", got)
 		}
-		if raw, _ := json.Marshal(r.Sitemap); strings.Contains(string(raw), "truncated") {
-			t.Errorf("small sitemap json = %s, want no truncated key", raw)
+		if raw, merr := json.Marshal(r.Sitemap); merr != nil || strings.Contains(string(raw), "truncated") {
+			t.Errorf("small sitemap json = %s (%v), want no truncated key", raw, merr)
 		}
 	})
 	t.Run("huge sitemap is capped like map", func(t *testing.T) {
