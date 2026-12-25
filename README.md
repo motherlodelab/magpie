@@ -533,7 +533,7 @@ cat stores.txt | magpie crawl --seeds-file - --corpus --max-pages 20000
 | `--path-prefix` | e.g. `/docs` | Only follow links under this prefix |
 | `--include` / `--exclude` | URL globs (`**` crosses `/`, `*` stays in one segment) | Scope filter; exclude wins |
 | `--no-sitemap` | flag | Skip sitemap seed expansion |
-| `--sitemap-only` | flag | Frontier = sitemap URLs only: no seed enqueue, no link-following; zero in-scope URLs exits 3; contradicts `--no-sitemap` (exit 2). With `--seeds-file`, a store whose sitemap errors is skipped with a warning (the run fails with exit 3 only when every store comes up empty) |
+| `--sitemap-only` | flag | Frontier = sitemap URLs only: no seed enqueue, no link-following; zero in-scope URLs exits 3; contradicts `--no-sitemap` (exit 2). With two or more seeds in `--seeds-file`, a store whose sitemap errors is skipped with a warning (the run fails with exit 3 only when every store comes up empty; a one-line file keeps the single-seed fatal error) |
 | `--auto-throttle` | flag | Adaptive per-host pacing: delay ×2 on 429/5xx (cap 60s, `Retry-After` wins up to 5m), decay ×¾ on success toward the configured rate / crawl-delay floor (static fetch path only) |
 | `--ignore-robots` | flag | Fetch despite robots.txt (prints a warning) |
 | `--browser` | fingerprint (see scrape) | TLS impersonation for all fetches |
