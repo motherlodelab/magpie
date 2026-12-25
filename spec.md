@@ -894,10 +894,16 @@ additive-omitempty fields) except the hidden-text strip, which changes
   branch bypasses `Report` (rare path, acceptable).
 - **`crawl --sitemap-only` (MCP `sitemap_only`):** frontier = scope-filtered
   sitemap URLs only — no seed enqueue (the seed is fetched only if the
-  sitemap lists it), no link-following. `maxPages` caps and scope filters
+  sitemap lists it), no link-following; with several `--seeds-file` seeds
+  the per-seed expansions are interleaved round-robin (each store's list
+  keeps its own order). `maxPages` caps and scope filters
   apply unchanged. Zero in-scope URLs → typed `ErrSitemapOnlyEmpty` →
   **exit 3** (documented contract; never a silent 0-page success), and an
-  expansion error is fatal in this mode (there is no seed-only fallback).
+  expansion error is fatal in this mode (there is no seed-only fallback) —
+  except with two or more seeds from `--seeds-file`, where a per-seed
+  expansion error warns and skips that seed (an interruption is still an
+  interruption, not a skip) and the run fails with `ErrSitemapOnlyEmpty`
+  only when no seed lists anything.
   `--sitemap-only --no-sitemap` is contradictory → **exit 2** at both edges
   (one `crawl.ValidateSitemapOnly` predicate shared by CLI and MCP).
 - **`--cdp-url` / `MAGPIE_CDP_URL` (MCP `cdp_url`):** drive a remote or

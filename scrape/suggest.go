@@ -28,6 +28,9 @@ type EndpointSuggestion struct {
 	Keys []string `json:"keys,omitempty"`
 	// Reasons name every point earned, in scoring order.
 	Reasons []string `json:"reasons,omitempty"`
+	// Truncated marks a suggestion scored on the parsed prefix of a body
+	// the collector cut at its 64 KiB cap: Items is then a lower bound.
+	Truncated bool `json:"truncated,omitempty"`
 }
 
 const (
@@ -55,9 +58,11 @@ var suggestDenylist = []string{
 // page's URL and returns at most max candidates, best first.
 //
 // Scoring, one line each:
-//   - skip: status outside 2xx, empty body, body that fails json.Valid,
-//     denylisted host, top-level scalar JSON, and a cross-host capture
-//     without a path hint;
+//   - skip: status outside 2xx, empty body, a body that fails json.Valid
+//     (unless the collector truncated it — then it is scored on its parsed
+//     prefix, complete elements only, and tagged truncated; skipped again
+//     when the prefix proves no array-of-objects shape), denylisted host,
+//     top-level scalar JSON, and a cross-host capture without a path hint;
 //   - +3: a top-level array with ≥1 object, or a top-level object with a
 //     field that is such an array (the {data: [...], next: ...} envelope;
 //     the first such field in document order). Any other array or object: 0;
@@ -100,7 +105,7 @@ func SuggestEndpoints(targetURL string, caps []fetch.XHRCapture, max int) []Endp
 // scoreCapture applies the skip rules and the point table to one capture;
 // ok is false when the capture is skipped.
 func scoreCapture(c fetch.XHRCapture, targetHost string) (EndpointSuggestion, bool) {
-	if c.Status < 200 || c.Status > 299 || c.Body == "" || !json.Valid([]byte(c.Body)) {
+	if c.Status < 200 || c.Status > 299 || c.Body == "" {
 		return EndpointSuggestion{}, false
 	}
 	u, err := url.Parse(c.URL)
@@ -112,7 +117,22 @@ func scoreCapture(c fetch.XHRCapture, targetHost string) (EndpointSuggestion, bo
 	}) {
 		return EndpointSuggestion{}, false
 	}
-	shape, items, keys, reason, ok := jsonShape(c.Body)
+	var (
+		shape, items int
+		keys         []string
+		reason       string
+		ok           bool
+	)
+	if c.Truncated {
+		// Cut at the capture cap: the big list APIs are exactly the ones
+		// worth naming, so score what arrived instead of dropping it.
+		shape, items, keys, reason, ok = prefixShape(c.Body)
+	} else {
+		if !json.Valid([]byte(c.Body)) {
+			return EndpointSuggestion{}, false
+		}
+		shape, items, keys, reason, ok = jsonShape(c.Body)
+	}
 	if !ok {
 		return EndpointSuggestion{}, false
 	}
@@ -121,7 +141,7 @@ func scoreCapture(c fetch.XHRCapture, targetHost string) (EndpointSuggestion, bo
 	if !sameHost && hint == "" {
 		return EndpointSuggestion{}, false // cross-host: eligible only with a path hint
 	}
-	s := EndpointSuggestion{URL: c.URL, Score: shape, Items: items, Keys: keys}
+	s := EndpointSuggestion{URL: c.URL, Score: shape, Items: items, Keys: keys, Truncated: c.Truncated}
 	if reason != "" {
 		s.Reasons = append(s.Reasons, reason)
 	}
@@ -228,6 +248,52 @@ func jsonShape(body string) (points, items int, keys []string, reason string, ok
 	return 0, 0, nil, "", false
 }
 
+// prefixShape scores the parsed prefix of a truncated body with the same
+// two shapes jsonShape awards: a top-level array with ≥1 object, or an
+// object with such a field (envelope). Only COMPLETE elements count, so
+// items is a lower bound; the stream ending mid-element is the expected
+// stop, not a failure. ok is false when the prefix proved no such shape —
+// a truncated body is never scored on a guess.
+func prefixShape(body string) (points, items int, keys []string, reason string, ok bool) {
+	w := jsonWalker{dec: json.NewDecoder(strings.NewReader(body))}
+	w.dec.UseNumber()
+	tok := w.token()
+	if w.err != nil {
+		return 0, 0, nil, "", false
+	}
+	delim, isDelim := tok.(json.Delim)
+	switch {
+	case !isDelim:
+		return 0, 0, nil, "", false // scalar document
+	case delim == '[':
+		items, keys, hasObj := w.prefixArray()
+		if !hasObj {
+			return 0, 0, nil, "", false
+		}
+		return 3, items, keys, fmt.Sprintf("array of ≥%d objects (truncated)", items), true
+	case delim == '{':
+		for w.err == nil && w.dec.More() {
+			key, _ := w.token().(string)
+			val := w.token()
+			if w.err != nil {
+				break
+			}
+			if d, isDelim := val.(json.Delim); isDelim && d == '[' {
+				n, ks, hasObj := w.prefixArray()
+				if hasObj && reason == "" {
+					points, items, keys = 3, n, ks
+					reason = fmt.Sprintf("envelope %s[] (truncated, ≥%d objects)", key, n)
+				}
+				continue
+			}
+			w.consumeRest(val)
+		}
+		// A truncated envelope without a qualifying field proved nothing.
+		return points, items, keys, reason, reason != ""
+	}
+	return 0, 0, nil, "", false
+}
+
 // jsonWalker reads a JSON document token by token. Document order is the
 // point: decoding into map[string]any would sort every object's keys, and
 // the suggestion reports the first object's keys as written. err is the
@@ -269,6 +335,54 @@ func (w *jsonWalker) arrayStats() (items int, keys []string, hasObject bool) {
 // objectKeys consumes an object whose '{' was read and returns its keys
 // in document order, capped at suggestMaxKeys.
 func (w *jsonWalker) objectKeys() []string {
+	var keys []string
+	for w.err == nil && w.dec.More() {
+		key, _ := w.token().(string)
+		keys = append(keys, key)
+		w.consumeRest(w.token())
+	}
+	w.token() // closing brace
+	return keys[:min(len(keys), suggestMaxKeys)]
+}
+
+// prefixArray consumes an array whose '[' was read, counting COMPLETE
+// elements only (items is a lower bound on the real array) and taking the
+// keys of the first complete object. Stops where the stream ends; an
+// element cut mid-way is not counted.
+func (w *jsonWalker) prefixArray() (items int, keys []string, hasObject bool) {
+	for w.err == nil && w.dec.More() {
+		tok := w.token()
+		if w.err != nil {
+			break
+		}
+		if d, isDelim := tok.(json.Delim); isDelim && d == '{' {
+			ks := w.prefixObjectKeys()
+			if w.err != nil {
+				break
+			}
+			items++
+			hasObject = true
+			if keys == nil {
+				keys = ks
+			}
+			continue
+		}
+		w.consumeRest(tok)
+		if w.err != nil {
+			break
+		}
+		items++
+	}
+	if w.err == nil {
+		w.token() // closing bracket: a complete inner array lets the envelope walk continue
+	}
+	return items, keys, hasObject
+}
+
+// prefixObjectKeys consumes an object whose '{' was read and returns its
+// keys in document order (capped); err is set when the object was cut
+// before its closing brace, so the caller does not count it.
+func (w *jsonWalker) prefixObjectKeys() []string {
 	var keys []string
 	for w.err == nil && w.dec.More() {
 		key, _ := w.token().(string)

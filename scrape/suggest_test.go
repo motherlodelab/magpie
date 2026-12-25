@@ -143,9 +143,10 @@ func contains(list []string, s string) bool {
 }
 
 // TestSuggestEndpoints_Skips — the skip rules: non-2xx, empty body, a
-// body that is not valid JSON (a 64 KiB-truncated capture included), and
-// top-level scalar JSON. Every row alone → nil; the vacuity guard is the
-// Scoring table (the same shapes on a 200 are returned).
+// body that is not valid JSON (Truncated unset — a capture the collector
+// actually truncated is scored on its prefix: TestSuggestEndpoints_Truncated),
+// and top-level scalar JSON. Every row alone → nil; the vacuity guard is
+// the Scoring table (the same shapes on a 200 are returned).
 func TestSuggestEndpoints_Skips(t *testing.T) {
 	t.Parallel()
 	arr := itemsJSON(2, 0)
@@ -159,7 +160,7 @@ func TestSuggestEndpoints_Skips(t *testing.T) {
 		{"status 0", jsonCap("https://shop.example/api/x", arr, 0)},
 		{"empty body", jsonCap("https://shop.example/api/x", "", 200)},
 		{"invalid json", jsonCap("https://shop.example/api/x", `{"a":`, 200)},
-		{"truncated body", jsonCap("https://shop.example/api/x", strings.Repeat(`{"a":[1,2,`, 5000), 200)},
+		{"invalid body over 64 KiB, Truncated unset", jsonCap("https://shop.example/api/x", strings.Repeat(`{"a":[1,2,`, 5000), 200)},
 		{"scalar string", jsonCap("https://shop.example/api/x", `"x"`, 200)},
 		{"scalar number", jsonCap("https://shop.example/api/x", `7`, 200)},
 		{"scalar bool", jsonCap("https://shop.example/api/x", `true`, 200)},
@@ -172,6 +173,71 @@ func TestSuggestEndpoints_Skips(t *testing.T) {
 				t.Errorf("got %+v, want nil (skipped)", got)
 			}
 		})
+	}
+}
+
+// TestSuggestEndpoints_Truncated — a capture the collector cut at the
+// 64 KiB cap (Truncated set) is scored on its parsed prefix: COMPLETE
+// elements only (items is a lower bound), keys from the first complete
+// object, tagged truncated. A truncated body with no complete object
+// element is still skipped — the prefix proved no data shape. The
+// non-truncated invalid pin lives in TestSuggestEndpoints_Skips.
+func TestSuggestEndpoints_Truncated(t *testing.T) {
+	t.Parallel()
+	full := itemsJSON(60, 0)
+	cut := full[:strings.Index(full, `{"id":41`)] // 40 complete elements, cut before the 41st
+	got := scrape.SuggestEndpoints(suggestTarget, []fetch.XHRCapture{{URL: "https://shop.example/api/items", Status: 200, Body: cut, Truncated: true}}, 5)
+	want := []scrape.EndpointSuggestion{{URL: "https://shop.example/api/items", Score: 7, Items: 40,
+		Keys: []string{"id", "name"}, Truncated: true,
+		Reasons: []string{"array of ≥40 objects (truncated)", "same host", "path hint /api", "body >= 512 B"}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("truncated array = %+v, want %+v", got, want)
+	}
+	got = scrape.SuggestEndpoints(suggestTarget, []fetch.XHRCapture{{URL: "https://shop.example/api/v2/list", Status: 200,
+		Body: `{"data":[{"id":1,"title":"a"},{"id":2,"title":"b"},{"id":3,"ti`, Truncated: true}}, 5)
+	want = []scrape.EndpointSuggestion{{URL: "https://shop.example/api/v2/list", Score: 6, Items: 2,
+		Keys: []string{"id", "title"}, Truncated: true,
+		Reasons: []string{"envelope data[] (truncated, ≥2 objects)", "same host", "path hint /api"}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("truncated envelope = %+v, want %+v", got, want)
+	}
+	// A COMPLETE array before the data array (errors[], ids[]) must not end
+	// the envelope walk: prefixArray consumes its closing bracket so the
+	// walk reaches the next field.
+	for _, tc := range []struct {
+		name, body, reason string
+		items              int
+	}{
+		{"empty sibling array", `{"errors":[], "data":[{"id":1},{"id":2},{"id`, "envelope data[] (truncated, ≥2 objects)", 2},
+		{"scalar sibling array", `{"ids":[1,2,3],"data":[{"id":1},{"id`, "envelope data[] (truncated, ≥1 objects)", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := scrape.SuggestEndpoints(suggestTarget, []fetch.XHRCapture{{URL: "https://shop.example/api/v2/list", Status: 200, Body: tc.body, Truncated: true}}, 5)
+			want := []scrape.EndpointSuggestion{{URL: "https://shop.example/api/v2/list", Score: 6, Items: tc.items,
+				Keys: []string{"id"}, Truncated: true,
+				Reasons: []string{tc.reason, "same host", "path hint /api"}}}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("truncated envelope after a complete sibling array = %+v, want %+v", got, want)
+			}
+		})
+	}
+	for _, tc := range []struct{ name, body string }{
+		{"no complete element", `[{"id":1,"na`},
+		{"scalars only", `[1,2,`},
+		{"object without an array", `{"a":1,"b":{"c"`},
+		{"empty cut", `[`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := scrape.SuggestEndpoints(suggestTarget, []fetch.XHRCapture{{URL: "https://shop.example/api/x", Status: 200, Body: tc.body, Truncated: true}}, 5); got != nil {
+				t.Errorf("got %+v, want nil (no proven shape)", got)
+			}
+		})
+	}
+	// The same cut body WITHOUT the collector's flag is an invalid body: skipped.
+	if got := scrape.SuggestEndpoints(suggestTarget, []fetch.XHRCapture{{URL: "https://shop.example/api/items", Status: 200, Body: cut}}, 5); got != nil {
+		t.Errorf("cut body without Truncated = %+v, want nil", got)
 	}
 }
 

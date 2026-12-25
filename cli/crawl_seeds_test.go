@@ -186,7 +186,7 @@ func TestCrawl_SeedsFilePlusArgExit2(t *testing.T) {
 	var err error
 	_, stderr := captureOutput(t, func() {
 		root.SetArgs([]string{"crawl", base + "/a", "--seeds-file", locked, "--corpus"})
-		err = root.Execute()
+		_, err = executeFor(root)
 	})
 	if codeOf(err) != 2 {
 		t.Fatalf("exit = %d (err=%v), want 2", codeOf(err), err)

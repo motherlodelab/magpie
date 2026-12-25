@@ -210,7 +210,7 @@ magpie scrape https://example.com/app --suggest-api --page-format json   # list 
 | `--action` | DSL line (repeatable, see [Actions DSL](#actions-dsl)) | Browser interaction executed by rod before capture |
 | `--actions` | path | Action file: one action per line, `#` comments (file lines run first) |
 | `--capture-xhr` | Go regexp (repeatable) | Capture XHR/fetch response bodies the page loads into the `xhr` envelope array (caps: 50 × 64 KiB, truncated past cap; browser rendering only) |
-| `--suggest-api` | flag | Rank the XHR/fetch JSON responses the page loads and list the top 5 API endpoint candidates in the `suggested_api` envelope key (same 50 × 64 KiB capture caps — a JSON API response over 64 KiB is truncated and not suggested; browser rendering only) |
+| `--suggest-api` | flag | Rank the XHR/fetch JSON responses the page loads and list the top 5 API endpoint candidates in the `suggested_api` envelope key (same 50 × 64 KiB capture caps — a JSON API response over the 64 KiB capture cap is scored on its parsed prefix and tagged `truncated`; browser rendering only; when the page itself fails the quality gate (exit 8) the suggestions are still printed, to stderr) |
 | `--cdp-url` | `ws://`, `wss://`, `http(s)://` endpoint | Drive a remote/already-running browser over CDP instead of launching one (no local download; overrides `MAGPIE_CDP_URL`; userinfo is redacted from errors) |
 | `--lang` | e.g. `fr-CA,fr;q=0.9` | Accept-Language header value (overrides the profile bundle; no control characters) |
 | `--provider` / `--model` | see [Providers](#providers) | LLM provider + model for `--schema` extraction |
@@ -421,7 +421,8 @@ JS score, embedded data islands (JSON-LD, `__NEXT_DATA__`, `__NUXT__`),
 `og:*` metadata, matching zero-LLM verticals, robots.txt, sitemap,
 selectors cached for the domain, then the recommendation and a
 copy-pasteable `command:`. Strategies: `vertical` (a typed extractor
-handles the URL), `api` (the URL already returns JSON), `static`
+handles the URL — and wins even over a bot challenge or a blocked page,
+which then ride along as `alternatives`), `api` (the URL already returns JSON), `static`
 (server-rendered HTML, or the content sits in an embedded data island —
 `--render static` skips a needless browser launch), `browser` (bot
 challenge, blocked or empty page, or a JS-rendered shell), `schema`
@@ -486,7 +487,7 @@ only; no browser rendering.
 | Flag | Values / default | Action |
 | :-- | :-- | :-- |
 | `--limit` | int (default 250) | Products per page, 1..250 (Shopify's per-page ceiling) |
-| `--max-pages` | int (default 50) | Page cap per store |
+| `--max-pages` | int (default 50) | Page cap per store; a walk stopped here says so on stderr |
 | `--format` | `jsonl\|json` (default jsonl) | One record per line, or one array |
 | `--out` | path (default stdout) | Write records to a file |
 | `--browser` | fingerprint (see scrape) | TLS impersonation for every request |
@@ -496,7 +497,9 @@ One small JSON request per 250 products; the walk ends on the first
 short or empty page, or at `--max-pages` (a catalog that is an exact
 multiple of `--limit` costs one extra, empty request). The summary line
 goes to stderr — `shopify: N products, P pages, store HOST`, where `P`
-is the requests actually made. JSONL streams, so a run that fails
+is the requests actually made, followed by `shopify: --max-pages N
+reached; the catalog may have more pages — raise --max-pages to continue`
+when the cap ended the walk. JSONL streams, so a run that fails
 part-way keeps the records it already wrote. A store with no catalog
 (`/products.json` is a 404, or the site is not a Shopify store) exits 3.
 
@@ -522,7 +525,7 @@ cat stores.txt | magpie crawl --seeds-file - --corpus --max-pages 20000
 | `--seeds-file` | path (`-` = stdin) | Multi-store run: one absolute http(s) URL per line, replacing `<url>` (mutually exclusive with it and with `--status`); no line-count cap. On `--resume`, read only so the multi-seed budget warning stays active (seeds are never re-fetched) |
 | `--format` | `jsonl\|json\|csv\|sqlite` (default jsonl) | Output shape |
 | `--out` | path (default stdout) | Write records to a file |
-| `--max-pages` | int (default 100) | Max pages to claim/fetch — the **global** budget across every `--seeds-file` seed; in the default mode seeds are claimed before sitemap expansions (not in `--sitemap-only`, where the seed itself is never enqueued), and a multi-seed run cut short says so on stderr (`--resume` continues the pending rows; pass the same `--seeds-file` so the warning stays active) |
+| `--max-pages` | int (default 100) | Max pages to claim/fetch — the **global** budget across every `--seeds-file` seed; in the default mode seeds are claimed before sitemap expansions (in `--sitemap-only` the seed itself is never enqueued), expansions are interleaved round-robin across stores, and a multi-seed run cut short says so on stderr (`--resume` continues the pending rows; pass the same `--seeds-file` so the warning stays active) |
 | `--max-depth` | int (default 3) | Max link depth from the seed |
 | `--concurrency` | int (default 8) | Fetch workers |
 | `--rate` | float (default 1) | Per-host requests/sec |
@@ -531,7 +534,7 @@ cat stores.txt | magpie crawl --seeds-file - --corpus --max-pages 20000
 | `--path-prefix` | e.g. `/docs` | Only follow links under this prefix |
 | `--include` / `--exclude` | URL globs (`**` crosses `/`, `*` stays in one segment) | Scope filter; exclude wins |
 | `--no-sitemap` | flag | Skip sitemap seed expansion |
-| `--sitemap-only` | flag | Frontier = sitemap URLs only: no seed enqueue, no link-following; zero in-scope URLs exits 3; contradicts `--no-sitemap` (exit 2) |
+| `--sitemap-only` | flag | Frontier = sitemap URLs only: no seed enqueue, no link-following; zero in-scope URLs exits 3; contradicts `--no-sitemap` (exit 2). With two or more seeds in `--seeds-file`, a store whose sitemap errors is skipped with a warning (the run fails with exit 3 only when every store comes up empty; a one-line file keeps the single-seed fatal error) |
 | `--auto-throttle` | flag | Adaptive per-host pacing: delay ×2 on 429/5xx (cap 60s, `Retry-After` wins up to 5m), decay ×¾ on success toward the configured rate / crawl-delay floor (static fetch path only) |
 | `--ignore-robots` | flag | Fetch despite robots.txt (prints a warning) |
 | `--browser` | fingerprint (see scrape) | TLS impersonation for all fetches |
@@ -552,9 +555,10 @@ a stderr warning** while the rest of the run proceeds (exit 5 only when
 another host — and `--max-pages` is the single page budget for the whole
 run, so raise it to the total you want across all stores. In the default
 mode seeds are enqueued before their sitemap expansions, so every store's
-front page is **claimed** before any store's sitemap is walked (not in
-`--sitemap-only`, where the seed itself is never enqueued and expansions
-still go store by store); when `--max-pages` cuts a multi-seed run short,
+front page is **claimed** before any store's sitemap is walked, and the
+expansions are interleaved round-robin across stores, so a run cut short
+by `--max-pages` spreads its budget evenly (in `--sitemap-only` the seed
+itself is never enqueued); when `--max-pages` cuts a multi-seed run short,
 magpie says so on stderr and `--resume <run_id>` continues the pending
 rows — pass the same `--seeds-file` on resume so the warning stays active
 (a single-URL `--resume` is a one-seed run and stays silent by design).

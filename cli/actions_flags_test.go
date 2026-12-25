@@ -230,7 +230,7 @@ func TestCrawlStatus(t *testing.T) {
 		var err error
 		_, stderr := captureOutput(t, func() {
 			root.SetArgs([]string{"crawl", "--status", "nope"})
-			err = root.Execute()
+			_, err = executeFor(root)
 		})
 		if codeOf(err) != 4 {
 			t.Fatalf("exit = %d (err=%v), want 4", codeOf(err), err)

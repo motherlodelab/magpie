@@ -183,7 +183,7 @@ func TestProbe_DispatchAgreement(t *testing.T) {
 	old := autoBrowser
 	t.Cleanup(func() { autoBrowser = old })
 
-	var strictB, jsonldOnlyB, browserEscalated, verticalProduced, apiAdvised int
+	var strictB, jsonldOnlyB, browserEscalated, verticalAdvised, verticalProduced, apiAdvised int
 	for _, fx := range dispatchFixtures(t) {
 		t.Run(fx.name, func(t *testing.T) {
 			body := fixture(t, fx.dir, fx.file)
@@ -217,6 +217,9 @@ func TestProbe_DispatchAgreement(t *testing.T) {
 			}
 			if res.Vertical != "" {
 				verticalProduced++
+			}
+			if rec.Strategy == "vertical" {
+				verticalAdvised++
 			}
 			if rec.Strategy == "api" {
 				apiAdvised++
@@ -260,7 +263,7 @@ func TestProbe_DispatchAgreement(t *testing.T) {
 		})
 	}
 	// Neither side of the ‖ may be dead, and the suite must have exercised the dispatches it exists for.
-	t.Logf("guards: strictB=%d jsonldOnlyB=%d browserEscalated=%d verticalProduced=%d apiAdvised=%d", strictB, jsonldOnlyB, browserEscalated, verticalProduced, apiAdvised)
+	t.Logf("guards: strictB=%d jsonldOnlyB=%d browserEscalated=%d verticalAdvised=%d verticalProduced=%d apiAdvised=%d", strictB, jsonldOnlyB, browserEscalated, verticalAdvised, verticalProduced, apiAdvised)
 	if strictB == 0 || jsonldOnlyB == 0 {
 		t.Errorf("assertion B is one-sided: strict branch hit %d, JSON-LD-only branch hit %d — both must be > 0", strictB, jsonldOnlyB)
 	}
@@ -269,6 +272,9 @@ func TestProbe_DispatchAgreement(t *testing.T) {
 	}
 	if verticalProduced == 0 {
 		t.Errorf("no fixture produced a vertical record through Run — the vertical agreement is vacuous")
+	}
+	if verticalAdvised != verticalProduced {
+		t.Errorf("vertical agreement is one-sided: advised %d, produced %d — the per-fixture Fatalfs above should have named the fixture", verticalAdvised, verticalProduced)
 	}
 	if apiAdvised == 0 {
 		t.Errorf("no fixture was advised api — the api assertion is vacuous")

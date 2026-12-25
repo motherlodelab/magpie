@@ -84,7 +84,7 @@ func newCrawlCmd() *cobra.Command {
 	cmd.Flags().StringVar(&schema, "schema", "", "JSON Schema: file path (yaml/json) or a schema-library name (see `magpie schema`; required unless --corpus)")
 	cmd.Flags().BoolVar(&corpus, "corpus", false, "schema-less corpus mode: one {url,title,depth,markdown} JSONL record per page with cleaned main-content text; zero LLM calls, no API key (jsonl only; mutually exclusive with --schema)")
 	cmd.Flags().StringVar(&format, "format", "jsonl", "jsonl|json|csv|sqlite")
-	cmd.Flags().StringVar(&out, "out", "", "output path (default stdout)")
+	cmd.Flags().StringVar(&out, "out", "", "output path (default stdout; jsonl/csv are created on the first record, so a run that writes no record leaves an existing file untouched; --format json still writes [] at the end)")
 	cmd.Flags().StringVar(&resume, "resume", "", "resume a checkpointed run_id")
 	cmd.Flags().IntVar(&maxPages, "max-pages", 100, "max pages to claim/fetch (counts pages that fed synthesis too); the global budget across all --seeds-file seeds")
 	cmd.Flags().IntVar(&maxDepth, "max-depth", 3, "max link depth from seed")

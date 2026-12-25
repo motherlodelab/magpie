@@ -9,8 +9,10 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/fetch"
 )
 
@@ -31,6 +33,13 @@ func suggestCaptures() []fetch.XHRCapture {
 // way the rod path's drain would deliver them. Returns the call log.
 func stubForcedBrowser(t *testing.T, caps []fetch.XHRCapture) *[]Options {
 	t.Helper()
+	return stubForcedBrowserPage(t, localSearchPage, caps)
+}
+
+// stubForcedBrowserPage is stubForcedBrowser with the rendered page chosen
+// by the test.
+func stubForcedBrowserPage(t *testing.T, html string, caps []fetch.XHRCapture) *[]Options {
+	t.Helper()
 	old := fetchBrowserChecked
 	t.Cleanup(func() { fetchBrowserChecked = old })
 	var seen []Options
@@ -41,7 +50,7 @@ func stubForcedBrowser(t *testing.T, caps []fetch.XHRCapture) *[]Options {
 		seen = append(seen, o)
 		return &fetch.FetchResponse{
 			URL: rawURL, FinalURL: rawURL, StatusCode: 200,
-			HTML: []byte(localSearchPage), Headers: http.Header{}, XHR: caps,
+			HTML: []byte(html), Headers: http.Header{}, XHR: caps,
 		}, nil
 	}
 	return &seen
@@ -92,6 +101,51 @@ func TestRun_SuggestOnly(t *testing.T) {
 	}
 	if len(res.SuggestedEndpoints) != 2 || res.SuggestedEndpoints[0].Items != 2 {
 		t.Errorf("suggestions = %+v, want the item counts off the drain", res.SuggestedEndpoints)
+	}
+}
+
+// suggestThinShell is a rendered SPA that fails the quality gate: its
+// catalog sits in a <template> and the visible text is one word, so Clean
+// finds no main content and classifies the page empty (exit 8) — the
+// blocked/thin page discovery exists for.
+var suggestThinShell = `<html><head><title>Acme</title></head><body><div id="root"></div><noscript>Loading</noscript><template>` +
+	strings.Repeat(`<option>lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor</option>`, 6) +
+	`</template></body></html>`
+
+// TestRun_SuggestSurvivesQualityGate — a page that fails the quality gate
+// (exit 8) must not discard the drain: discovery is for exactly those
+// pages. The suggestions ride the Result returned alongside the
+// QualityError; XHR stays nil (bodies are never dumped on an error path).
+func TestRun_SuggestSurvivesQualityGate(t *testing.T) {
+	stubForcedBrowserPage(t, suggestThinShell, suggestCaptures())
+	res, err := Run(context.Background(), staticForbidden(t), suggestPageURL, Options{SuggestAPI: true})
+	var qe *clean.QualityError
+	if !errors.As(err, &qe) || qe.Issue != clean.IssueEmpty {
+		t.Fatalf("Run err = %v, want the empty-page QualityError (exit 8)", err)
+	}
+	want := []string{"https://spa.example/api/items", "https://spa.example/api/stock"}
+	if got := suggestionURLs(res); !reflect.DeepEqual(got, want) {
+		t.Errorf("suggestions alongside the QualityError = %v, want %v", got, want)
+	}
+	if res.XHR != nil {
+		t.Errorf("XHR = %+v, want nil on the error path", res.XHR)
+	}
+}
+
+// TestRun_QualityGateWithoutSuggestFlag — the guard: the same thin page
+// without the flag is the same QualityError with nothing attached.
+func TestRun_QualityGateWithoutSuggestFlag(t *testing.T) {
+	stubForcedBrowser(t, nil) // must not be called
+	d := Deps{DB: localSearchDB(t), Fetcher: capturingFetcher{fn: func(_ context.Context, req fetch.FetchRequest) (*fetch.FetchResponse, error) {
+		return &fetch.FetchResponse{URL: req.URL, FinalURL: req.URL, StatusCode: 200, HTML: []byte(suggestThinShell), Headers: http.Header{}}, nil
+	}}}
+	res, err := Run(context.Background(), d, suggestPageURL, Options{Render: "static"})
+	var qe *clean.QualityError
+	if !errors.As(err, &qe) || qe.Issue != clean.IssueEmpty {
+		t.Fatalf("Run err = %v, want the empty-page QualityError", err)
+	}
+	if res.SuggestedEndpoints != nil {
+		t.Errorf("SuggestedEndpoints = %+v, want nil without the flag", res.SuggestedEndpoints)
 	}
 }
 

@@ -3,8 +3,12 @@ package crawl
 import (
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,18 +22,88 @@ import (
 // (ponytail: a 100k-page --format json crawl holds all records in RAM —
 // ceiling = large crawls must use jsonl).
 type writer struct {
-	format   string
-	corpus   bool
-	out      *os.File
-	enc      *json.Encoder
-	csvW     *csv.Writer
-	cols     []string
-	header   bool
-	buf      []any
-	db       *store.DB
-	runID    string
-	n        int
-	closeOut bool
+	format string
+	corpus bool
+	out    io.Writer // os.Stdout, or a *lazyOut for --out
+	enc    *json.Encoder
+	csvW   *csv.Writer
+	cols   []string
+	header bool
+	buf    []any
+	db     *store.DB
+	runID  string
+	n      int
+}
+
+// lazyOut is --out: created on the first write, never before. A run that
+// ends without a record leaves a pre-existing file untouched and creates
+// nothing (robots aborts, no-catalog, transport failures used to wipe it).
+// The path is still validated at construction — parent directory present
+// and writable (probed by creating and removing a temp file), an existing
+// regular-file target writable — so a bad --out fails before the first
+// page fetch, exactly as the eager os.Create did. Non-regular targets
+// (/dev/null from MCP, FIFOs) are not probed; the first write owns them.
+type lazyOut struct {
+	path string
+	f    *os.File
+}
+
+func newLazyOut(path string) (*lazyOut, error) {
+	fi, err := os.Stat(path)
+	switch {
+	case err == nil && fi.IsDir():
+		return nil, fmt.Errorf("crawl: create out: open %s: is a directory", path)
+	case err == nil:
+		// Writable now, without truncating: a read-only target fails here,
+		// before the first page fetch, not on the first record. Regular
+		// files only — opening a FIFO blocks until a reader attaches.
+		if fi.Mode().IsRegular() {
+			f, oerr := os.OpenFile(path, os.O_WRONLY, 0)
+			if oerr != nil {
+				return nil, fmt.Errorf("crawl: create out: %w", oerr)
+			}
+			_ = f.Close() //nolint:errcheck // probe only; nothing was written
+		}
+	case errors.Is(err, fs.ErrNotExist):
+		dir := filepath.Dir(path)
+		di, derr := os.Stat(dir)
+		switch {
+		case derr != nil:
+			return nil, fmt.Errorf("crawl: create out: %w", derr)
+		case !di.IsDir():
+			return nil, fmt.Errorf("crawl: create out: %s: not a directory", dir)
+		}
+		// Prove the directory is writable now (mode bits are not enough:
+		// ACLs, root, Windows) — the first record is too late to find out.
+		tf, terr := os.CreateTemp(dir, ".magpie-out-*")
+		if terr != nil {
+			return nil, fmt.Errorf("crawl: create out: %w", terr)
+		}
+		_ = tf.Close()           //nolint:errcheck // probe only; nothing was written
+		_ = os.Remove(tf.Name()) //nolint:errcheck // probe only
+	default:
+		return nil, fmt.Errorf("crawl: create out: %w", err)
+	}
+	return &lazyOut{path: path}, nil
+}
+
+func (l *lazyOut) Write(p []byte) (int, error) {
+	if l.f == nil {
+		f, err := os.Create(l.path)
+		if err != nil {
+			return 0, err
+		}
+		l.f = f
+	}
+	return l.f.Write(p)
+}
+
+// close is a no-op when nothing was written: no file was created.
+func (l *lazyOut) close() error {
+	if l.f == nil {
+		return nil
+	}
+	return l.f.Close()
 }
 
 func newWriter(outPath, format string, sch *extract.Schema, db *store.DB, runID string, corpus bool) (*writer, error) {
@@ -37,12 +111,11 @@ func newWriter(outPath, format string, sch *extract.Schema, db *store.DB, runID 
 	if outPath == "" {
 		w.out = os.Stdout
 	} else {
-		f, err := os.Create(outPath)
+		lo, err := newLazyOut(outPath)
 		if err != nil {
-			return nil, fmt.Errorf("crawl: create out: %w", err)
+			return nil, err
 		}
-		w.out = f
-		w.closeOut = true
+		w.out = lo
 	}
 	switch format {
 	case "jsonl", "json":
@@ -187,10 +260,14 @@ func (w *writer) close() error {
 		if buf == nil {
 			buf = []any{}
 		}
-		err = w.enc.Encode(buf)
+		if err = w.enc.Encode(buf); err != nil {
+			err = fmt.Errorf("crawl: json encode: %w", err)
+		}
 	case "csv":
 		w.csvW.Flush()
-		err = w.csvW.Error()
+		if err = w.csvW.Error(); err != nil {
+			err = fmt.Errorf("crawl: csv write: %w", err)
+		}
 	}
 	if cerr := w.closeFile(); cerr != nil && err == nil {
 		err = cerr
@@ -206,14 +283,13 @@ func (w *writer) count() int {
 }
 
 func (w *writer) closeQuiet() {
-	if w.closeOut && w.out != nil {
-		_ = w.out.Close() //nolint:errcheck // error-path cleanup; close error unactionable
-	}
+	_ = w.closeFile() //nolint:errcheck // error-path cleanup; close error unactionable
 }
 
+// closeFile closes a *lazyOut (stdout is never closed here).
 func (w *writer) closeFile() error {
-	if w.closeOut && w.out != nil {
-		return w.out.Close()
+	if lo, ok := w.out.(*lazyOut); ok {
+		return lo.close()
 	}
 	return nil
 }

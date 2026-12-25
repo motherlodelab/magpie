@@ -430,7 +430,9 @@ func TestDoctor_CLICommandWiring(t *testing.T) {
 	root.SetOut(&stdout)
 	root.SetErr(&stderr)
 	root.SetArgs([]string{"--config", cfgPath, "--cache-db", dbPath, "doctor", "--json"})
-	err := root.Execute()
+	var err error
+	var edge string
+	_, edge = captureOutput(t, func() { _, err = executeFor(root) })
 	if codeOf(err) != 1 {
 		t.Fatalf("broken config exit code = %d (err=%v), want 1", codeOf(err), err)
 	}
@@ -438,7 +440,7 @@ func TestDoctor_CLICommandWiring(t *testing.T) {
 	if c := findCheck(t, checks, "config"); c.Status != "fail" {
 		t.Errorf("config check = %+v, want fail", c)
 	}
-	if stderr.Len() == 0 {
+	if edge == "" {
 		t.Error("expected error output on stderr when doctor fails")
 	}
 }

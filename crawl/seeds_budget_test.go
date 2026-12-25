@@ -88,3 +88,37 @@ func TestSeeds_CancelMidRunNoBudgetWarning(t *testing.T) {
 		t.Errorf("run row = %q (%v), want interrupted", r.Status, gerr)
 	}
 }
+
+// TestSeeds_DefaultModeInterruptIsNotASeedOnlyFallback — default mode: a
+// Stop that lands during a seed's sitemap fetch is an interruption (the
+// robots arm's QA B3 rule, as the --sitemap-only arm already does), never
+// "continuing seed-only" for a run that is being interrupted. Seed A's
+// real sitemap error still takes the fallback, exactly once — the guard
+// that the line exists and that the cancel, not A, ended the run.
+func TestSeeds_DefaultModeInterruptIsNotASeedOnlyFallback(t *testing.T) {
+	a := newBrokenSitemapOrigin(t, allowAllRobots, http.StatusInternalServerError)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	b := newCancelingSitemapOrigin(t, allowAllRobots, cancel)
+	db := openCrawlDB(t)
+	opts := Options{
+		Seeds: []string{a.srv.URL + "/", b.srv.URL + "/"}, MaxPages: 10, MaxDepth: 0, SameHost: true,
+		Schema: mustTestSchema(t), FetchWorkers: 2, Rate: 1000, Format: "jsonl", Out: filepath.Join(t.TempDir(), "r.jsonl"),
+		DB: db, Extractor: &fakeExtractor{script: map[string]map[string]any{"default": crawlTruth}}, RunID: "stopped-default",
+	}
+	var err error
+	stderr := captureStderr(t, func() { _, err = Run(ctx, opts) })
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled (an interruption, not a seed-only fallback)", err)
+	}
+	// Guards: both sitemaps were requested (the cancel lands during B's).
+	if a.count("/sitemap.xml") == 0 || b.count("/sitemap.xml") == 0 {
+		t.Fatal("both sitemaps must have been requested")
+	}
+	if n := strings.Count(stderr, "continuing seed-only"); n != 1 {
+		t.Errorf("stderr = %q, want exactly one seed-only fallback line (seed A's) — an interruption is not a fallback; got %d", stderr, n)
+	}
+	if r, gerr := db.GetRun("stopped-default"); gerr != nil || r.Status != "interrupted" {
+		t.Errorf("run row = %q (%v), want status interrupted", r.Status, gerr)
+	}
+}

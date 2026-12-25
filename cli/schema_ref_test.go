@@ -265,7 +265,7 @@ func TestSchemaRef_CallSites(t *testing.T) {
 			root := rootCmd()
 			root.SetArgs([]string{"cache", "heal", "--domain", host, "--schema", tc.schema, "--seed-url", srv + "/only", "--provider", "openai", "--model", "gpt-4o-mini"})
 			_, stderr := captureOutput(t, func() {
-				if err := root.Execute(); err == nil {
+				if _, err := executeFor(root); err == nil {
 					t.Errorf("heal --schema %s = nil error, want %q", tc.schema, tc.want)
 				}
 			})

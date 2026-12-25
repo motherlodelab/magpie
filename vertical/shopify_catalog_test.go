@@ -119,8 +119,8 @@ func shopifyProducts(n int) []map[string]any {
 }
 
 // runCatalog walks the fixture with the real StaticFetcher, collecting
-// every emitted record.
-func runCatalog(t *testing.T, s *catalogStore, opts vertical.CatalogOptions) ([]map[string]any, int, error) {
+// every emitted record; capped is Catalog's verdict on what ended the walk.
+func runCatalog(t *testing.T, s *catalogStore, opts vertical.CatalogOptions) ([]map[string]any, int, bool, error) {
 	t.Helper()
 	f, err := fetch.NewStaticFetcher()
 	if err != nil {
@@ -128,21 +128,21 @@ func runCatalog(t *testing.T, s *catalogStore, opts vertical.CatalogOptions) ([]
 	}
 	t.Cleanup(func() { _ = f.Close() }) //nolint:errcheck // end of test; close error unactionable
 	var recs []map[string]any
-	pages, err := vertical.Catalog(context.Background(), f, mustURL(t, s.srv.URL), opts, func(r map[string]any) error {
+	pages, capped, err := vertical.Catalog(context.Background(), f, mustURL(t, s.srv.URL), opts, func(r map[string]any) error {
 		recs = append(recs, r)
 		return nil
 	})
-	return recs, pages, err
+	return recs, pages, capped, err
 }
 
 func TestCatalog_PaginationShortPage(t *testing.T) {
 	s := newCatalogStore(t, shopifyProducts(3))
-	recs, pages, err := runCatalog(t, s, vertical.CatalogOptions{Limit: 2, MaxPages: 10})
+	recs, pages, capped, err := runCatalog(t, s, vertical.CatalogOptions{Limit: 2, MaxPages: 10})
 	if err != nil {
 		t.Fatalf("Catalog: %v", err)
 	}
-	if pages != 2 || len(recs) != 3 {
-		t.Errorf("pages/records = %d/%d, want 2/3 (stop on the short page)", pages, len(recs))
+	if pages != 2 || len(recs) != 3 || capped {
+		t.Errorf("pages/records/capped = %d/%d/%v, want 2/3/false (stop on the short page)", pages, len(recs), capped)
 	}
 	if n := s.hit("/products.json"); n != 2 {
 		t.Errorf("catalog requests = %d, want exactly 2", n)
@@ -156,12 +156,12 @@ func TestCatalog_PaginationShortPage(t *testing.T) {
 
 func TestCatalog_MaxPagesCap(t *testing.T) {
 	s := newCatalogStore(t, shopifyProducts(1000))
-	recs, pages, err := runCatalog(t, s, vertical.CatalogOptions{Limit: 250, MaxPages: 1})
+	recs, pages, capped, err := runCatalog(t, s, vertical.CatalogOptions{Limit: 250, MaxPages: 1})
 	if err != nil {
 		t.Fatalf("Catalog: %v", err)
 	}
-	if pages != 1 || len(recs) != 250 {
-		t.Errorf("pages/records = %d/%d, want 1/250 (the cap stops a full page)", pages, len(recs))
+	if pages != 1 || len(recs) != 250 || !capped {
+		t.Errorf("pages/records/capped = %d/%d/%v, want 1/250/true (the cap stops a full page)", pages, len(recs), capped)
 	}
 	if n := s.hit("/products.json"); n != 1 {
 		t.Errorf("catalog requests = %d, want exactly 1", n)
@@ -170,14 +170,14 @@ func TestCatalog_MaxPagesCap(t *testing.T) {
 
 func TestCatalog_EmptyPageStops(t *testing.T) {
 	s := newCatalogStore(t, shopifyProducts(3))
-	recs, pages, err := runCatalog(t, s, vertical.CatalogOptions{Limit: 3, MaxPages: 10})
+	recs, pages, capped, err := runCatalog(t, s, vertical.CatalogOptions{Limit: 3, MaxPages: 10})
 	if err != nil {
 		t.Fatalf("Catalog: %v", err)
 	}
 	// Page 1 is full (3 = limit), so page 2 is requested and comes back
 	// empty: that — not the cap — is what ends the walk.
-	if pages != 2 || len(recs) != 3 {
-		t.Errorf("pages/records = %d/%d, want 2/3 (stop on the empty page)", pages, len(recs))
+	if pages != 2 || len(recs) != 3 || capped {
+		t.Errorf("pages/records/capped = %d/%d/%v, want 2/3/false (stop on the empty page)", pages, len(recs), capped)
 	}
 	if n := s.hit("/products.json"); n != 2 {
 		t.Errorf("catalog requests = %d, want exactly 2", n)
@@ -190,7 +190,7 @@ func TestCatalog_NoCatalog404(t *testing.T) {
 		http.NotFound(w, r)
 		return page == 1
 	}
-	_, pages, err := runCatalog(t, s, vertical.CatalogOptions{Limit: 250, MaxPages: 5})
+	_, pages, _, err := runCatalog(t, s, vertical.CatalogOptions{Limit: 250, MaxPages: 5})
 	if !errors.Is(err, vertical.ErrNoCatalog) {
 		t.Fatalf("err = %v, want ErrNoCatalog (errors.Is)", err)
 	}
@@ -214,7 +214,7 @@ func TestCatalog_NoCatalogNonJSON(t *testing.T) {
 		_, _ = w.Write([]byte("<html><body><h1>Welcome</h1></body></html>")) //nolint:errcheck // httptest local
 		return page == 1
 	}
-	_, _, err := runCatalog(t, s, vertical.CatalogOptions{Limit: 250, MaxPages: 5})
+	_, _, _, err := runCatalog(t, s, vertical.CatalogOptions{Limit: 250, MaxPages: 5})
 	if !errors.Is(err, vertical.ErrNoCatalog) {
 		t.Fatalf("err = %v, want ErrNoCatalog for a 200 HTML body on page 1", err)
 	}
@@ -246,7 +246,7 @@ func TestCatalog_Page2TransportError(t *testing.T) {
 	} {
 		s := newCatalogStore(t, shopifyProducts(5))
 		s.fail = fail
-		recs, pages, err := runCatalog(t, s, vertical.CatalogOptions{Limit: 2, MaxPages: 10})
+		recs, pages, _, err := runCatalog(t, s, vertical.CatalogOptions{Limit: 2, MaxPages: 10})
 		if err == nil {
 			t.Fatalf("%s: nil error, want the transport/status failure", name)
 		}
@@ -286,7 +286,7 @@ func TestCatalog_StatusBeforeBody(t *testing.T) {
 			emptyCatalog(w)
 			return true
 		}
-		recs, pages, err := runCatalog(t, s, vertical.CatalogOptions{Limit: 2, MaxPages: 10})
+		recs, pages, _, err := runCatalog(t, s, vertical.CatalogOptions{Limit: 2, MaxPages: 10})
 		if err == nil {
 			t.Fatalf("%s: nil error with HTTP %d and an empty-array body", name, tc.status)
 		}
@@ -314,14 +314,14 @@ func TestCatalog_StatusBeforeBody(t *testing.T) {
 		emptyCatalog(w)
 		return true
 	}
-	if recs, pages, err := runCatalog(t, s, vertical.CatalogOptions{Limit: 2, MaxPages: 10}); err != nil || len(recs) != 2 || pages != 2 {
+	if recs, pages, _, err := runCatalog(t, s, vertical.CatalogOptions{Limit: 2, MaxPages: 10}); err != nil || len(recs) != 2 || pages != 2 {
 		t.Errorf("200 + empty array on page 2 = %d records/%d pages/%v, want 2/2/nil", len(recs), pages, err)
 	}
 }
 
 func TestCatalog_LimitAbove250(t *testing.T) {
 	s := newCatalogStore(t, shopifyProducts(3))
-	_, _, err := runCatalog(t, s, vertical.CatalogOptions{Limit: 251, MaxPages: 5})
+	_, _, _, err := runCatalog(t, s, vertical.CatalogOptions{Limit: 251, MaxPages: 5})
 	if err == nil || err.Error() != "vertical: shopify: limit above Shopify's 250 per page" {
 		t.Fatalf("err = %v, want the per-page ceiling error", err)
 	}
@@ -348,7 +348,7 @@ func TestCatalog_PriceCentsVsStringParity(t *testing.T) {
 		`"product_type":"Apparel","price":1999,"price_min":1999,"price_max":1999,` +
 		`"images":[{"src":"https://cdn.example/img1.jpg"},{"src":"https://cdn.example/img2.jpg"}],"variants":[{"id":1,"price":1999}]}`
 
-	catalogRecs, _, err := runCatalog(t, s, vertical.CatalogOptions{Limit: 250, MaxPages: 5})
+	catalogRecs, _, _, err := runCatalog(t, s, vertical.CatalogOptions{Limit: 250, MaxPages: 5})
 	if err != nil {
 		t.Fatalf("Catalog: %v", err)
 	}
@@ -390,7 +390,7 @@ func TestCatalog_PriceFallbacks(t *testing.T) {
 		// Variants present but with an unusable price: price_min still wins.
 		{"handle": "bad-variant", "title": "Bad Variant", "variants": []any{map[string]any{"price": ""}}, "price_min": "7.00"},
 	})
-	recs, _, err := runCatalog(t, s, vertical.CatalogOptions{Limit: 250, MaxPages: 5})
+	recs, _, _, err := runCatalog(t, s, vertical.CatalogOptions{Limit: 250, MaxPages: 5})
 	if err != nil {
 		t.Fatalf("Catalog: %v", err)
 	}
@@ -435,7 +435,7 @@ func TestCatalog_BulkRequestsPer250(t *testing.T) {
 		{499, 2}, // 250 + a short 249: stop, no third request
 	} {
 		s := newCatalogStore(t, shopifyProducts(tc.products))
-		recs, pages, err := runCatalog(t, s, vertical.CatalogOptions{Limit: 250, MaxPages: 50})
+		recs, pages, _, err := runCatalog(t, s, vertical.CatalogOptions{Limit: 250, MaxPages: 50})
 		if err != nil {
 			t.Fatalf("%d products: Catalog: %v", tc.products, err)
 		}
@@ -463,7 +463,7 @@ func TestCatalog_RejectsNonPositiveOptions(t *testing.T) {
 		"max-pages 0":  {Limit: 250, MaxPages: 0},
 		"max-pages -3": {Limit: 250, MaxPages: -3},
 	} {
-		if _, _, err := runCatalog(t, s, opts); err == nil {
+		if _, _, _, err := runCatalog(t, s, opts); err == nil {
 			t.Errorf("%s: nil error, want a validation failure", name)
 		}
 	}
