@@ -35,6 +35,7 @@ type fakeAgentFetcher struct {
 	mu     sync.Mutex
 	bodies map[string]fakeAgentResp
 	order  []string
+	reqs   []fetch.FetchRequest // every request, verbatim (headers etc. cross the seam)
 }
 
 type fakeAgentResp struct {
@@ -48,6 +49,7 @@ func (f *fakeAgentFetcher) Fetch(_ context.Context, req fetch.FetchRequest) (*fe
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.order = append(f.order, req.URL)
+	f.reqs = append(f.reqs, req)
 	best, bestLen := "", -1
 	for sub := range f.bodies {
 		key, anchored := sub, false
@@ -1380,5 +1382,51 @@ func TestCrawlSite_SitemapConflictToolError(t *testing.T) {
 	}
 	if !strings.Contains(string(text), "contradictory") {
 		t.Errorf("error %s missing the contradiction wording", text)
+	}
+}
+
+// TestMCP_ScrapeBrowserHeadersReachOptions: browser and headers were
+// advertised in scrape_url's schema and wired in handleScrape, yet the
+// hand-written ScrapeIn shadow never decoded them — an agent setting
+// either got a plain static fetch, silently (PR #78 review). Browser and
+// a malformed header are proven by the validator naming them pre-I/O; a
+// well-formed header by the fetcher receiving it, with a no-headers call
+// as the guard.
+func TestMCP_ScrapeBrowserHeadersReachOptions(t *testing.T) {
+	db := openMCPDB(t)
+	ff := &fakeAgentFetcher{bodies: map[string]fakeAgentResp{"https://x.example/": {body: agentHTML("X")}}}
+	cs := dialInMemory(t, magpiemcp.NewServer(agentDeps(db, &fakeExtractor{}, nil, ff)), nil)
+
+	// toolErrText is JSON-marshaled content, so match without quotes.
+	res := callTool(t, cs, "scrape_url", map[string]any{"url": "https://x.example/", "browser": "not-a-browser"}, "")
+	if text := toolErrText(t, res); !strings.Contains(text, "browser") || !strings.Contains(text, "not-a-browser") {
+		t.Errorf("browser: error %s, want the rejection naming the fingerprint (never reached scrape.Options?)", text)
+	}
+	res = callTool(t, cs, "scrape_url", map[string]any{"url": "https://x.example/", "headers": []string{"garbage"}}, "")
+	if text := toolErrText(t, res); !strings.Contains(text, "header 1 must be") {
+		t.Errorf("malformed header: error %s, want the rejection naming header 1 (never reached scrape.Options?)", text)
+	}
+	if len(ff.order) != 0 {
+		t.Fatalf("rejections made %d fetches, want 0 (pre-I/O)", len(ff.order))
+	}
+
+	res = callTool(t, cs, "scrape_url", map[string]any{"url": "https://x.example/", "headers": []string{"X-Test: 1"}}, "")
+	if res.IsError {
+		t.Fatalf("headers: %s", toolErrText(t, res))
+	}
+	res = callTool(t, cs, "scrape_url", map[string]any{"url": "https://x.example/"}, "")
+	if res.IsError {
+		t.Fatalf("no headers: %s", toolErrText(t, res))
+	}
+	ff.mu.Lock()
+	defer ff.mu.Unlock()
+	if len(ff.reqs) != 2 {
+		t.Fatalf("fetches = %d, want 2", len(ff.reqs))
+	}
+	if got := ff.reqs[0].Headers; len(got) != 1 || got[0] != "X-Test: 1" {
+		t.Errorf("headers reaching the fetcher = %q, want [\"X-Test: 1\"]", got)
+	}
+	if got := ff.reqs[1].Headers; len(got) != 0 {
+		t.Errorf("a call without headers sent %q (guard)", got)
 	}
 }
