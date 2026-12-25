@@ -183,7 +183,7 @@ func TestProbe_DispatchAgreement(t *testing.T) {
 	old := autoBrowser
 	t.Cleanup(func() { autoBrowser = old })
 
-	var strictB, jsonldOnlyB, browserEscalated, verticalProduced int
+	var strictB, jsonldOnlyB, browserEscalated, verticalProduced, apiAdvised int
 	for _, fx := range dispatchFixtures(t) {
 		t.Run(fx.name, func(t *testing.T) {
 			body := fixture(t, fx.dir, fx.file)
@@ -212,11 +212,14 @@ func TestProbe_DispatchAgreement(t *testing.T) {
 			res, runErr := Run(t.Context(), Deps{DB: db, Fetcher: f}, fx.url, Options{Vertical: "auto"})
 			ran := fmt.Sprintf("stub calls=%d err=%v result.Vertical=%q renderedEmpty=%v", calls, runErr, res.Vertical, res.Rendered == "")
 			t.Logf("strategy=%s reason=%q rule5-jsonld-only=%v | Run: %s", rec.Strategy, rec.Reason, rule5JSONLDOnly, ran)
-			if calls > 0 {
+			if calls > 0 && rec.Strategy == "browser" {
 				browserEscalated++
 			}
 			if res.Vertical != "" {
 				verticalProduced++
+			}
+			if rec.Strategy == "api" {
+				apiAdvised++
 			}
 
 			// strategy browser ⇒ (stub called ‖ challenge/quality error ‖ Rendered empty)
@@ -240,9 +243,13 @@ func TestProbe_DispatchAgreement(t *testing.T) {
 					t.Fatalf("%s advised but Run escalated to the browser: %s", rec.Strategy, ran)
 				}
 			}
-			// Result.Vertical != "" ⇒ strategy vertical
+			// Result.Vertical != "" ⇔ strategy vertical (D4's iff, both directions).
+			// (schema is unreachable here by construction: the temp DB is empty.)
 			if res.Vertical != "" && rec.Strategy != "vertical" {
 				t.Fatalf("Run dispatched vertical %q but probe advised %s (%s)", res.Vertical, rec.Strategy, rec.Reason)
+			}
+			if rec.Strategy == "vertical" && res.Vertical == "" {
+				t.Fatalf("probe advised vertical (%s) but Run produced no vertical record: %s", rec.Reason, ran)
 			}
 			// strategy api ⇒ body classified JSON ‖ Rendered is json.Valid
 			if rec.Strategy == "api" {
@@ -253,13 +260,17 @@ func TestProbe_DispatchAgreement(t *testing.T) {
 		})
 	}
 	// Neither side of the ‖ may be dead, and the suite must have exercised the dispatches it exists for.
+	t.Logf("guards: strictB=%d jsonldOnlyB=%d browserEscalated=%d verticalProduced=%d apiAdvised=%d", strictB, jsonldOnlyB, browserEscalated, verticalProduced, apiAdvised)
 	if strictB == 0 || jsonldOnlyB == 0 {
 		t.Errorf("assertion B is one-sided: strict branch hit %d, JSON-LD-only branch hit %d — both must be > 0", strictB, jsonldOnlyB)
 	}
 	if browserEscalated == 0 {
-		t.Errorf("no fixture made Run call the browser stub — the browser agreement is vacuous")
+		t.Errorf("no browser-strategy fixture made Run call the browser stub — that arm of the browser agreement is vacuous")
 	}
 	if verticalProduced == 0 {
 		t.Errorf("no fixture produced a vertical record through Run — the vertical agreement is vacuous")
+	}
+	if apiAdvised == 0 {
+		t.Errorf("no fixture was advised api — the api assertion is vacuous")
 	}
 }
