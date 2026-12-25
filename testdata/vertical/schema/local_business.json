@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "address": {
+      "additionalProperties": false,
+      "properties": {
+        "country": {
+          "type": "string"
+        },
+        "locality": {
+          "type": "string"
+        },
+        "postalCode": {
+          "type": "string"
+        },
+        "region": {
+          "type": "string"
+        },
+        "street": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "email": {
+      "type": "string"
+    },
+    "geo": {
+      "additionalProperties": false,
+      "properties": {
+        "lat": {
+          "type": "number"
+        },
+        "lng": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "lat",
+        "lng"
+      ],
+      "type": "object"
+    },
+    "name": {
+      "type": "string"
+    },
+    "openingHours": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "priceRange": {
+      "type": "string"
+    },
+    "sameAs": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "telephone": {
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    }
+  },
+  "required": [],
+  "title": "Local business",
+  "type": "object"
+}

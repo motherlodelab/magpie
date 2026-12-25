@@ -1,0 +1,73 @@
+{
+  "$defs": {
+    "comment": {
+      "additionalProperties": false,
+      "properties": {
+        "author": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string"
+        },
+        "created": {
+          "type": "number"
+        },
+        "replies": {
+          "items": {
+            "$ref": "#/$defs/comment"
+          },
+          "type": "array"
+        },
+        "score": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "author",
+        "score",
+        "body",
+        "created",
+        "replies"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "author": {
+      "type": "string"
+    },
+    "comments": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/comment"
+          },
+          "type": "array"
+        }
+      ]
+    },
+    "kind": {
+      "type": "string"
+    },
+    "score": {
+      "type": "number"
+    },
+    "selftext": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    }
+  },
+  "required": [],
+  "title": "Reddit",
+  "type": "object"
+}

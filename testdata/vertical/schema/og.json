@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "canonical": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "h1": {
+      "type": "string"
+    },
+    "og_description": {
+      "type": "string"
+    },
+    "og_image": {
+      "type": "string"
+    },
+    "og_title": {
+      "type": "string"
+    },
+    "og_type": {
+      "type": "string"
+    },
+    "og_url": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "twitter_card": {
+      "type": "string"
+    },
+    "twitter_description": {
+      "type": "string"
+    },
+    "twitter_image": {
+      "type": "string"
+    },
+    "twitter_title": {
+      "type": "string"
+    }
+  },
+  "required": [],
+  "title": "Open Graph",
+  "type": "object"
+}
