@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -20,7 +23,7 @@ import (
 )
 
 func newCrawlCmd() *cobra.Command {
-	var schema, format, out, resume, status string
+	var schema, format, out, resume, status, seedsFile string
 	var maxPages, maxDepth, concurrency int
 	var sameHost bool
 	var rate float64
@@ -35,6 +38,17 @@ func newCrawlCmd() *cobra.Command {
 		Use:   "crawl <url>",
 		Short: "BFS crawl + extract a site",
 		Args: func(cmd *cobra.Command, args []string) error {
+			if seedsFile != "" {
+				// A file and a positional seed are two sources for one run —
+				// contradictory, and settled here so no file is ever opened.
+				if status != "" {
+					return fail(2, "crawl: --seeds-file and --status are mutually exclusive (--status polls a run and takes no source)")
+				}
+				if len(args) != 0 {
+					return fail(2, "crawl: --seeds-file takes no URL argument (the seeds come from the file)")
+				}
+				return nil
+			}
 			if status != "" {
 				if len(args) != 0 {
 					return fmt.Errorf("crawl: --status takes no URL argument")
@@ -50,8 +64,14 @@ func newCrawlCmd() *cobra.Command {
 			if status != "" {
 				return runCrawlStatus(status)
 			}
-			return runCrawl(cmd.Context(), args[0], crawlCLIOptions{
-				Schema: schema, Format: format, Out: out, Resume: resume,
+			// Args guarantees exactly one arg unless --seeds-file supplied the
+			// seeds instead.
+			seedURL := ""
+			if len(args) == 1 {
+				seedURL = args[0]
+			}
+			return runCrawl(cmd.Context(), seedURL, crawlCLIOptions{
+				Schema: schema, Format: format, Out: out, Resume: resume, SeedsFile: seedsFile,
 				MaxPages: maxPages, MaxDepth: maxDepth, Concurrency: concurrency,
 				SameHost: sameHost, Rate: rate, IgnoreRobots: ignoreRobots,
 				Provider: provider, Model: model, ExporterCmd: exporterCmd,
@@ -66,7 +86,7 @@ func newCrawlCmd() *cobra.Command {
 	cmd.Flags().StringVar(&format, "format", "jsonl", "jsonl|json|csv|sqlite")
 	cmd.Flags().StringVar(&out, "out", "", "output path (default stdout)")
 	cmd.Flags().StringVar(&resume, "resume", "", "resume a checkpointed run_id")
-	cmd.Flags().IntVar(&maxPages, "max-pages", 100, "max pages to claim/fetch (counts pages that fed synthesis too)")
+	cmd.Flags().IntVar(&maxPages, "max-pages", 100, "max pages to claim/fetch (counts pages that fed synthesis too); the global budget across all --seeds-file seeds")
 	cmd.Flags().IntVar(&maxDepth, "max-depth", 3, "max link depth from seed")
 	cmd.Flags().IntVar(&concurrency, "concurrency", 8, "fetch workers")
 	cmd.Flags().BoolVar(&sameHost, "same-host", true, "follow only same-host links")
@@ -80,6 +100,7 @@ func newCrawlCmd() *cobra.Command {
 	cmd.Flags().StringVar(&browser, "browser", "", "TLS-impersonating browser fingerprint: "+fetch.BrowserHelp)
 	cmd.Flags().StringVar(&lang, "lang", "", "Accept-Language header value, e.g. fr-CA,fr;q=0.9 (no control characters)")
 	cmd.Flags().StringVar(&status, "status", "", "print a run's status row + pending/inflight/done/errors counts instead of crawling")
+	cmd.Flags().StringVar(&seedsFile, "seeds-file", "", "store URL list file: one absolute http(s) URL per line, '-' = stdin; replaces the <url> argument (mutually exclusive); no line-count cap (--max-pages is the global budget across seeds); read but unused with --resume")
 	cmd.Flags().Float64Var(&rate, "rate", 1, "per-host requests/sec")
 	cmd.Flags().BoolVar(&ignoreRobots, "ignore-robots", false, "fetch despite robots.txt (prints a warning)")
 	cmd.Flags().StringVar(&provider, "provider", "", ProviderHelp)
@@ -94,6 +115,7 @@ type crawlCLIOptions struct {
 	Format       string
 	Out          string
 	Resume       string
+	SeedsFile    string
 	MaxPages     int
 	MaxDepth     int
 	Concurrency  int
@@ -164,6 +186,61 @@ type crawlStatusOut struct {
 	Errors     int    `json:"errors"`
 }
 
+// readSeedsFile reads one absolute http(s) URL per line ("-" = stdin);
+// blanks skipped, every other line validated by its physical line number
+// (a bad line is a usage error, exit 2, raised before any fetch).
+//
+// No total-size or line-count cap, on stdin or files: a seeds file is
+// operator input, not an untrusted stream, and thousands of stores is
+// the point — batch's --file reader caps stdin at 1 MiB, which silently
+// dropped the tail of a long list here. --max-pages is the global budget.
+// The per-LINE cap (1 MiB) stays: one over-long line is a loud read error.
+func readSeedsFile(path string) ([]string, error) {
+	var r io.Reader
+	if path == "-" {
+		r = os.Stdin
+	} else {
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, fmt.Errorf("crawl: read %s: %w", path, err)
+		}
+		defer func() { _ = f.Close() }() //nolint:errcheck // read-only; close unactionable
+		r = f
+	}
+	var urls []string
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	line := 0
+	for sc.Scan() {
+		line++
+		raw := strings.TrimSpace(sc.Text())
+		if raw == "" {
+			continue
+		}
+		if _, ok := parseHTTPURL(raw); !ok {
+			return nil, fail(2, "crawl: seeds file line %d: not an absolute http(s) URL", line)
+		}
+		urls = append(urls, raw)
+	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("crawl: read %s: %w", path, err)
+	}
+	if len(urls) == 0 {
+		return nil, fail(2, "crawl: seeds file %s: no URLs", path)
+	}
+	return urls, nil
+}
+
+// parseHTTPURL accepts an absolute http(s) URL with a host — the CLI's
+// one rule for "a web origin" (seed lines, the shopify store argument).
+func parseHTTPURL(raw string) (*url.URL, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return nil, false
+	}
+	return u, true
+}
+
 func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 	cfg, err := resolveConfig()
 	if err != nil {
@@ -197,6 +274,16 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 	// Pure option contradiction: fails before credential resolution.
 	if err := crawl.ValidateSitemapOnly(o.SitemapOnly, o.NoSitemap); err != nil {
 		return fail(2, "%v", err)
+	}
+	// Multi-seed mode: the file replaces the <url> argument (Args enforces
+	// the either/or). Read and validated here, pre-I/O, like every other
+	// input; on --resume it is still read but crawl.Run never consults it.
+	var seeds []string
+	if o.SeedsFile != "" {
+		var serr error
+		if seeds, serr = readSeedsFile(o.SeedsFile); serr != nil {
+			return serr
+		}
 	}
 	provider := cfg.ExtractProvider
 	if o.Provider != "" {
@@ -273,7 +360,7 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 	}
 
 	res, err := crawl.Run(ctx, crawl.Options{
-		SeedURL: seedURL, Schema: sch, MaxPages: o.MaxPages, MaxDepth: o.MaxDepth,
+		SeedURL: seedURL, Seeds: seeds, Schema: sch, MaxPages: o.MaxPages, MaxDepth: o.MaxDepth,
 		SameHost: o.SameHost, FetchWorkers: o.Concurrency, Rate: o.Rate,
 		PathPrefix: o.PathPrefix, Include: o.Include, Exclude: o.Exclude,
 		AllowSubdomains: o.AllowSubdomains, NoSitemap: o.NoSitemap,
