@@ -63,6 +63,15 @@ type crawlContext struct {
 	domainsMu sync.Mutex
 }
 
+// seedList is the run's seed set — the one home for "which seeds":
+// Options.Seeds when set (multi-seed mode), else the single SeedURL.
+func (c *crawlContext) seedList() []string {
+	if len(c.opts.Seeds) > 0 {
+		return c.opts.Seeds
+	}
+	return []string{c.opts.SeedURL}
+}
+
 // Run executes a crawl: seed/resume → pump + pipeline → writer → FinishRun.
 func Run(ctx context.Context, opts Options) (_ Result, err error) {
 	cc, err := newCrawlContext(opts)

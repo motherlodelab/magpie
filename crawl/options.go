@@ -25,7 +25,11 @@ func ValidateSitemapOnly(sitemapOnly, noSitemap bool) error {
 
 // Options configures one crawl run.
 type Options struct {
-	SeedURL      string
+	SeedURL string
+	// Seeds switches to multi-seed mode: every URL is enqueued at depth 0
+	// in one run (one frontier, one resume id). SeedURL is ignored when
+	// set; empty = the legacy single-seed semantics above.
+	Seeds        []string
 	Schema       *extract.Schema
 	Corpus       bool // schema-less corpus mode: emit {url,title,depth,markdown} per page; jsonl only; zero LLM calls
 	MaxPages     int
