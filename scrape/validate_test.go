@@ -234,6 +234,31 @@ func TestValidateOptions_CaptureXHR(t *testing.T) {
 	})
 }
 
+// TestValidateOptions_SuggestAPIStaticRejected — --suggest-api mirrors
+// capture-xhr's browser gating: render=static is rejected pre-I/O with
+// the house wording (the exact string is API surface, crossed by the CLI
+// exit map and MCP clients); auto and browser pass, and plain static
+// without the flag is untouched (the vacuity guards).
+func TestValidateOptions_SuggestAPIStaticRejected(t *testing.T) {
+	err := ValidateOptions(Options{SuggestAPI: true, Render: "static"})
+	var oe *OptionsError
+	if !errors.As(err, &oe) {
+		t.Fatalf("err = %v, want *OptionsError", err)
+	}
+	const want = "scrape: suggest-api requires browser rendering (render auto|browser, not static)"
+	if err.Error() != want {
+		t.Errorf("err = %q, want %q", err.Error(), want)
+	}
+	for _, render := range []string{"", "auto", "browser"} {
+		if err := ValidateOptions(Options{SuggestAPI: true, Render: render}); err != nil {
+			t.Errorf("render %q: %v", render, err)
+		}
+	}
+	if err := ValidateOptions(Options{Render: "static"}); err != nil {
+		t.Errorf("static without the flag: %v", err)
+	}
+}
+
 // TestValidateOptions_CDP — Phase J: the endpoint must be an absolute
 // ws/wss/http(s) URL; the error text is redacted (no userinfo).
 func TestValidateOptions_CDP(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -30,6 +31,7 @@ type EndpointSuggestion struct {
 }
 
 const (
+	suggestTopN      = 5   // candidates scrape.Run surfaces
 	suggestSizeBytes = 512 // body length that earns the size point
 	suggestMaxKeys   = 12  // keys reported per suggestion
 )
@@ -135,6 +137,28 @@ func scoreCapture(c fetch.XHRCapture, targetHost string) (EndpointSuggestion, bo
 		s.Reasons = append(s.Reasons, "body >= 512 B")
 	}
 	return s, true
+}
+
+// filterXHR keeps the captures whose URL matches a CaptureXHR pattern:
+// the collector's admit rule re-applied to an all-mode drain, so
+// Result.XHR keeps meaning "pattern matches". nil without patterns (and
+// when nothing matches). The patterns were validated pre-I/O; a compile
+// failure here is unreachable and surfaces as the same typed error.
+func filterXHR(caps []fetch.XHRCapture, patterns []string) ([]fetch.XHRCapture, error) {
+	if len(patterns) == 0 {
+		return nil, nil
+	}
+	res, err := fetch.ValidateXHRPatterns(patterns)
+	if err != nil {
+		return nil, &OptionsError{fmt.Sprintf("scrape: %v", err)}
+	}
+	var out []fetch.XHRCapture
+	for _, c := range caps {
+		if slices.ContainsFunc(res, func(re *regexp.Regexp) bool { return re.MatchString(c.URL) }) {
+			out = append(out, c)
+		}
+	}
+	return out, nil
 }
 
 // pathHint returns the first hint the path carries, or "".

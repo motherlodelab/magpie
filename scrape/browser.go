@@ -50,7 +50,10 @@ func screenshotPage(ctx context.Context, rawURL string, o Options) ([]byte, erro
 	return rod.ScreenshotActions(ctx, rawURL, w, h, acts)
 }
 
-func fetchBrowserChecked(ctx context.Context, rawURL string, o Options) (*fetch.FetchResponse, error) {
+// fetchBrowserChecked is the forced-browser fetch (SuggestAPI, CaptureXHR,
+// actions, render=browser). A var for the same reason as autoBrowser:
+// tests have no browser, and this is the seam they stub.
+var fetchBrowserChecked = func(ctx context.Context, rawURL string, o Options) (*fetch.FetchResponse, error) {
 	resp, err := fetchBrowser(ctx, rawURL, o)
 	if err != nil {
 		return nil, err
@@ -83,8 +86,15 @@ func fetchBrowser(ctx context.Context, rawURL string, o Options) (*fetch.FetchRe
 	// openPage) and Cookies ride every fetcher path — escalation, actions,
 	// render=browser. Dropping them here logged the browser out and
 	// re-emulated the device UA on every escalated/actions fetch.
-	return rod.FetchWithActions(ctx, fetch.FetchRequest{
-		URL: rawURL, Lang: o.Lang, CaptureXHR: o.CaptureXHR,
+	return rod.FetchWithActions(ctx, browserRequest(rawURL, o), acts)
+}
+
+// browserRequest is the browser path's FetchRequest: the static path's
+// fields plus the two capture flags only the rod path honors. One home, so
+// a capture flag cannot be dropped from the request it was made for.
+func browserRequest(rawURL string, o Options) fetch.FetchRequest {
+	return fetch.FetchRequest{
+		URL: rawURL, Lang: o.Lang, CaptureXHR: o.CaptureXHR, SuggestAPI: o.SuggestAPI,
 		Headers: o.Headers, Cookies: o.Cookies,
-	}, acts)
+	}
 }
