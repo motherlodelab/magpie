@@ -23,7 +23,12 @@ stanza by hand:
 
 ## Prefer zero-LLM first
 
-Extraction costs no tokens unless you ask for it. In order of preference:
+Extraction costs no tokens unless you ask for it. On an unknown site, call
+`probe_url` (or `magpie probe <url>`) before `scrape_url`: one zero-LLM,
+zero-browser call reports whether the page is blocked, bot-challenged, a
+JS shell, a JSON endpoint, a typed vertical, or plain server-rendered HTML,
+and returns the exact `magpie scrape` command to run next. In order of
+preference:
 
 1. `vertical` / `vertical_scrape` — typed extraction from a known vertical
    (job postings, products, events, articles, …), zero LLM.
@@ -43,6 +48,7 @@ Extraction costs no tokens unless you ask for it. In order of preference:
 | `magpie search <query>` | Web search via BYOK/no-key SERP provider, optionally scrape the top hits |
 | `magpie research "<question>"` | Deep research: plan, search, read, verify every quote against the stored page, write a report whose citations are footnotes to stored snapshots (`--yes` to skip the plan prompt; capped by `--max-cost`, default $1) |
 | `magpie map <site>` | List sitemap-derived URLs for a site |
+| `magpie probe <url>` | Pre-flight a URL: quality, bot challenge, JS, verticals, robots, sitemap, cached selectors + the strategy and command to scrape it with (zero LLM, zero browser; `--json` for the full report) |
 | `magpie diff <url> --against <file>` | Word-level diff of a URL vs a previous markdown snapshot |
 | `magpie brand <url>` | Brand colors, fonts, logo, favicon (zero LLM) |
 | `magpie vertical [--list] [<url> --name]` | Zero-LLM typed extraction |
@@ -67,6 +73,7 @@ browser escalation, proxy, cookies, …).
 | `vertical_scrape` | Extract one URL with a named vertical (zero LLM) |
 | `search` | Search the web via BYOK/no-key SERP providers, optionally scrape the top hits |
 | `research` | Deep research with verified citations (spends LLM tokens — cap it with `max_cost_usd`; poll a run with `run_id`) |
+| `probe_url` | Pre-flight a URL before `scrape_url`: quality, bot-challenge vendor, JS score, data islands, matching verticals, robots.txt, sitemap, cached selectors + the recommended strategy and `magpie scrape` command (zero LLM, zero browser; a fetch failure comes back as `strategy: "unreachable"`, not an error) |
 
 ## extract_structured schema example
 
