@@ -20,10 +20,13 @@ import (
 // catalog exists and the read failed.
 var ErrNoCatalog = errors.New("vertical: store catalog unavailable")
 
-// catalogLimitMax is Shopify's per-page product ceiling.
-const catalogLimitMax = 250
+// CatalogLimitMax is Shopify's per-page product ceiling — the CLI's
+// --limit default and help read it here, so the three cannot drift.
+const CatalogLimitMax = 250
 
-// CatalogOptions configures one catalog walk.
+// CatalogOptions configures one catalog walk. The library takes the values
+// literally; ValidateCatalogOptions is the rule both edges share (the CLI
+// applies the flag defaults, then calls it).
 type CatalogOptions struct {
 	Limit    int // products per page, 1..250
 	MaxPages int // pages to fetch for the store, >= 1
@@ -35,10 +38,10 @@ type CatalogOptions struct {
 // request) — so the rule can't drift between them.
 func ValidateCatalogOptions(o CatalogOptions) error {
 	switch {
-	case o.Limit > catalogLimitMax:
-		return fmt.Errorf("vertical: shopify: limit above Shopify's %d per page", catalogLimitMax)
+	case o.Limit > CatalogLimitMax:
+		return fmt.Errorf("vertical: shopify: limit above Shopify's %d per page", CatalogLimitMax)
 	case o.Limit <= 0:
-		return fmt.Errorf("vertical: shopify: limit must be 1..%d, got %d", catalogLimitMax, o.Limit)
+		return fmt.Errorf("vertical: shopify: limit must be 1..%d, got %d", CatalogLimitMax, o.Limit)
 	case o.MaxPages <= 0:
 		return fmt.Errorf("vertical: shopify: max-pages must be positive, got %d", o.MaxPages)
 	}
