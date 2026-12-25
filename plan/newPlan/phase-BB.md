@@ -98,7 +98,10 @@ Zero LLM calls. One collector, one drain, one pure ranking function.
   transport; `scrape` already imports it):
   `func SuggestEndpoints(targetURL string, caps []fetch.XHRCapture, max int) []EndpointSuggestion`.
   Scoring (documented in the file, one line each):
-  - skip non-2xx status, empty bodies, bodies that fail `json.Valid`;
+  - skip non-2xx status, empty bodies, bodies that fail `json.Valid` (a capture
+    the collector truncated at the 64 KiB cap is scored on its parsed prefix —
+    complete elements only — and tagged `truncated`; skipped again when the
+    prefix proves no array-of-objects shape);
   - decode with `json.Decoder.UseNumber` (bodies are ≤64 KiB already);
   - shape: top-level array of objects **or** top-level object with an
     array-of-objects field (the `{data: […], next: …}` envelope) → +3;
