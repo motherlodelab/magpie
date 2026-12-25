@@ -173,6 +173,8 @@ engine, which needs its own `MAGPIE_<ENGINE>_API_KEY` or keyring entry.
 - `scrape --schema` a product page to typed JSON for a price tracker
 - `batch` 100 URLs to JSONL overnight with bounded concurrency
 - `crawl` your docs site into an LLM-ready corpus (`--exporter-cmd`)
+- `crawl --seeds-file` thousands of stores in one run — one resume id, one page budget
+- `shopify` a store's whole catalog to JSONL in a handful of requests, zero LLM
 - `serve` the whole pipeline to an AI agent over MCP
 
 ## Usage
@@ -387,6 +389,37 @@ output shape stable. The Phase W marketplace extractors
 extractors (`substack_post`, `dev_to_article`) are host-bound and
 auto-dispatch.
 
+#### `magpie shopify <store-url>` — stream a Shopify catalog, zero LLM
+
+```bash
+magpie shopify https://shop.example.com                      # one product per line, JSONL
+magpie shopify https://shop.example.com --format json --out catalog.json
+magpie shopify https://shop.example.com --max-pages 10         # first 10 pages only
+```
+
+Walks the storefront `/products.json` endpoint and prints the
+`shopify_product` record for every product — `{title,vendor,price,type,images,url}`
+(currency is omitted, never guessed) — with zero per-product fetches and
+zero LLM calls. Keyless: no schema, provider or API key. Static fetch
+only; no browser rendering.
+
+| Flag | Values / default | Action |
+| :-- | :-- | :-- |
+| `--limit` | int (default 250) | Products per page, 1..250 (Shopify's per-page ceiling) |
+| `--max-pages` | int (default 50) | Page cap per store |
+| `--format` | `jsonl\|json` (default jsonl) | One record per line, or one array |
+| `--out` | path (default stdout) | Write records to a file |
+| `--browser` | fingerprint (see scrape) | TLS impersonation for every request |
+| `--lang` | e.g. `fr-CA,fr;q=0.9` | Accept-Language header value |
+
+One small JSON request per 250 products; the walk ends on the first
+short or empty page, or at `--max-pages` (a catalog that is an exact
+multiple of `--limit` costs one extra, empty request). The summary line
+goes to stderr — `shopify: N products, P pages, store HOST`, where `P`
+is the requests actually made. JSONL streams, so a run that fails
+part-way keeps the records it already wrote. A store with no catalog
+(`/products.json` is a 404, or the site is not a Shopify store) exits 3.
+
 #### `magpie crawl <url>` — BFS crawl + extract a site
 
 ```bash
@@ -397,15 +430,19 @@ magpie crawl https://example.com --schema page.yaml --exporter-cmd ./embed.sh
 magpie crawl https://example.com --schema page.yaml --resume <run_id>
 magpie crawl https://docs.example.com --corpus --max-pages 500 --out corpus.jsonl
 magpie crawl --status <run_id>
+# Many stores, one run: one run_id, one resume, one --max-pages budget
+magpie crawl --seeds-file stores.txt --corpus --max-pages 20000 --out stores.jsonl
+cat stores.txt | magpie crawl --seeds-file - --corpus --max-pages 20000
 ```
 
 | Flag | Values / default | Action |
 | :-- | :-- | :-- |
 | `--schema` | yaml/json file (**required unless `--corpus`**) | Schema applied to every page |
 | `--corpus` | flag | Schema-less corpus mode: one `{url,title,depth,markdown}` JSONL record per page with cleaned main-content text; zero LLM calls, no API key (jsonl only; mutually exclusive with `--schema`) |
+| `--seeds-file` | path (`-` = stdin) | Multi-store run: one absolute http(s) URL per line, replacing `<url>` (mutually exclusive with it and with `--status`); no line-count cap. Read but unused with `--resume` |
 | `--format` | `jsonl\|json\|csv\|sqlite` (default jsonl) | Output shape |
 | `--out` | path (default stdout) | Write records to a file |
-| `--max-pages` | int (default 100) | Max pages to claim/fetch |
+| `--max-pages` | int (default 100) | Max pages to claim/fetch — the **global** budget across every `--seeds-file` seed |
 | `--max-depth` | int (default 3) | Max link depth from the seed |
 | `--concurrency` | int (default 8) | Fetch workers |
 | `--rate` | float (default 1) | Per-host requests/sec |
@@ -426,6 +463,15 @@ magpie crawl --status <run_id>
 
 Binary assets (pdf/images/video/fonts/archives) never enqueue; sitemap
 expansion is scope-filtered and best-effort.
+
+In a `--seeds-file` run every seed is handled on its own: each is
+robots-checked, and a store whose `robots.txt` refuses is **skipped with
+a stderr warning** while the rest of the run proceeds (exit 5 only when
+*every* seed is blocked). Sitemap expansion is scoped against each seed
+— under the default `--same-host`, one store's sitemap cannot pull in
+another host — and `--max-pages` is the single page budget for the whole
+run, so raise it to the total you want across all stores. Repeated lines
+and overlapping sitemaps are deduped.
 
 #### `magpie search <query>` — SERP search, optional scrape-through
 
@@ -610,9 +656,9 @@ keyring > config file.
 | 0 | ok |
 | 1 | runtime error |
 | 2 | usage error — incl. non-public/SSRF-rejected URLs and proxy-pool config errors |
-| 3 | all-failed (batch/crawl) |
+| 3 | all-failed (batch/crawl) — incl. a store with no catalog (`magpie shopify`) |
 | 4 | partial success — incl. `crawl --status` with an unknown run_id |
-| 5 | robots-blocked |
+| 5 | robots-blocked — aborts a single-seed crawl; in a `--seeds-file` run only when **every** seed is blocked (blocked seeds are otherwise skipped with a warning) |
 | 6 | cost ceiling reached |
 | 7 | credentials missing or OAuth sign-in required/unconfigured (API-key hint or `magpie auth login google-ai-ultra`) |
 | 8 | quality-blocked — incl. a bot challenge that survives the warmup retry + browser escalation; the typed error names the vendor, e.g. `fetch: bot challenge (cloudflare) on … [status 403]` |
