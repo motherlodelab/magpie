@@ -171,9 +171,10 @@ changelog:
   sort: asc
   filters:
     exclude:
-      - "^docs:"
-      - "^test:"
-      - "^chore:"
+      # scoped conventional commits too: "docs(cli): …" must vanish like "docs: …"
+      - '^docs(\(.*\))?:'
+      - '^test(\(.*\))?:'
+      - '^chore(\(.*\))?:'
       - "Merge pull request"
       - "Merge branch"
 

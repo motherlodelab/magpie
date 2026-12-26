@@ -35,7 +35,8 @@ jobs:
       # module graph from the cache alone; `all` also warms go.sum-only
       # modules (murmur3, go-re2) that plain go build never downloads.
       - run: go mod download all
-      - run: go test ./...
+      # testing.md: "CI runs the full suite with -race" — the suite is ~60 s under -race (budget ≤ 2 min).
+      - run: go test -race ./...
 
   browser:
     runs-on: ubuntu-latest
