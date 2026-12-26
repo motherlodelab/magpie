@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/motherlodelab/magpie/extract"
@@ -259,6 +260,68 @@ func TestSaveSchema_ReplaceKeepsExt(t *testing.T) {
 	}
 	if got := libraryNames(t, dir); !slices.Equal(got, []string{"x.yaml"}) {
 		t.Errorf("library = %v, want x.yaml only (no x.json twin, no *.tmp)", got)
+	}
+}
+
+// TestSaveSchema_ConcurrentReplace is the regression guard for two saves
+// of one name at once (the desktop saves from several windows; the CLI
+// beside it): both succeed and leave one whole text — never a splice —
+// and no *.tmp behind. It is GREEN on the old fixed-temp-name code too
+// (the in-process saveMu already serialised these two); the RED proof of
+// the random temp name is TestSaveSchema_OwnTempName, and across
+// processes — where no mutex reaches — a barrier harness of simultaneous
+// saves (old code: "rename book.json.tmp: no such file or directory").
+func TestSaveSchema_ConcurrentReplace(t *testing.T) {
+	dir := t.TempDir()
+	texts := []string{
+		libraryBookSchema,
+		`{"type":"object","title":"Other","properties":{"asin":{"type":"string"}}}`,
+	}
+	var wg sync.WaitGroup
+	errs := make([]error, len(texts))
+	for i, text := range texts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, errs[i] = extract.SaveSchema(dir, "book", text, true)
+		}()
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("save %d: %v", i, err)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "book.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != texts[0] && string(b) != texts[1] {
+		t.Errorf("book.json = %q, want one of the two texts byte-for-byte", b)
+	}
+	if got := libraryNames(t, dir); !slices.Equal(got, []string{"book.json"}) {
+		t.Errorf("library = %v, want book.json only (no *.tmp left)", got)
+	}
+}
+
+// TestSaveSchema_OwnTempName: a save's temp file is its own. The desktop
+// and the CLI share the library with no lock between them, so a fixed
+// <name>.<ext>.tmp is a peer's in-flight file: this save clobbered it and
+// renamed it away (the peer's rename then failed, or its text was
+// replaced). A file at that name is left exactly as found.
+func TestSaveSchema_OwnTempName(t *testing.T) {
+	dir := t.TempDir()
+	const peerTemp = "book.json.tmp"
+	const peerText = "type: object\ntitle: peer mid-save\n"
+	writeLibraryFile(t, dir, peerTemp, peerText)
+	if _, err := extract.SaveSchema(dir, "book", libraryBookSchema, false); err != nil {
+		t.Fatalf("SaveSchema: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, peerTemp)); err != nil || string(b) != peerText {
+		t.Errorf("%s = %q, %v; want a peer's in-flight temp file left untouched", peerTemp, b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "book.json")); err != nil || string(b) != libraryBookSchema {
+		t.Errorf("book.json = %q, %v; want the saved text", b, err)
 	}
 }
 

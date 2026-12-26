@@ -41,9 +41,10 @@ type SchemaEntry struct {
 	Err    string   `json:"err"`    // compile error verbatim; "" = usable
 }
 
-// saveMu serializes SaveSchema's exists-check + temp-write + rename: two
-// concurrent first saves of one name would both pass the check and share
-// one .tmp file (the desktop saves from several windows).
+// saveMu serializes SaveSchema's exists-check + write within one process:
+// two concurrent first saves of one name would both pass the check (the
+// desktop saves from several windows). The temp file is random-named, so
+// processes sharing the library never contend on one .tmp.
 var saveMu sync.Mutex
 
 // ListSchemas lists the library — every regular .json/.yaml/.yml file in
@@ -128,12 +129,25 @@ func SaveSchema(dir, name, text string, replace bool) (SchemaEntry, error) {
 	// .json file. ParseSchema YAML-parses every extension, so the desktop and
 	// the CLI's --schema still load it, but jq and editors reject it; the
 	// upgrade is converting YAML to indented JSON for .json targets.
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(text), 0o600); err != nil {
+	// One random-named temp file per save, in the target directory: the
+	// desktop and the CLI share the library with no lock between them, so a
+	// fixed <name>.<ext>.tmp was written and renamed by both at once.
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
+	if err != nil {
 		return SchemaEntry{}, fmt.Errorf("extract: schemas: write %s: %w", filepath.Base(path), err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp) //nolint:errcheck // best-effort cleanup; the rename error is the one to report
+	defer func() { _ = os.Remove(tmp.Name()) }() //nolint:errcheck // cleanup on any failure below; a no-op once the rename moved the file
+	_, err = tmp.WriteString(text)
+	if err == nil {
+		err = tmp.Chmod(0o600)
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return SchemaEntry{}, fmt.Errorf("extract: schemas: write %s: %w", filepath.Base(path), err)
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
 		return SchemaEntry{}, fmt.Errorf("extract: schemas: save %s: %w", filepath.Base(path), err)
 	}
 	return schemaEntry(path), nil

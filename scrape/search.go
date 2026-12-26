@@ -80,6 +80,15 @@ func SearchProviderNames() []string {
 	return names
 }
 
+// SearchProviderNeedsKey reports whether the search provider name is one
+// of the keyed backends: brave, serper, serpapi and exa (duckduckgo and
+// searxng need no key). An unknown name reports false. SearchProviderNames
+// lists the valid names; SearchProvidersFor the ones usable with a given
+// key resolver.
+func SearchProviderNeedsKey(name string) bool {
+	return searchProvidersNeedingKeys[name]
+}
+
 // SearchProvidersFor returns the search backends usable with keyFor,
 // sorted: duckduckgo always, searxng when MAGPIE_SEARXNG_URL is set, each
 // keyed backend with a non-empty key (a nil keyFor means no keys). The one
