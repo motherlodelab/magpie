@@ -479,6 +479,25 @@ func TestSearchProvidersFor(t *testing.T) {
 	}
 }
 
+// TestSearchProviderNeedsKey: every registered provider is classified —
+// brave/serper/serpapi/exa true, the zero-key pair false — so the desktop
+// can drop its mirror of the map; an unknown name is never "needs a key"
+// (Search rejects it as a provider, not a key problem).
+func TestSearchProviderNeedsKey(t *testing.T) {
+	t.Parallel()
+	keyed := map[string]bool{"brave": true, "serper": true, "serpapi": true, "exa": true}
+	for _, p := range SearchProviderNames() {
+		if got := SearchProviderNeedsKey(p); got != keyed[p] {
+			t.Errorf("SearchProviderNeedsKey(%q) = %v, want %v", p, got, keyed[p])
+		}
+	}
+	for _, p := range []string{"", "google", "Brave", "brave "} {
+		if SearchProviderNeedsKey(p) {
+			t.Errorf("SearchProviderNeedsKey(%q) = true, want false (unknown name)", p)
+		}
+	}
+}
+
 // secretSink stands in for every search vendor (the URL seams below) and
 // counts requests carrying secret in the query or any header — the wire,
 // not the code path. own counts a vendor's own key, the vacuity leg.
