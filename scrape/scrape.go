@@ -1,6 +1,8 @@
 // Package scrape is the shared single-URL flow: fetch → clean →
 // extract + selector-cache apply. Both the CLI `scrape` command and the
-// MCP `scrape_url` tool call Run; output formatting stays in the CLI.
+// MCP `scrape_url` tool call Run; output formatting stays in the CLI, except
+// FormatSuggestHints — one spelling of the suggested_api hint lines that
+// both surfaces print.
 package scrape
 
 import (

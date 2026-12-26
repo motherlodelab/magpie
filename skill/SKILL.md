@@ -83,6 +83,8 @@ browser escalation, proxy, cookies, …).
 | `research` | Deep research with verified citations (spends LLM tokens — cap it with `max_cost_usd`; poll a run with `run_id`) |
 | `probe_url` | Pre-flight a URL before `scrape_url`: quality, bot-challenge vendor, JS score, data islands, matching verticals, robots.txt, sitemap, cached selectors + the recommended strategy and `magpie scrape` command (zero LLM, zero browser; a fetch failure comes back as `strategy: "unreachable"`, not an error) |
 
+On a page that fails the quality gate, `scrape_url` with `suggest_api: true` still returns an error result (`isError`), carrying the endpoints as `suggested_api` (structured content) and as `suggested_api:` lines in the error text.
+
 ## extract_structured schema example
 
 `schema` is a JSON Schema (draft 2020-12); optional per-field `x-magpie`
