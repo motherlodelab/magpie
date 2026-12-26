@@ -251,8 +251,10 @@ Every built-in vertical has a formal JSON Schema (draft 2020-12,
 returns for it, pinned by a contract test against each vertical's
 fixtures. Print one, save it as a starting point, and manage the
 **schema library** — plain `.json`/`.yaml` files in `<config dir>/schemas`
-(next to `config.yaml`) that `--schema <name>` resolves on `scrape`,
-`extract`, `crawl` and `cache heal`, and that the desktop app reads too.
+(next to `config.yaml`; `~/.config/magpie/schemas` on Linux/macOS,
+`%APPDATA%\magpie\schemas` on Windows) that `--schema <name>` resolves on `scrape`,
+`extract`, `crawl` and `cache heal`, and that the desktop app reads too. Names
+are 1–64 lowercase letters, digits, `-` or `_`; each file is capped at 256 KiB.
 
 ```bash
 magpie schema arxiv                               # print the schema (pretty JSON)
@@ -418,7 +420,8 @@ a browser, never an LLM — and the report says
 what the URL is and how to scrape it: status, content type, quality (`empty`,
 `access-denied`, `login-required`, `unavailable`), bot-challenge vendor,
 JS score, embedded data islands (JSON-LD, `__NEXT_DATA__`, `__NUXT__`),
-`og:*` metadata, matching zero-LLM verticals, robots.txt, sitemap,
+`og:*` metadata, matching zero-LLM verticals, robots.txt, sitemap (its URLs —
+at most 10 000, `"truncated": true` beyond that),
 selectors cached for the domain, then the recommendation and a
 copy-pasteable `command:`. Strategies: `vertical` (a typed extractor
 handles the URL — and wins even over a bot challenge or a blocked page,
