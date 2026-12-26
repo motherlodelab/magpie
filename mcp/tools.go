@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -94,6 +95,7 @@ func handleScrape(d Deps) func(context.Context, *sdk.CallToolRequest, ScrapeIn) 
 		if in.OnlyMainContent != nil {
 			onlyMain = bool(*in.OnlyMainContent)
 		}
+		suggest := flexBool(in.SuggestAPI, false)
 		res, err := scrape.Run(ctx, d.ScrapeDeps, in.URL, scrape.Options{
 			Schema: sch, Render: in.Render, Provider: d.DefaultProvider,
 			Model: d.DefaultModel, MaxCost: d.MaxCost, UseCache: useCache,
@@ -103,10 +105,17 @@ func handleScrape(d Deps) func(context.Context, *sdk.CallToolRequest, ScrapeIn) 
 			Actions: []string(in.Actions), Lang: in.Lang,
 			Headers:    []string(in.Headers),
 			CaptureXHR: []string(in.CaptureXHR), CDP: in.CDP,
-			SuggestAPI: flexBool(in.SuggestAPI, false),
+			SuggestAPI: suggest,
 		})
 		if err != nil {
-			return nil, ScrapeOut{}, fmt.Errorf("mcp: scrape_url: %w", err)
+			werr := fmt.Errorf("mcp: scrape_url: %w", err)
+			// Run ranks the drain before the quality gate; an agent is
+			// owed those endpoints exactly when the gate stops the page.
+			var qe *clean.QualityError
+			if suggest && errors.As(err, &qe) && len(res.SuggestedEndpoints) > 0 {
+				return qualityErrorResult(werr, res.SuggestedEndpoints)
+			}
+			return nil, ScrapeOut{}, werr
 		}
 		out := ScrapeOut{URL: res.URL, FinalURL: res.FinalURL, Title: res.Title, FromCache: res.FromCache,
 			XHR: res.XHR, SuggestedAPI: res.SuggestedEndpoints}
@@ -128,6 +137,26 @@ func handleScrape(d Deps) func(context.Context, *sdk.CallToolRequest, ScrapeIn) 
 		}
 		return nil, out, nil
 	}
+}
+
+// qualityErrorResult is scrape_url's whole return value for a page that
+// failed the quality gate with suggestions in hand (suggest_api on a
+// blocked or thin SPA — the case the flag exists for). Still an error
+// result: IsError is the exit-8 semantics for agents that check isError.
+// Its one text block is today's message followed by the hint lines the
+// CLI prints on stderr. The Go error is nil on purpose — a non-nil one
+// makes the SDK discard the handler's result — and the suggestions ride
+// ScrapeOut because the SDK builds StructuredContent from Out on every
+// nil-error return and overwrites anything a handler sets there. Run
+// already capped the list at the top 5.
+func qualityErrorResult(err error, sugg []scrape.EndpointSuggestion) (*sdk.CallToolResult, ScrapeOut, error) {
+	text := err.Error()
+	if hints := scrape.FormatSuggestHints(sugg); hints != "" {
+		text += "\n" + hints
+	}
+	res := &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: text}}}
+	res.SetError(err) // IsError = true; Content is already set, so the SDK's bare error text does not replace it
+	return res, ScrapeOut{SuggestedAPI: sugg}, nil
 }
 
 // --- crawl_site ---

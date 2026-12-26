@@ -303,15 +303,11 @@ func markdownDoc(r scrape.Result) (string, error) {
 // Run already capped the list at the top 5.
 func printSuggestHints(res scrape.Result, err error) {
 	var qe *clean.QualityError
-	if !errors.As(err, &qe) || len(res.SuggestedEndpoints) == 0 {
+	if !errors.As(err, &qe) {
 		return
 	}
-	for _, s := range res.SuggestedEndpoints {
-		items := fmt.Sprintf("%d", s.Items)
-		if s.Truncated {
-			items = fmt.Sprintf("≥%d truncated", s.Items) // cut at the 64 KiB capture cap: a lower bound
-		}
-		fmt.Fprintf(os.Stderr, "suggested_api: %s  (score %d, items %s, keys: %s)\n", s.URL, s.Score, items, strings.Join(s.Keys, ","))
+	if hints := scrape.FormatSuggestHints(res.SuggestedEndpoints); hints != "" {
+		fmt.Fprintln(os.Stderr, hints)
 	}
 }
 

@@ -234,3 +234,23 @@ func TestBrowserRequest_CarriesSuggestAPI(t *testing.T) {
 		t.Errorf("request = %+v, want the flags off when unset", req)
 	}
 }
+
+// TestFormatSuggestHints — the one renderer both error surfaces print
+// (CLI stderr on exit 8, MCP scrape_url's error content): one line per
+// suggestion, no trailing newline (the CLI adds it), the truncated tag as
+// a lower bound, and "" when there is nothing to print.
+func TestFormatSuggestHints(t *testing.T) {
+	t.Parallel()
+	got := FormatSuggestHints([]EndpointSuggestion{
+		{URL: "https://x/api/items", Score: 6, Items: 12, Keys: []string{"id", "name"}},
+		{URL: "https://x/api/big", Score: 7, Items: 40, Keys: []string{"id"}, Truncated: true},
+	})
+	want := "suggested_api: https://x/api/items  (score 6, items 12, keys: id,name)\n" +
+		"suggested_api: https://x/api/big  (score 7, items ≥40 truncated, keys: id)"
+	if got != want {
+		t.Errorf("FormatSuggestHints = %q, want %q", got, want)
+	}
+	if FormatSuggestHints(nil) != "" || FormatSuggestHints([]EndpointSuggestion{}) != "" {
+		t.Error("FormatSuggestHints(empty) is not \"\"")
+	}
+}

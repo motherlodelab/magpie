@@ -392,7 +392,10 @@ func TestScrapeURL_ScopeAndCookies(t *testing.T) {
 	}
 }
 
-func TestScrapeURL_QualityError(t *testing.T) {
+// akamai403Server serves the Akamai challenge fixture behind a 403: the
+// page cleans as access-denied, so scrape.Run fails the quality gate.
+func akamai403Server(t *testing.T) string {
+	t.Helper()
 	raw, err := os.ReadFile("../testdata/quality/challenge-akamai.html")
 	if err != nil {
 		t.Fatal(err)
@@ -403,17 +406,51 @@ func TestScrapeURL_QualityError(t *testing.T) {
 		_, _ = w.Write(raw) //nolint:errcheck // httptest local; short write unactionable
 	}))
 	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func TestScrapeURL_QualityError(t *testing.T) {
+	pageURL := akamai403Server(t)
 	fx := &fakeExtractor{script: map[string]any{"title": "Widget"}}
 	db := openMCPDB(t)
 	cs := dialInMemory(t, testMCPServer(t, db, fx), nil)
 	res, err := cs.CallTool(context.Background(), &sdk.CallToolParams{
-		Name: "scrape_url", Arguments: map[string]any{"url": srv.URL},
+		Name: "scrape_url", Arguments: map[string]any{"url": pageURL},
 	})
 	if err != nil {
 		t.Fatalf("transport error: %v", err)
 	}
 	if !res.IsError {
 		t.Fatalf("403 challenge via MCP: want tool error, got %+v", res.StructuredContent)
+	}
+}
+
+// TestScrapeURL_QualityErrorWithoutSuggest pins the tool error for a
+// quality-gated page when suggest_api is not set: the SDK-built result,
+// byte for byte — isError, one text block with the wrapped message, and
+// no structured content. The handler-built suggest_api result
+// (qualityErrorResult) is never consulted on this path.
+func TestScrapeURL_QualityErrorWithoutSuggest(t *testing.T) {
+	pageURL := akamai403Server(t)
+	fx := &fakeExtractor{script: map[string]any{"title": "Widget"}}
+	db := openMCPDB(t)
+	cs := dialInMemory(t, testMCPServer(t, db, fx), nil)
+	res := callTool(t, cs, "scrape_url", map[string]any{"url": pageURL}, "")
+	if !res.IsError {
+		t.Fatal("403 challenge via MCP: IsError = false, want tool error")
+	}
+	if res.StructuredContent != nil {
+		t.Errorf("structuredContent = %v, want none on the error path", res.StructuredContent)
+	}
+	if len(res.Content) != 1 {
+		t.Fatalf("content = %+v, want exactly one text block", res.Content)
+	}
+	text, ok := res.Content[0].(*sdk.TextContent)
+	if !ok {
+		t.Fatalf("content[0] = %T, want *sdk.TextContent", res.Content[0])
+	}
+	if want := "mcp: scrape_url: quality blocked (access-denied) for " + pageURL; text.Text != want {
+		t.Errorf("tool error text = %q, want today's %q", text.Text, want)
 	}
 }
 

@@ -102,6 +102,24 @@ func SuggestEndpoints(targetURL string, caps []fetch.XHRCapture, max int) []Endp
 	return out[:min(len(out), max)]
 }
 
+// FormatSuggestHints renders suggestions as the hint text both error
+// surfaces print beside a quality-gate error — the CLI on stderr (exit
+// 8), MCP scrape_url in its error content — one line each, so they cannot
+// drift. No trailing newline (the CLI adds it). A capture cut at the
+// 64 KiB cap reports items as "≥M truncated": a lower bound.
+// "" when there is nothing to print.
+func FormatSuggestHints(sugg []EndpointSuggestion) string {
+	lines := make([]string, 0, len(sugg))
+	for _, s := range sugg {
+		items := fmt.Sprintf("%d", s.Items)
+		if s.Truncated {
+			items = fmt.Sprintf("≥%d truncated", s.Items)
+		}
+		lines = append(lines, fmt.Sprintf("suggested_api: %s  (score %d, items %s, keys: %s)", s.URL, s.Score, items, strings.Join(s.Keys, ",")))
+	}
+	return strings.Join(lines, "\n")
+}
+
 // scoreCapture applies the skip rules and the point table to one capture;
 // ok is false when the capture is skipped.
 func scoreCapture(c fetch.XHRCapture, targetHost string) (EndpointSuggestion, bool) {
