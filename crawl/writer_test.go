@@ -23,7 +23,7 @@ func TestCSV_FormulaCellsDefused(t *testing.T) {
 		{"title": `=HYPERLINK("http://x","y")`, "ean": "-5.00", "price": -3.5},
 		{"title": `+cmd|' /C calc'!A0`, "ean": "@SUM(1)", "price": 1.0},
 	} {
-		if err := w.write(core.PageResult{Record: rec}); err != nil {
+		if _, err := w.write(core.PageResult{Record: rec}); err != nil {
 			t.Fatal(err)
 		}
 	}

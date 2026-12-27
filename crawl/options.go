@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/selector"
 	"github.com/motherlodelab/magpie/store"
@@ -29,9 +30,17 @@ type Options struct {
 	// Seeds switches to multi-seed mode: every URL is enqueued at depth 0
 	// in one run (one frontier, one resume id). SeedURL is ignored when
 	// set; empty = the legacy single-seed semantics above.
-	Seeds        []string
-	Schema       *extract.Schema
-	Corpus       bool // schema-less corpus mode: emit {url,title,depth,markdown} per page; jsonl only; zero LLM calls
+	Seeds  []string
+	Schema *extract.Schema
+	Corpus bool // schema-less corpus mode: emit {url,title,depth,markdown} per page; jsonl only; zero LLM calls
+	// Chunk splits each corpus page's markdown into RAG records
+	// ({url,title,heading_path,chunk_index,content,tokens,hash}) instead of
+	// one page record. Corpus only. ChunkTokens is the per-chunk budget
+	// (chars/4; must be > 0 — ValidateChunk); ChunkOverlap the tokens the
+	// next chunk re-includes (0 = none).
+	Chunk        bool
+	ChunkTokens  int
+	ChunkOverlap int
 	MaxPages     int
 	MaxDepth     int
 	SameHost     bool
@@ -99,6 +108,26 @@ type Result struct {
 func ValidateCorpus(corpus bool, format string) error {
 	if corpus && format != "" && format != "jsonl" {
 		return fmt.Errorf("crawl: corpus mode requires --format jsonl")
+	}
+	return nil
+}
+
+// ValidateChunk rejects an impossible --chunk configuration: chunking
+// needs the corpus markdown (a schema crawl emits extracted records, not
+// markdown); the budget must be positive, the overlap non-negative. Shared
+// by the CLI edge (exit 2) and newCrawlContext, like ValidateCorpus.
+func ValidateChunk(corpus, chunk bool, tokens, overlap int) error {
+	if !chunk {
+		return nil
+	}
+	if !corpus {
+		return fmt.Errorf("crawl: --chunk needs --corpus (it chunks the corpus markdown)")
+	}
+	if tokens <= 0 {
+		return fmt.Errorf("crawl: --chunk-tokens must be > 0 (the CLI default is %d)", clean.DefaultChunkTokens)
+	}
+	if overlap < 0 {
+		return fmt.Errorf("crawl: --chunk-overlap must be ≥ 0")
 	}
 	return nil
 }

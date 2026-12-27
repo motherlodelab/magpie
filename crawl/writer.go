@@ -13,14 +13,16 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/core"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/store"
 )
 
-// writer serializes PageResults. jsonl streams; json buffers the full array
-// (ponytail: a 100k-page --format json crawl holds all records in RAM —
-// ceiling = large crawls must use jsonl).
+// writer serializes PageResults. Every format streams: jsonl per line;
+// json as '[' on the first record, ',' between records, ']' at close —
+// O(1) RAM, byte-identical to the array a buffered encoder produced;
+// csv per row (csv.Writer's own flush at close); sqlite per insert.
 type writer struct {
 	format string
 	corpus bool
@@ -29,10 +31,15 @@ type writer struct {
 	csvW   *csv.Writer
 	cols   []string
 	header bool
-	buf    []any
-	db     *store.DB
-	runID  string
-	n      int
+	// started: json wrote its '[' (the first record); close() then owes
+	// the matching ']' — or "[]" for an empty run.
+	started bool
+	// chunk (corpus + --chunk): each page's markdown fans out into RAG
+	// records instead of one {url,title,depth,markdown} line.
+	chunk *clean.ChunkOptions
+	db    *store.DB
+	runID string
+	n     int
 }
 
 // lazyOut is --out: created on the first write, never before. A run that
@@ -107,19 +114,26 @@ func (l *lazyOut) close() error {
 }
 
 func newWriter(outPath, format string, sch *extract.Schema, db *store.DB, runID string, corpus bool) (*writer, error) {
-	w := &writer{format: format, db: db, runID: runID, corpus: corpus}
-	if outPath == "" {
-		w.out = os.Stdout
-	} else {
+	var out io.Writer = os.Stdout
+	if outPath != "" {
 		lo, err := newLazyOut(outPath)
 		if err != nil {
 			return nil, err
 		}
-		w.out = lo
+		out = lo
 	}
+	return newWriterTo(out, format, sch, db, runID, corpus)
+}
+
+// newWriterTo is newWriter over an explicit sink (a pipe, a buffer, a
+// file the caller owns) — the batch streaming facade builds on it.
+func newWriterTo(out io.Writer, format string, sch *extract.Schema, db *store.DB, runID string, corpus bool) (*writer, error) {
+	w := &writer{format: format, db: db, runID: runID, corpus: corpus, out: out}
 	switch format {
-	case "jsonl", "json":
+	case "jsonl":
 		w.enc = json.NewEncoder(w.out)
+	case "json":
+		// Framed by write/close with json.Marshal per record — see write.
 	case "csv":
 		w.cols = csvColumns(sch)
 		w.csvW = csv.NewWriter(w.out)
@@ -188,23 +202,67 @@ func (w *writer) record(r core.PageResult) map[string]any {
 	return map[string]any{"url": r.Task.URL, "extracted": r.Record}
 }
 
-func (w *writer) write(r core.PageResult) error {
+// write serializes one page and returns the envelopes it wrote — one for
+// a record, N for a chunked corpus page — so the sink hands OnRecord (the
+// exporter tee) exactly what --out received, never a re-derived shape.
+func (w *writer) write(r core.PageResult) ([]map[string]any, error) {
 	url := r.Task.URL
 	switch w.format {
 	case "jsonl":
-		if err := w.enc.Encode(w.record(r)); err != nil {
-			return fmt.Errorf("crawl: jsonl encode: %w", err)
+		if w.chunk != nil {
+			opts := *w.chunk
+			opts.URL, opts.Title = r.Task.URL, r.Title
+			var out []map[string]any
+			for _, ch := range clean.ChunkMarkdown(r.Text, opts) {
+				// The struct is the one envelope definition; the map is its
+				// decoded form for OnRecord.
+				raw, err := json.Marshal(ch)
+				if err != nil {
+					return out, fmt.Errorf("crawl: chunk encode: %w", err)
+				}
+				if _, err := w.out.Write(append(raw, '\n')); err != nil {
+					return out, fmt.Errorf("crawl: jsonl write: %w", err)
+				}
+				var rec map[string]any
+				if err := json.Unmarshal(raw, &rec); err != nil {
+					return out, fmt.Errorf("crawl: chunk decode: %w", err)
+				}
+				out = append(out, rec)
+				w.n++
+			}
+			return out, nil
+		}
+		rec := w.record(r)
+		if err := w.enc.Encode(rec); err != nil {
+			return nil, fmt.Errorf("crawl: jsonl encode: %w", err)
 		}
 		w.n++
-		return nil
+		return []map[string]any{rec}, nil
 	case "json":
-		w.buf = append(w.buf, w.record(r))
+		// Stream the array: '[' before the first record, ',' before each
+		// later one, ']' at close. One record in RAM at a time; the bytes
+		// are exactly what encoding the whole array at once produced.
+		sep := ","
+		if !w.started {
+			sep, w.started = "[", true
+		}
+		if _, err := io.WriteString(w.out, sep); err != nil {
+			return nil, fmt.Errorf("crawl: json write: %w", err)
+		}
+		rec := w.record(r)
+		raw, err := json.Marshal(rec)
+		if err != nil {
+			return nil, fmt.Errorf("crawl: json encode: %w", err)
+		}
+		if _, err := w.out.Write(raw); err != nil {
+			return nil, fmt.Errorf("crawl: json write: %w", err)
+		}
 		w.n++
-		return nil
+		return []map[string]any{rec}, nil
 	case "csv":
 		if !w.header {
 			if err := w.csvW.Write(w.cols); err != nil {
-				return fmt.Errorf("crawl: csv header: %w", err)
+				return nil, fmt.Errorf("crawl: csv header: %w", err)
 			}
 			w.header = true
 		}
@@ -223,31 +281,31 @@ func (w *writer) write(r core.PageResult) error {
 				// Covers json.Number and any decoded scalar the switch
 				// missed without rejecting nested maps/slices below.
 				if _, isMap := v.(map[string]any); isMap {
-					return fmt.Errorf("crawl: csv: nested value in field %q (flat schemas only)", c)
+					return nil, fmt.Errorf("crawl: csv: nested value in field %q (flat schemas only)", c)
 				}
 				if _, isSlice := v.([]any); isSlice {
-					return fmt.Errorf("crawl: csv: nested value in field %q (flat schemas only)", c)
+					return nil, fmt.Errorf("crawl: csv: nested value in field %q (flat schemas only)", c)
 				}
 				row[i] = strings.TrimSpace(fmt.Sprintf("%v", t))
 			}
 		}
 		if err := w.csvW.Write(row); err != nil {
-			return fmt.Errorf("crawl: csv write: %w", err)
+			return nil, fmt.Errorf("crawl: csv write: %w", err)
 		}
 		w.n++
-		return nil
+		return []map[string]any{w.record(r)}, nil
 	case "sqlite":
 		raw, err := json.Marshal(r.Record)
 		if err != nil {
-			return fmt.Errorf("crawl: marshal record: %w", err)
+			return nil, fmt.Errorf("crawl: marshal record: %w", err)
 		}
 		if err := w.db.InsertRecord(w.runID, url, string(raw)); err != nil {
-			return err
+			return nil, err
 		}
 		w.n++
-		return nil
+		return []map[string]any{w.record(r)}, nil
 	}
-	return fmt.Errorf("crawl: unknown format %q", w.format)
+	return nil, fmt.Errorf("crawl: unknown format %q", w.format)
 }
 
 func (w *writer) close() error {
@@ -256,12 +314,12 @@ func (w *writer) close() error {
 	case "jsonl":
 		// streamed; nothing to flush
 	case "json":
-		buf := w.buf
-		if buf == nil {
-			buf = []any{}
+		end := "]\n"
+		if !w.started {
+			end = "[]\n" // an empty run is still a valid (empty) array for json consumers
 		}
-		if err = w.enc.Encode(buf); err != nil {
-			err = fmt.Errorf("crawl: json encode: %w", err)
+		if _, werr := io.WriteString(w.out, end); werr != nil {
+			err = fmt.Errorf("crawl: json write: %w", werr)
 		}
 	case "csv":
 		w.csvW.Flush()
@@ -275,12 +333,8 @@ func (w *writer) close() error {
 	return err
 }
 
-func (w *writer) count() int {
-	if w.format == "json" {
-		return len(w.buf)
-	}
-	return w.n
-}
+// count is w.n for every format (records written, not pages).
+func (w *writer) count() int { return w.n }
 
 func (w *writer) closeQuiet() {
 	_ = w.closeFile() //nolint:errcheck // error-path cleanup; close error unactionable
