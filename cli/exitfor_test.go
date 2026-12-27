@@ -34,6 +34,7 @@ func TestExitCode(t *testing.T) {
 		{"oauth not signed in", fmt.Errorf("cli: %w", extract.ErrNotSignedIn), 7},
 		{"oauth reauth", fmt.Errorf("cli: %w", extract.ErrOAuthReauth), 7},
 		{"quality", &clean.QualityError{Issue: clean.IssueEmpty, URL: "http://x"}, 8},
+		{"quality wrapped", fmt.Errorf("scrape: %w", &clean.QualityError{Issue: clean.IssueEmpty, URL: "http://x"}), 8},
 		{"cost ceiling", fmt.Errorf("scrape: running 1 > max 0.5: %w", crawl.ErrCostCeiling), 6},
 		{"robots", fmt.Errorf("crawl: seed h: %w", crawl.ErrRobotsBlocked), 5},
 		{"bad scope", fmt.Errorf("crawl: %w", crawl.ErrBadScope), 2},
@@ -56,6 +57,37 @@ func TestExitCode(t *testing.T) {
 				t.Errorf("exitCode(%v) = %d, want %d", tt.err, got, tt.want)
 			}
 		})
+	}
+}
+
+// Delegation proof: on every pipeline error the CLI table IS
+// scrape.ExitCode (the REST envelope and MCP read the same numbers);
+// only *cmdError and config.ErrInvalid are CLI-local.
+func TestExitCode_DelegatesToScrape(t *testing.T) {
+	t.Parallel()
+	pipeline := []error{
+		scrape.ValidateOptions(scrape.Options{Render: "nope"}),
+		fmt.Errorf("scrape: %w", scrape.ErrMissingKey),
+		&clean.QualityError{Issue: clean.IssueEmpty, URL: "http://x"},
+		&fetch.ChallengeError{Vendor: "cloudflare", StatusCode: 403, URL: "https://x"},
+		fmt.Errorf("crawl: %w", crawl.ErrCostCeiling),
+		fmt.Errorf("crawl: %w", crawl.ErrRobotsBlocked),
+		fmt.Errorf("crawl: %w", crawl.ErrSitemapOnlyEmpty),
+		fmt.Errorf("vertical: %w", vertical.ErrNoCatalog),
+		fmt.Errorf("crawl: %w", extract.ErrListShape),
+		errors.New("plain"),
+	}
+	for _, err := range pipeline {
+		if got, want := exitCode(err), scrape.ExitCode(err); got != want {
+			t.Errorf("exitCode(%v) = %d, scrape.ExitCode = %d", err, got, want)
+		}
+	}
+	// The two CLI-local arms are the only divergence.
+	if got := exitCode(fail(4, "crawl: partial")); got != 4 {
+		t.Errorf("cmdError code = %d, want its own 4", got)
+	}
+	if got := exitCode(fmt.Errorf("config: %w", config.ErrInvalid)); got != 2 || scrape.ExitCode(config.ErrInvalid) == 2 {
+		t.Errorf("config.ErrInvalid: cli %d, scrape %d — must be CLI-local 2 / shared 1", got, scrape.ExitCode(config.ErrInvalid))
 	}
 }
 
