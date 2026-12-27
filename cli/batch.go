@@ -90,29 +90,41 @@ type batchOptions struct {
 	Model           string
 }
 
-// runBatch streams one record per URL as it finishes. Two modes: markdown
-// (no --schema/--vertical: today's {url,ok,title,markdown} items, jsonl|json)
-// and records (--schema or --vertical: {url,extracted} per record in
-// crawl's formats through the crawl record writer — csv/sqlite need it).
-// The 100-URL cap stays on the MCP path (scrape.Batch); the CLI has none.
-func runBatch(ctx context.Context, urls []string, o batchOptions) error {
+// batchInputs are what runBatch's pre-I/O gate produced — the resolved
+// config, the full URL list (args plus --file), the profile-resolved
+// cookies/headers and the mode — so nothing is read or resolved twice.
+type batchInputs struct {
+	cfg        config.Config
+	urls       []string
+	format     string // o.Format, or jsonl
+	cookies    string
+	headers    []string
+	extraction bool // --schema or --vertical: records mode
+}
+
+// validateBatch is batch's pre-I/O gate: the --file read, the URL list,
+// --concurrency, the format (and its schema/vertical requirement), the
+// saved profile, then scrape.ValidateOptions. Shared by runBatch and
+// `magpie run` (whose --dry-run stops here).
+func validateBatch(urls []string, o batchOptions) (batchInputs, error) {
+	var in batchInputs
 	cfg, err := resolveConfig()
 	if err != nil {
-		return err
+		return in, err
 	}
 	if o.File != "" {
 		more, err := readURLFile(o.File)
 		if err != nil {
-			return err
+			return in, err
 		}
 		urls = append(urls, more...)
 	}
 	// Input validation fails pre-I/O, before any fetch or DB row.
 	if len(urls) == 0 {
-		return fail(2, "batch: at least one URL is required (args or --file)")
+		return in, fail(2, "batch: at least one URL is required (args or --file)")
 	}
 	if o.Concurrency <= 0 {
-		return fail(2, "batch: --concurrency %d must be positive", o.Concurrency)
+		return in, fail(2, "batch: --concurrency %d must be positive", o.Concurrency)
 	}
 	format := o.Format
 	if format == "" {
@@ -123,18 +135,32 @@ func runBatch(ctx context.Context, urls []string, o batchOptions) error {
 	case "jsonl", "json":
 	case "csv", "sqlite":
 		if !extraction {
-			return fail(2, "batch: --format %s needs --schema or --vertical (records to write)", format)
+			return in, fail(2, "batch: --format %s needs --schema or --vertical (records to write)", format)
 		}
 	default:
-		return fail(2, "batch: --format %q must be jsonl|json|csv|sqlite", o.Format)
+		return in, fail(2, "batch: --format %q must be jsonl|json|csv|sqlite", o.Format)
 	}
 	cookies, headers, perr := resolveProfile(o.AsProfile, o.Cookies, o.Headers)
 	if perr != nil {
-		return fail(2, "%v", perr)
+		return in, fail(2, "%v", perr)
 	}
 	if err := scrape.ValidateOptions(scrape.Options{Browser: o.Browser, Lang: o.Lang, Vertical: o.Vertical, Render: o.Render, Headers: headers, CDP: o.CDP}); err != nil {
+		return in, err
+	}
+	return batchInputs{cfg: cfg, urls: urls, format: format, cookies: cookies, headers: headers, extraction: extraction}, nil
+}
+
+// runBatch streams one record per URL as it finishes. Two modes: markdown
+// (no --schema/--vertical: today's {url,ok,title,markdown} items, jsonl|json)
+// and records (--schema or --vertical: {url,extracted} per record in
+// crawl's formats through the crawl record writer — csv/sqlite need it).
+// The 100-URL cap stays on the MCP path (scrape.Batch); the CLI has none.
+func runBatch(ctx context.Context, urls []string, o batchOptions) error {
+	in, err := validateBatch(urls, o)
+	if err != nil {
 		return err
 	}
+	cfg, urls, cookies, headers, format, extraction := in.cfg, in.urls, in.cookies, in.headers, in.format, in.extraction
 
 	db, err := openCmdDB(cfg)
 	if err != nil {
