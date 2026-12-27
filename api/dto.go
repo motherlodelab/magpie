@@ -278,11 +278,13 @@ type Job struct {
 	ExitCode        int       `json:"exit_code,omitempty" jsonschema:"the CLI exit code a failed job would have (0 otherwise)"`
 }
 
-// RecordOut is one extracted record of a crawl job.
+// RecordOut is one extracted record of a crawl job (a records-page row
+// and the SSE `record` frame; Dropped rides the frame only).
 type RecordOut struct {
-	URL    string         `json:"url"`
-	Record map[string]any `json:"record"`
-	TS     string         `json:"ts"`
+	URL     string         `json:"url"`
+	Record  map[string]any `json:"record"`
+	TS      string         `json:"ts,omitempty"`
+	Dropped int            `json:"dropped,omitempty"`
 }
 
 // RecordsPage is GET /runs/{id}/records: a stable offset/limit page.

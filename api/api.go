@@ -137,25 +137,30 @@ func New(d Deps) *Server {
 	return s
 }
 
-// jobFinished publishes the terminal frame for a stored row: `done` with
-// the crawl's counts (or a research report's summary), `error` with the
-// verbatim message and exit code.
+// jobFinished publishes the terminal frame for a stored row (called by
+// the registry once the row is terminal).
 func (s *Server) jobFinished(j store.Job) {
+	s.bus.publish(j.ID, terminalEvent(j))
+}
+
+// terminalEvent is a terminal row's frame: `error` with the verbatim
+// message and exit code for a failed job, otherwise `done` with the
+// crawl's counts when the result carries them.
+func terminalEvent(j store.Job) event {
 	if j.Status == store.JobFailed {
 		ev := ErrorEvent{Message: j.Error, ExitCode: 1}
 		var f failureResult
 		if json.Unmarshal(j.Result, &f) == nil {
 			ev.ExitCode = f.ExitCode
 		}
-		s.bus.publish(j.ID, event{evError, ev})
-		return
+		return event{evError, ev}
 	}
 	ev := DoneEvent{RunID: j.RunID}
 	var cr crawlJobResult
 	if json.Unmarshal(j.Result, &cr) == nil {
 		ev.PagesOK, ev.PagesErr, ev.Records = cr.PagesOK, cr.PagesErr, cr.Records
 	}
-	s.bus.publish(j.ID, event{evDone, ev})
+	return event{evDone, ev}
 }
 
 // Routes is the table, in document order. Handlers are bound to s here.
@@ -173,6 +178,7 @@ func (s *Server) routes() []Route {
 		responds[Job](primaryStatus(typedRoute[CrawlRequest, JobAccepted](Route{Method: http.MethodPost, Path: "/api/v1/crawl", Summary: "Crawl a site in the background (202: poll status_url, stream events_url, read records_url); wait:true runs it inline and answers 200 with the finished Job", Handle: s.handleCrawl}), http.StatusAccepted), http.StatusOK),
 		primaryStatus(typedRoute[NoBody, Job](Route{Method: http.MethodDelete, Path: "/api/v1/runs/{id}", Summary: "Cancel a job: 202 with the Job as it stands (cancelled at once when queued; cancel_requested while running); 409 once terminal", Handle: s.handleRunCancel}), http.StatusAccepted),
 		typedRoute[NoBody, Job](Route{Method: http.MethodGet, Path: "/api/v1/runs/{id}", Summary: "One job: status, cancel flag, live run stats, result or error", Handle: s.handleRunGet}),
+		{Method: http.MethodGet, Path: "/api/v1/runs/{id}/events", ContentType: "text/event-stream", Summary: "Server-Sent Events for a job: progress, record, done|error frames; ': ping' every 15 s", Handle: s.handleRunEvents},
 		responds[RecordsPage](Route{Method: http.MethodGet, Path: "/api/v1/runs/{id}/records", Summary: "A stable offset/limit page of a crawl job's records (limit ≤ 1000)", ContentType: "application/json", Handle: s.handleRunRecords}, http.StatusOK),
 	}
 }

@@ -6,12 +6,17 @@ package api
 // counts are observable; nothing leaves the loopback.
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+// manyLeaves is the /many tree's width: more than a subscriber's buffer.
+const manyLeaves = 300
 
 type fixture struct {
 	*httptest.Server
@@ -86,6 +91,22 @@ func newGatedFixture(t *testing.T, gated bool) *fixture {
 			_, _ = w.Write([]byte(pageHTML("Crawl " + n))) //nolint:errcheck // fixture
 		})
 	}
+	// A wide tree for buffer-overflow proofs: /many links to 300 leaf pages
+	// (one progress + one record frame each — more than a subscriber's 256).
+	mux.HandleFunc("/many", func(w http.ResponseWriter, _ *http.Request) {
+		f.hits.Add(1)
+		var b strings.Builder
+		b.WriteString(`<!doctype html><html><head><title>Many</title></head><body>`)
+		for i := 0; i < manyLeaves; i++ {
+			fmt.Fprintf(&b, `<a href="/many/%d">%d</a>`, i, i)
+		}
+		b.WriteString(`<p>` + prose + `</p></body></html>`)
+		_, _ = w.Write([]byte(b.String())) //nolint:errcheck // fixture
+	})
+	mux.HandleFunc("/many/", func(w http.ResponseWriter, r *http.Request) {
+		f.hits.Add(1)
+		_, _ = w.Write([]byte(pageHTML("Leaf " + r.URL.Path))) //nolint:errcheck // fixture
+	})
 	mux.HandleFunc("/robots.txt", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = w.Write([]byte("User-agent: *\nDisallow: /blocked\nAllow: /\nSitemap: " + f.URL + "/sitemap.xml\n")) //nolint:errcheck // fixture
