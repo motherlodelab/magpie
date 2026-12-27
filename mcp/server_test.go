@@ -561,7 +561,11 @@ func TestMCP_CrawlAsync(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("async crawl_site: %v", res.Content)
 	}
-	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+	// A correctness bound, not a latency benchmark (testing.md): the call
+	// returns while the gated crawl is still held. 100 ms flaked under
+	// suite-wide load; a synchronous crawl would block on the gate until
+	// the test timeout, which is the regression this guards.
+	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Errorf("async crawl_site took %v; it must return while the crawl runs", elapsed)
 	}
 	out := decodeOut(t, res)
@@ -570,11 +574,14 @@ func TestMCP_CrawlAsync(t *testing.T) {
 		t.Fatalf("async out = %v, want run_id + status queued", out)
 	}
 	// Poll path unchanged: re-invoking with that run_id reports the stored
-	// status while the crawl is still held at /b.
+	// status while the crawl is still held at /b. queued or running — both
+	// mean "held, not finished": the registry goroutine reaches
+	// SetJobRunning asynchronously and under suite-wide load this poll can
+	// land first (it did, as a flake). A terminal status would be the bug.
 	res = callTool(t, cs, "crawl_site", map[string]any{"run_id": runID}, "")
 	out = decodeOut(t, res)
-	if out["status"] != "running" {
-		t.Errorf("poll while running = %v, want status running", out)
+	if st := out["status"]; st != "queued" && st != "running" {
+		t.Errorf("poll while held = %v, want status queued or running", out)
 	}
 	release()
 	j := waitJob(t, db, runID)

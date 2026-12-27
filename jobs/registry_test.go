@@ -52,6 +52,25 @@ func waitFor(t *testing.T, r *Registry, id, status string) store.Job {
 	return store.Job{}
 }
 
+// waitOneRunning polls until exactly one job is running and returns it —
+// for the tests that submit several jobs before any starts: which one
+// wins a slot is scheduler-dependent under sem + g.Go (amendment 6), so
+// a test must never name the submission it expects to run.
+func waitOneRunning(t *testing.T, r *Registry) store.Job {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		running, err := r.List(0, store.JobRunning)
+		if err == nil && len(running) == 1 {
+			return running[0]
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	running, _ := r.List(0, store.JobRunning) //nolint:errcheck // Fatalf reports whatever we have
+	t.Fatalf("no single running job within 5s (running: %d)", len(running))
+	return store.Job{}
+}
+
 // blockUntilDone is a run that holds its slot until ctx ends, then
 // reports the ctx error — the shape of a cancelled crawl.
 func blockUntilDone(ctx context.Context, _ store.Job) (any, error) {
@@ -145,7 +164,12 @@ func TestRegistry_Bounded(t *testing.T) {
 			time.Sleep(time.Millisecond)
 		}
 	}()
-	waitFor(t, reg, ids[0], store.JobRunning)
+	// Whichever job wins the slot is the holder — never assert it is ids[0].
+	// Start order is scheduler-dependent under sem + g.Go (amendment 6):
+	// under suite-wide load a later submission takes the slot first and
+	// ids[0] then queues behind a holder that is never released — the
+	// 5-second flake this line used to be.
+	waitOneRunning(t, reg)
 	time.Sleep(10 * time.Millisecond)
 	if n := started.Load(); n != 1 {
 		t.Errorf("started = %d with max=1 and the slot held; want 1", n)
