@@ -259,6 +259,26 @@ func TestValidateOptions_SuggestAPIStaticRejected(t *testing.T) {
 	}
 }
 
+// TestValidateOptions_BlockAssetsStaticRejected — F-12: --block-assets is
+// browser-only, rejected under static like the other browser-only flags,
+// with the house message; accepted under every other render.
+func TestValidateOptions_BlockAssetsStaticRejected(t *testing.T) {
+	err := ValidateOptions(Options{BlockAssets: true, Render: "static"})
+	var oe *OptionsError
+	if !errors.As(err, &oe) {
+		t.Fatalf("err = %v, want *OptionsError", err)
+	}
+	const want = "scrape: block-assets requires browser rendering (render auto|browser, not static)"
+	if err.Error() != want {
+		t.Errorf("err = %q, want %q", err.Error(), want)
+	}
+	for _, render := range []string{"", "auto", "browser"} {
+		if err := ValidateOptions(Options{BlockAssets: true, Render: render}); err != nil {
+			t.Errorf("render %q: %v", render, err)
+		}
+	}
+}
+
 // TestValidateOptions_CDP — Phase J: the endpoint must be an absolute
 // ws/wss/http(s) URL; the error text is redacted (no userinfo).
 func TestValidateOptions_CDP(t *testing.T) {

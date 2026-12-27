@@ -71,8 +71,9 @@ func (c *crawlContext) fetchPage(ctx context.Context, task core.FetchTask) (core
 		}
 		bresp, berr := func() (*fetch.FetchResponse, error) {
 			defer c.gate.Release()
-			rod := fetch.NewRodFetcher()
-			rod.Proxy = c.opts.Proxy
+			// A warm browser from the pool, in its own incognito context —
+			// the old throwaway's isolation at none of its launch cost.
+			rod := fetch.Session("", c.opts.Proxy)
 			defer func() { _ = rod.Close() }() //nolint:errcheck // teardown unactionable
 			return rod.Fetch(ctx, fetch.FetchRequest{URL: task.URL, Lang: c.opts.Lang})
 		}()

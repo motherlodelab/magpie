@@ -111,3 +111,77 @@ func TestParseActions(t *testing.T) {
 		}
 	})
 }
+
+// TestParseActions_NewVerbs: the F-12 verbs — select, press, hover and the
+// network-quiet wait-idle — parse field-by-field with positional validation.
+func TestParseActions_NewVerbs(t *testing.T) {
+	t.Parallel()
+	acts, err := fetch.ParseActions([]string{
+		"select #country DE",
+		"press Enter",
+		"hover .item",
+		"wait-idle 5000",
+		"wait-idle",
+	})
+	if err != nil {
+		t.Fatalf("ParseActions: %v", err)
+	}
+	want := []fetch.Action{
+		{Verb: "select", Sel: "#country", Text: "DE"},
+		{Verb: "press", Text: "Enter"},
+		{Verb: "hover", Sel: ".item"},
+		{Verb: "wait-idle", Ms: 5000},
+		{Verb: "wait-idle", Ms: fetch.DefaultIdleWait},
+	}
+	if len(acts) != len(want) {
+		t.Fatalf("got %d actions, want %d: %+v", len(acts), len(want), acts)
+	}
+	for i := range want {
+		if acts[i] != want[i] {
+			t.Errorf("action %d = %+v, want %+v", i, acts[i], want[i])
+		}
+	}
+	for _, c := range []struct {
+		name string
+		line string
+		want []string // substrings the error must carry
+	}{
+		{"select needs a selector", "select", []string{"line 1", "select", "selector"}},
+		{"select needs a value", "select #country", []string{"line 1", "select", "value"}},
+		{"press needs a key", "press", []string{"line 1", "press", "key"}},
+		{"press unknown key", "press Frobnicate", []string{"line 1", "Frobnicate", "Enter"}},
+		{"hover needs a selector", "hover", []string{"line 1", "hover", "selector"}},
+		{"wait-idle non-numeric", "wait-idle soon", []string{"line 1", "wait-idle", "milliseconds"}},
+		{"wait-idle negative", "wait-idle -1", []string{"line 1", "wait-idle"}},
+		{"wait-idle cap", "wait-idle 40000", []string{"line 1", "40000", "30000"}},
+	} {
+		_, err := fetch.ParseActions([]string{c.line})
+		if err == nil {
+			t.Errorf("%s: want error, got nil", c.name)
+			continue
+		}
+		for _, s := range c.want {
+			if !strings.Contains(err.Error(), s) {
+				t.Errorf("%s: error %q lacks %q", c.name, err, s)
+			}
+		}
+	}
+}
+
+// TestParseActions_UnknownVerbMessage: the unknown-verb error names every
+// verb the DSL knows, so a typo is self-explanatory.
+func TestParseActions_UnknownVerbMessage(t *testing.T) {
+	t.Parallel()
+	_, err := fetch.ParseActions([]string{"click #a", "frobnicate #x"})
+	if err == nil {
+		t.Fatal("want error")
+	}
+	for _, verb := range []string{"click", "type", "scroll", "wait", "wait-for", "screenshot", "eval-js", "select", "press", "hover", "wait-idle"} {
+		if !strings.Contains(err.Error(), verb) {
+			t.Errorf("unknown-verb error %q does not list %q", err, verb)
+		}
+	}
+	if !strings.Contains(err.Error(), "line 2") {
+		t.Errorf("unknown-verb error %q lacks the line number", err)
+	}
+}

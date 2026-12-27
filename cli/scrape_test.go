@@ -925,3 +925,55 @@ func TestScrape_NoSuggestFlagByteIdentical(t *testing.T) {
 		}
 	}
 }
+
+// TestScrape_BlockAssetsStaticExit2PreIO — F-12: --render static
+// --block-assets is a usage error before any I/O (exit 2, the house
+// message, zero requests), through runScrape and the cobra command; the
+// --full-page flag parses and rides the run (it only affects the browser
+// path's screenshot verb, so a static page with it is fine).
+func TestScrape_BlockAssetsStaticExit2PreIO(t *testing.T) {
+	testEnv(t, "cache.db")
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("<html><body><p>ok</p></body></html>")) //nolint:errcheck // test server
+	}))
+	t.Cleanup(srv.Close)
+	const want = "scrape: block-assets requires browser rendering (render auto|browser, not static)"
+
+	err := runScrape(t.Context(), srv.URL, scrapeOptions{Format: "json", Render: "static", BlockAssets: true})
+	if codeOf(err) != 2 {
+		t.Fatalf("exit = %d (err=%v), want 2", codeOf(err), err)
+	}
+	if err.Error() != want {
+		t.Errorf("err = %q, want %q", err.Error(), want)
+	}
+
+	resetGlobals()
+	root := rootCmd()
+	captureOutput(t, func() {
+		root.SetArgs([]string{"scrape", srv.URL, "--render", "static", "--block-assets"})
+		err = root.Execute()
+	})
+	if codeOf(err) != 2 || !strings.Contains(err.Error(), want) {
+		t.Errorf("cobra: exit = %d err=%v, want 2 with the house message", codeOf(err), err)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Errorf("server hit %d times; the rejection must be pre-I/O", n)
+	}
+
+	// --full-page parses and rides a static run untouched (the page is
+	// fetched normally; the flag has no browser to act on).
+	resetGlobals()
+	root = rootCmd()
+	captureOutput(t, func() {
+		root.SetArgs([]string{"scrape", srv.URL, "--render", "static", "--full-page", "--format", "json"})
+		err = root.Execute()
+	})
+	if err != nil {
+		t.Errorf("--full-page on a static run: %v", err)
+	}
+	if n := hits.Load(); n != 1 {
+		t.Errorf("server hit %d times, want 1", n)
+	}
+}

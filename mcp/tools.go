@@ -39,12 +39,13 @@ type ScrapeIn struct {
 	Profile         string     `json:"profile,omitempty" jsonschema:"header profile: default, chrome, firefox, safari, edge, ios, or chrome_android"`
 	Browser         string     `json:"browser,omitempty" jsonschema:"TLS-impersonating browser fingerprint: chrome, firefox, safari, edge, ios, chrome_android, or random"`
 	Cookies         string     `json:"cookies,omitempty" jsonschema:"raw Cookie header value"`
-	Actions         StringList `json:"actions,omitempty" jsonschema:"browser action lines (rod), one per element: click <sel> | type <sel> <text> | scroll <n|top|bottom> | wait <ms> | wait-for <sel> | eval-js <expr>; forces browser rendering; screenshot is CLI-only"`
+	Actions         StringList `json:"actions,omitempty" jsonschema:"browser action lines (rod), one per element: click <sel> | type <sel> <text> | scroll <n|top|bottom> | wait <ms> | wait-for <sel> | select <sel> <value> | press <key> | hover <sel> | wait-idle [ms] | eval-js <expr>; forces browser rendering; screenshot is CLI-only"`
 	Lang            string     `json:"lang,omitempty" jsonschema:"Accept-Language header value, e.g. fr-CA,fr;q=0.9 (no control characters)"`
 	Headers         StringList `json:"headers,omitempty" jsonschema:"raw request headers, repeatable: Name: value (no control characters; wins over profile defaults)"`
 	CaptureXHR      StringList `json:"capture_xhr,omitempty" jsonschema:"Go regexps: capture matching XHR/fetch response bodies (browser rendering only)"`
 	SuggestAPI      *FlexBool  `json:"suggest_api,omitempty" jsonschema:"rank the page's XHR/fetch JSON responses and suggest the API endpoints behind it (browser rendering only; output key suggested_api)"`
 	CDP             string     `json:"cdp_url,omitempty" jsonschema:"remote browser CDP endpoint (ws://, wss://, http(s)://); overrides MAGPIE_CDP_URL"`
+	BlockAssets     *FlexBool  `json:"block_assets,omitempty" jsonschema:"refuse image/font/media requests on the browser path (faster renders; browser rendering only)"`
 }
 
 // ScrapeOut is the scrape_url output.
@@ -105,7 +106,7 @@ func handleScrape(d Deps) func(context.Context, *sdk.CallToolRequest, ScrapeIn) 
 			Actions: []string(in.Actions), Lang: in.Lang,
 			Headers:    []string(in.Headers),
 			CaptureXHR: []string(in.CaptureXHR), CDP: in.CDP,
-			SuggestAPI: suggest,
+			SuggestAPI: suggest, BlockAssets: flexBool(in.BlockAssets, false),
 		})
 		if err != nil {
 			werr := fmt.Errorf("mcp: scrape_url: %w", err)

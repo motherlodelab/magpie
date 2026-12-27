@@ -28,7 +28,10 @@ var (
 // The cmd/magpie shim is `os.Exit(cli.Execute())` so generated custom
 // binaries share the exact tree.
 func Execute() int {
-	code, _ := executeFor(rootCmd()) //nolint:errcheck // already printed by exitFor inside executeFor
+	// The warm browser pool outlives no process: Chrome is shut down and
+	// its temp profiles removed here, once, on the way out.
+	defer func() { _ = fetch.ClosePool() }() //nolint:errcheck // teardown at exit; failure unactionable
+	code, _ := executeFor(rootCmd())         //nolint:errcheck // already printed by exitFor inside executeFor
 	return code
 }
 

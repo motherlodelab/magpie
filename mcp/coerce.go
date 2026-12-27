@@ -261,6 +261,7 @@ func (in *ScrapeIn) UnmarshalJSON(data []byte) error {
 		CaptureXHR      json.RawMessage `json:"capture_xhr"`
 		SuggestAPI      json.RawMessage `json:"suggest_api"`
 		CDP             string          `json:"cdp_url"`
+		BlockAssets     json.RawMessage `json:"block_assets"`
 	}
 	if err := json.Unmarshal(data, &sh); err != nil {
 		return err
@@ -289,6 +290,9 @@ func (in *ScrapeIn) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	if err := decodeFlexField("suggest_api", sh.SuggestAPI, &in.SuggestAPI); err != nil {
+		return err
+	}
+	if err := decodeFlexField("block_assets", sh.BlockAssets, &in.BlockAssets); err != nil {
 		return err
 	}
 	return decodeFlexField("only_main_content", sh.OnlyMainContent, &in.OnlyMainContent)

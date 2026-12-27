@@ -783,8 +783,8 @@ func TestIn_RoundTrip(t *testing.T) {
 			Render: "static", UseCache: flexTrue(), PageFormat: "llm",
 			Include: []string{"article"}, Exclude: []string{"nav"}, OnlyMainContent: flexTrue(),
 			Profile: "chrome", Cookies: "a=b",
-			Actions: []string{"click #consent", "wait-for .row:nth-child(30)"}, Lang: "fr-CA,fr;q=0.9",
-			SuggestAPI: flexTrue(),
+			Actions: []string{"click #consent", "wait-for .row:nth-child(30)", "select #c DE", "press Enter", "hover .item", "wait-idle"}, Lang: "fr-CA,fr;q=0.9",
+			SuggestAPI: flexTrue(), BlockAssets: flexTrue(),
 		}
 		raw, err := json.Marshal(want)
 		if err != nil {
@@ -807,11 +807,14 @@ func TestIn_RoundTrip(t *testing.T) {
 		}
 		// The bool flag coerces too (widened schema admits "true").
 		var flagged magpiemcp.ScrapeIn
-		if err := json.Unmarshal([]byte(`{"suggest_api":"true"}`), &flagged); err != nil {
+		if err := json.Unmarshal([]byte(`{"suggest_api":"true","block_assets":"true"}`), &flagged); err != nil {
 			t.Fatalf("decode: %v", err)
 		}
 		if flagged.SuggestAPI == nil || !bool(*flagged.SuggestAPI) {
 			t.Errorf("suggest_api = %+v, want the coerced true (shadow dropped it?)", flagged.SuggestAPI)
+		}
+		if flagged.BlockAssets == nil || !bool(*flagged.BlockAssets) {
+			t.Errorf("block_assets = %+v, want the coerced true (shadow dropped it?)", flagged.BlockAssets)
 		}
 	})
 	t.Run("crawl", func(t *testing.T) {
