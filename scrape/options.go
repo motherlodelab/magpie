@@ -103,6 +103,11 @@ type Result struct {
 	Rendered       string
 	// Vertical names the extractor that produced Record ("" when unused).
 	Vertical string `json:",omitempty"`
+	// Records is the list-schema projection — one map per item across every
+	// snapshot (deduplicated); Pages the snapshot count a pagination verb
+	// took. Nil/0 for every non-list run (pinned).
+	Records []map[string]any `json:"records,omitempty"`
+	Pages   int              `json:"pages,omitempty"`
 	// ScreenshotPNG carries raw PNG bytes for page-format screenshot;
 	// never JSON-serialized (Rendered carries the base64 form).
 	ScreenshotPNG []byte `json:"-"`
@@ -187,6 +192,12 @@ func ValidateOptions(o Options) error {
 		if _, ok := vertical.Lookup(o.Vertical); !ok {
 			return &OptionsError{fmt.Sprintf("scrape: vertical %q unknown (see `magpie vertical --list`)", o.Vertical)}
 		}
+	}
+	// The one list-shape rejection (extract.ValidateListShape) at this
+	// edge: a bare top-level array or two array properties exits 2 before
+	// any fetch, with the D1 message under scrape's usual prefix.
+	if err := extract.ValidateListShape(o.Schema); err != nil {
+		return &OptionsError{fmt.Sprintf("scrape: %v", err)}
 	}
 	if len(o.Actions) > 0 {
 		if render == "static" {

@@ -185,3 +185,60 @@ func TestParseActions_UnknownVerbMessage(t *testing.T) {
 		t.Errorf("unknown-verb error %q lacks the line number", err)
 	}
 }
+
+// TestParseActions_Paginate — LIST.10: paginate and scroll-until-stable
+// parse with positional budgets (defaults 10; 1..100), the unknown-verb
+// message names them, and bad positional args carry the line number.
+func TestParseActions_Paginate(t *testing.T) {
+	t.Parallel()
+	acts, err := fetch.ParseActions([]string{
+		"paginate button.next",
+		"paginate a.rel-next 3",
+		"scroll-until-stable",
+		"scroll-until-stable 1",
+	})
+	if err != nil {
+		t.Fatalf("ParseActions: %v", err)
+	}
+	want := []fetch.Action{
+		{Verb: "paginate", Sel: "button.next", Ms: 10},
+		{Verb: "paginate", Sel: "a.rel-next", Ms: 3},
+		{Verb: "scroll-until-stable", Ms: 10},
+		{Verb: "scroll-until-stable", Ms: 1},
+	}
+	for i := range want {
+		if acts[i] != want[i] {
+			t.Errorf("action %d = %+v, want %+v", i, acts[i], want[i])
+		}
+	}
+	for _, c := range []struct {
+		name string
+		line string
+		want []string
+	}{
+		{"paginate needs a selector", "paginate", []string{"paginate", "selector"}},
+		{"paginate max 0", "paginate .next 0", []string{"paginate", "1..100"}},
+		{"paginate max 101", "paginate .next 101", []string{"paginate", "1..100"}},
+		{"paginate max not a number", "paginate .next many", []string{"paginate", "1..100"}},
+		{"scroll max 0", "scroll-until-stable 0", []string{"scroll-until-stable", "1..100"}},
+		{"scroll max -1", "scroll-until-stable -1", []string{"scroll-until-stable", "1..100"}},
+	} {
+		_, err := fetch.ParseActions([]string{"# c", c.line})
+		if err == nil {
+			t.Errorf("%s: want error, got nil", c.name)
+			continue
+		}
+		if !strings.Contains(err.Error(), "line 2") { // the comment line counts
+			t.Errorf("%s: error %q lacks line 2", c.name, err)
+		}
+		for _, s := range c.want {
+			if !strings.Contains(err.Error(), s) {
+				t.Errorf("%s: error %q lacks %q", c.name, err, s)
+			}
+		}
+	}
+	_, err = fetch.ParseActions([]string{"frobnicate #x"})
+	if err == nil || !strings.Contains(err.Error(), "paginate") || !strings.Contains(err.Error(), "scroll-until-stable") {
+		t.Errorf("unknown-verb error %q must list the pagination verbs", err)
+	}
+}

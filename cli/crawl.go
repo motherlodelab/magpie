@@ -402,7 +402,7 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 		// scope/SSRF → 2.
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "crawl: run_id=%s pages_ok=%d pages_err=%d records=%d\n", res.RunID, res.PagesOK, res.PagesErr, res.Records)
+	fmt.Fprintf(os.Stderr, "crawl: run_id=%s pages_ok=%d pages_err=%d records=%d duplicates=%d\n", res.RunID, res.PagesOK, res.PagesErr, res.Records, res.Duplicates)
 	if res.Records == 0 {
 		return fail(3, "crawl: no records extracted")
 	}

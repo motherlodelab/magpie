@@ -16,6 +16,7 @@ import (
 	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/core"
 	"github.com/motherlodelab/magpie/extract"
+	"github.com/motherlodelab/magpie/selector"
 	"github.com/motherlodelab/magpie/store"
 	"github.com/motherlodelab/magpie/xlsx"
 	"github.com/parquet-go/parquet-go"
@@ -184,9 +185,24 @@ func csvCell(s string) string {
 }
 
 // csvColumns = schema required[] then remaining sorted (deterministic).
+// A list schema's columns are its ITEM fields (item required[] first, then
+// sorted): rows are items, so the "flat schemas only" rule applies per item
+// and the array itself never reaches the csv writer.
 func csvColumns(sch *extract.Schema) []string {
-	obj, ok := sch.Raw.(map[string]any)
-	if !ok {
+	if name, ok := selector.ListProperty(sch); ok {
+		item := sch.Raw.(map[string]any)["properties"].(map[string]any)[name].(map[string]any)["items"].(map[string]any) //nolint:forcetypeassert // shape proven by ListProperty
+		return columnsOf(item)
+	}
+	return columnsOf(rootOf(sch))
+}
+
+func rootOf(sch *extract.Schema) map[string]any {
+	obj, _ := sch.Raw.(map[string]any)
+	return obj
+}
+
+func columnsOf(obj map[string]any) []string {
+	if obj == nil {
 		return nil
 	}
 	props, _ := obj["properties"].(map[string]any)

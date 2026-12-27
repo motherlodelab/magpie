@@ -203,7 +203,74 @@ func (c *crawlContext) extractPage(ctx context.Context, cl core.Cleaned) (core.P
 		}
 		st.loaded = true
 	}
-	hasDoc := len(st.doc.Fields) > 0
+	hasDoc := len(st.doc.Fields) > 0 || st.doc.Item != nil
+	listProp, isList := selector.ListProperty(c.opts.Schema)
+	// T05 (F-11) lands the crawl-level --actions pagination loop here:
+	// core.FetchedPage.Resp.Pages → one extractPage pass per snapshot →
+	// items → the sink's dedup (the D10 integration contract).
+
+	if hasDoc && isList {
+		applier := selector.NewApplier(st.doc, c.opts.Schema)
+		var rec map[string]any
+		var records []map[string]any
+		var nulls []string
+		// Markdown for the fill/heal LLM calls: cleanPage skips trafilatura
+		// when the item block looks complete, so clean on demand when the
+		// old container nulls after all (the single-record path's rule).
+		md := cl.Page.Markdown
+		if md == "" && html != "" {
+			if cleaned, cerr := clean.Clean(ctx, clean.RawPage{HTML: []byte(html), URL: cl.Task.URL, FinalURL: finalURL}); cerr == nil {
+				md = cleaned.Markdown
+			}
+		}
+		if st.doc.Item != nil {
+			records, nulls = applier.ApplyList(html, cl.Sidecar)
+		} else {
+			_, nulls = applier.ApplyList(html, cl.Sidecar) // every item field null: the heal trigger
+		}
+		if len(st.doc.Fields) > 0 { // top-level scalars still ride the single-record path
+			rec, _ = applier.Apply(html, cl.Sidecar)
+		}
+		var triggered []string
+		for _, f := range nulls {
+			if trig := st.healer.Observe(f, true); len(trig) > 0 {
+				triggered = append(triggered, trig...)
+			}
+		}
+		if st.doc.Item != nil {
+			for f := range st.doc.Item.Fields {
+				if !containsString(nulls, f) {
+					if trig := st.healer.Observe(f, false); len(trig) > 0 {
+						triggered = append(triggered, trig...)
+					}
+				}
+			}
+		}
+		if len(nulls) > 0 {
+			// Per-page LLM fill: the LLM's items array REPLACES the page's
+			// items (degraded but complete) and is retained under the list rule.
+			res, err := c.extractOne(ctx, md, cl.Sidecar, "extract", "")
+			if err != nil {
+				if errors.Is(err, ErrCostCeiling) {
+					return core.PageResult{}, err
+				}
+				// Degrade: emit the cached items only.
+				return core.PageResult{Task: cl.Task, Record: rec, Records: records}, nil
+			}
+			records = projectItems(res.Record, listProp)
+			if validRequired(res.Record, c.required) && listRetained(res.Record, listProp) {
+				st.healer.Retain(selector.SynthSample{URL: finalURL, HTML: html, Sidecar: cl.Sidecar, Truth: res.Record})
+			}
+		}
+		if len(triggered) > 0 {
+			c.healField(ctx, st, domain, finalURL, html, md, cl.Sidecar, triggered)
+		}
+		st.cachedPages++
+		if st.cachedPages%25 == 0 {
+			c.flushNullRates(st, domain)
+		}
+		return core.PageResult{Task: cl.Task, Record: rec, Records: records}, nil
+	}
 
 	if hasDoc {
 		// Markdown for fill/heal LLM calls (may have skipped trafilatura).
@@ -269,7 +336,7 @@ func (c *crawlContext) extractPage(ctx context.Context, cl core.Cleaned) (core.P
 		}
 		return core.PageResult{Task: cl.Task, Err: err}, nil
 	}
-	if validRequired(res.Record, c.required) {
+	if validRequired(res.Record, c.required) && (!isList || listRetained(res.Record, listProp)) {
 		st.healer.Retain(selector.SynthSample{URL: finalURL, HTML: html, Sidecar: cl.Sidecar, Truth: res.Record})
 		if len(st.healer.Samples()) >= 3 {
 			doc, serr := selector.Synthesize(ctx, st.healer.Samples(), c.opts.Schema, c.opts.Propose, nil)
@@ -285,7 +352,16 @@ func (c *crawlContext) extractPage(ctx context.Context, cl core.Cleaned) (core.P
 			}
 		}
 	}
-	return core.PageResult{Task: cl.Task, Record: res.Record}, nil
+	return core.PageResult{Task: cl.Task, Record: res.Record, Records: projectItems(res.Record, listProp)}, nil
+}
+
+func containsString(xs []string, s string) bool {
+	for _, x := range xs {
+		if x == s {
+			return true
+		}
+	}
+	return false
 }
 
 // qualityErr routes a non-2xx response through Clean+Classify, returning a

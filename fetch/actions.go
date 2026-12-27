@@ -36,11 +36,11 @@ const actionSettle = 500 * time.Millisecond
 
 // actionVerbs is the DSL's vocabulary — the help text and the
 // unknown-verb error list it in this order.
-const actionVerbs = "click|type|scroll|wait|wait-for|screenshot|eval-js|select|press|hover|wait-idle"
+const actionVerbs = "click|type|scroll|wait|wait-for|screenshot|eval-js|select|press|hover|wait-idle|paginate|scroll-until-stable"
 
 // ActionVerbsHelp is the DSL summary the CLI and MCP help texts carry —
 // one spelling of the grammar across every surface.
-const ActionVerbsHelp = "click <sel> | type <sel> <text…> | scroll <n|top|bottom> | wait <ms> | wait-for <sel> | screenshot <path> | eval-js <expr…> | select <sel> <value> | press <key> | hover <sel> | wait-idle [ms]"
+const ActionVerbsHelp = "click <sel> | type <sel> <text…> | scroll <n|top|bottom> | wait <ms> | wait-for <sel> | screenshot <path> | eval-js <expr…> | select <sel> <value> | press <key> | hover <sel> | wait-idle [ms] | paginate <next-sel> [max-pages=10] | scroll-until-stable [max-scrolls=10]"
 
 // keyNames maps the press verb's key names to rod keys; a single
 // character is itself (press a → the "a" key).
@@ -116,6 +116,22 @@ func ParseActions(lines []string) ([]Action, error) {
 				return nil, fmt.Errorf("fetch: action line %d: hover needs a selector", ln)
 			}
 			a = Action{Verb: verb, Sel: rest}
+		case "paginate":
+			sel, arg, _ := strings.Cut(rest, " ")
+			if sel == "" {
+				return nil, fmt.Errorf("fetch: action line %d: paginate needs a next selector", ln)
+			}
+			ms, err := parseBudget(ln, verb, arg)
+			if err != nil {
+				return nil, err
+			}
+			a = Action{Verb: verb, Sel: sel, Ms: ms}
+		case "scroll-until-stable":
+			ms, err := parseBudget(ln, verb, rest)
+			if err != nil {
+				return nil, err
+			}
+			a = Action{Verb: verb, Ms: ms}
 		case "wait", "wait-idle":
 			ms := DefaultIdleWait // wait-idle with no budget: the default cap
 			if rest != "" || verb == "wait" {
@@ -150,6 +166,20 @@ func ParseActions(lines []string) ([]Action, error) {
 		out = append(out, a)
 	}
 	return out, nil
+}
+
+// parseBudget reads a pagination verb's optional positional budget
+// (1..100; empty = the default). Positional, not a flag: the DSL has no
+// flag grammar (wait <ms>, scroll <n> precedent).
+func parseBudget(ln int, verb, arg string) (int, error) {
+	if arg == "" {
+		return defaultPaginateMax, nil
+	}
+	n, err := strconv.Atoi(arg)
+	if err != nil || n < 1 || n > 100 {
+		return 0, fmt.Errorf("fetch: action line %d: %s budget must be 1..100 (got %q)", ln, verb, arg)
+	}
+	return n, nil
 }
 
 // keyFor resolves a press verb key: a named key (Enter, Tab, ArrowDown…)
@@ -205,7 +235,8 @@ func (r *RodFetcher) FetchWithActions(ctx context.Context, req FetchRequest, act
 	if err != nil {
 		return nil, err
 	}
-	if err := runActions(cctx, page, idle, acts, req.FullPage); err != nil {
+	var pages []PageSnapshot // nil unless a pagination verb ran
+	if err := runActions(cctx, page, idle, acts, req.FullPage, &pages); err != nil {
 		_ = page.Close() //nolint:errcheck // error path; teardown failure unactionable
 		return nil, err
 	}
@@ -221,6 +252,10 @@ func (r *RodFetcher) FetchWithActions(ctx context.Context, req FetchRequest, act
 		return nil, fmt.Errorf("fetch: read html: %w", err)
 	}
 	resp := &FetchResponse{URL: req.URL, FinalURL: req.URL, StatusCode: 200, HTML: []byte(html)}
+	if len(pages) > 0 {
+		resp.Pages = pages
+		resp.FinalURL = pages[len(pages)-1].URL // the last snapshot's URL (page.HTML above IS its HTML)
+	}
 	if caps != nil {
 		resp.XHR = caps.drain(page) // body buffers evict at page.Close — drain first
 	}
@@ -238,12 +273,12 @@ func settle(ctx context.Context, idle *netIdle) error {
 
 // runActions executes action lines in order under the fetch budget.
 // fullPage is the screenshot verb's capture mode (FetchRequest.FullPage).
-func runActions(ctx context.Context, page *rod.Page, idle *netIdle, acts []Action, fullPage bool) error {
+func runActions(ctx context.Context, page *rod.Page, idle *netIdle, acts []Action, fullPage bool, pages *[]PageSnapshot) error {
 	for i, a := range acts {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("fetch: action %d (%s): %w", i+1, a.Verb, err)
 		}
-		if err := runAction(ctx, page, idle, a, fullPage); err != nil {
+		if err := runAction(ctx, page, idle, a, fullPage, pages); err != nil {
 			return fmt.Errorf("fetch: action %d (%s): %w", i+1, a.Verb, err)
 		}
 		switch a.Verb {
@@ -256,8 +291,12 @@ func runActions(ctx context.Context, page *rod.Page, idle *netIdle, acts []Actio
 	return nil
 }
 
-func runAction(ctx context.Context, page *rod.Page, idle *netIdle, a Action, fullPage bool) error {
+func runAction(ctx context.Context, page *rod.Page, idle *netIdle, a Action, fullPage bool, pages *[]PageSnapshot) error {
 	switch a.Verb {
+	case "paginate":
+		return paginate(ctx, page, idle, a, pages)
+	case "scroll-until-stable":
+		return scrollStable(ctx, page, idle, a, pages)
 	case "click":
 		el, err := page.Element(a.Sel)
 		if err != nil {
@@ -373,7 +412,7 @@ func (r *RodFetcher) screenshot(ctx context.Context, rawURL string, width, heigh
 		return nil, err
 	}
 	defer func() { _ = page.Close() }() //nolint:errcheck // page teardown; failure unactionable
-	if err := runActions(cctx, page, idle, acts, true); err != nil {
+	if err := runActions(cctx, page, idle, acts, true, nil); err != nil {
 		return nil, err
 	}
 	// Same settle as Fetch — one policy, no divergence.

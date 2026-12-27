@@ -15,6 +15,8 @@ import (
 )
 
 // FieldHints carries parsed x-magpie extensions per JSON-pointer field path.
+// Item-field hints are keyed "<arrayprop>.<field>"; ItemSelector and
+// DedupKey are scalars because a schema may declare one list property.
 type FieldHints struct {
 	Coerce     map[string]string // field path -> coerce kind
 	CSSHint    map[string]string
@@ -22,6 +24,10 @@ type FieldHints struct {
 	JSONLDPath map[string]string
 	Trim       map[string]bool
 	Multiple   map[string]bool
+	// ItemSelector is the list property's x-magpie.item_selector (the
+	// repeating container); DedupKey its x-magpie.dedup_key field name.
+	ItemSelector string
+	DedupKey     string
 }
 
 // Schema bundles the compiled validator with its hints.
@@ -141,8 +147,9 @@ func (s *Schema) parseHints(node any, path string) error {
 	if !ok {
 		return nil
 	}
+	field := strings.TrimPrefix(path, "/properties/")
+	isArray := obj["type"] == "array"
 	if xg, ok := obj["x-magpie"].(map[string]any); ok {
-		field := strings.TrimPrefix(path, "/properties/")
 		if str, ok := xg["coerce"].(string); ok && str != "" {
 			if !knownCoerce[str] {
 				return fmt.Errorf("extract: unknown x-magpie.coerce %q at %s", str, path)
@@ -164,6 +171,15 @@ func (s *Schema) parseHints(node any, path string) error {
 		if b, ok := xg["multiple"].(bool); ok && b {
 			s.Hints.Multiple[field] = true
 		}
+		if str, ok := xg["item_selector"].(string); ok {
+			if !isArray {
+				return fmt.Errorf("extract: x-magpie.item_selector must sit on the array property at %s", path)
+			}
+			s.Hints.ItemSelector = str
+		}
+		if str, ok := xg["dedup_key"].(string); ok && isArray {
+			s.Hints.DedupKey = str
+		}
 	}
 	if props, ok := obj["properties"].(map[string]any); ok {
 		for name, sub := range props {
@@ -171,6 +187,99 @@ func (s *Schema) parseHints(node any, path string) error {
 				return err
 			}
 		}
+	}
+	// The list walk: an array-of-objects property's item hints land under
+	// "<arrayprop>.<field>" so scoped extraction can look them up by the
+	// same key a top-level field uses.
+	if isArray {
+		if item, ok := obj["items"].(map[string]any); ok {
+			if props, ok := item["properties"].(map[string]any); ok {
+				for name, sub := range props {
+					if err := s.parseItemHints(sub, field+"."+name, path+"/items/properties/"+name); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// parseItemHints records one item field's x-magpie block under key.
+// ponytail: one level — arrays inside items (nested lists) are a v1
+// non-goal and their hints are ignored.
+func (s *Schema) parseItemHints(node any, key, path string) error {
+	obj, ok := node.(map[string]any)
+	if !ok {
+		return nil
+	}
+	xg, ok := obj["x-magpie"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	if str, ok := xg["coerce"].(string); ok && str != "" {
+		if !knownCoerce[str] {
+			return fmt.Errorf("extract: unknown x-magpie.coerce %q at %s", str, path)
+		}
+		s.Hints.Coerce[key] = str
+	}
+	if str, ok := xg["css_hint"].(string); ok {
+		s.Hints.CSSHint[key] = str
+	}
+	if str, ok := xg["regex"].(string); ok {
+		s.Hints.Regex[key] = str
+	}
+	if b, ok := xg["trim"].(bool); ok && b {
+		s.Hints.Trim[key] = true
+	}
+	if b, ok := xg["multiple"].(bool); ok && b {
+		s.Hints.Multiple[key] = true
+	}
+	if _, ok := xg["item_selector"]; ok {
+		return fmt.Errorf("extract: x-magpie.item_selector must sit on the array property at %s", path)
+	}
+	return nil
+}
+
+// ErrListShape marks a mis-shaped list schema, rejected pre-I/O at both
+// edges (scrape.ValidateOptions and crawl's newCrawlContext) → exit 2.
+// errors.Is matches it; the message is the D1 text verbatim (it crosses
+// the MCP boundary to agents).
+var ErrListShape = errors.New("extract: list schema shape")
+
+// ListShapeError carries one exact shape message and matches ErrListShape.
+type ListShapeError struct{ msg string }
+
+func (e *ListShapeError) Error() string   { return e.msg }
+func (e *ListShapeError) Is(t error) bool { return t == ErrListShape }
+
+// ValidateListShape is the ONE list-shape rejection: a bare top-level
+// array must be wrapped in an object property (the engine projects N
+// records at the sink, so the LLM record stays a map); more than one
+// array-of-object property is refused (one list per schema). A D1-shaped
+// or scalar-only schema passes; nil is a no-op (corpus crawls).
+func ValidateListShape(sch *Schema) error {
+	if sch == nil {
+		return nil
+	}
+	obj, ok := sch.Raw.(map[string]any)
+	if !ok {
+		return nil
+	}
+	if obj["type"] == "array" {
+		return &ListShapeError{"extract: a list schema must wrap the array in an object property, e.g. {\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{…}}}}"}
+	}
+	props, _ := obj["properties"].(map[string]any)
+	arrays := 0
+	for _, p := range props {
+		if m, ok := p.(map[string]any); ok && m["type"] == "array" {
+			if item, ok := m["items"].(map[string]any); ok && item["properties"] != nil {
+				arrays++
+			}
+		}
+	}
+	if arrays > 1 {
+		return &ListShapeError{fmt.Sprintf("extract: a list schema may declare one array of objects (found %d)", arrays)}
 	}
 	return nil
 }

@@ -2,6 +2,7 @@ package selector
 
 import (
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/motherlodelab/magpie/extract"
@@ -217,20 +218,8 @@ func Relocate(samples []SynthSample, field string, old FieldSelector, fp Element
 		if _, hit := ExtractFieldValue(doc, s.Sidecar, field, old, sch.Hints); hit {
 			continue // old template still serves here — nothing to relocate
 		}
-		best, second := -1.0, -1.0
-		var bestNode *goquery.Selection
-		doc.Find("*").Each(func(_ int, n *goquery.Selection) {
-			sc := scoreNode(n, fp, field, sch.Hints)
-			switch {
-			case sc > best:
-				second = best
-				best = sc
-				bestNode = n
-			case sc > second:
-				second = sc
-			}
-		})
-		if bestNode == nil || best < fpThreshold || best-second < fpMargin {
+		bestNode, ok := pickBest(func() *goquery.Selection { return doc.Find("*") }, fp, field, sch.Hints, fpThreshold)
+		if !ok {
 			continue // no confident match on this sample
 		}
 		fresh = append(fresh, usable{sample: s, doc: doc, node: bestNode})
@@ -275,4 +264,194 @@ func Relocate(samples []SynthSample, field string, old FieldSelector, fp Element
 		return sel, newFP, true
 	}
 	return FieldSelector{}, ElementFP{}, false
+}
+
+// pickBest scores every node enum yields against fp and returns the best
+// one when it clears threshold AND the single-field ambiguity margin
+// (best − second). Relocate enumerates the document; RelocateItems the
+// inside of a relocated container.
+func pickBest(enum func() *goquery.Selection, fp ElementFP, field string, hints extract.FieldHints, threshold float64) (*goquery.Selection, bool) {
+	best, second := -1.0, -1.0
+	var bestNode *goquery.Selection
+	enum().Each(func(_ int, n *goquery.Selection) {
+		sc := scoreNode(n, fp, field, hints)
+		switch {
+		case sc > best:
+			second = best
+			best = sc
+			bestNode = n
+		case sc > second:
+			second = sc
+		}
+	})
+	return bestNode, bestNode != nil && best >= threshold && best-second >= fpMargin
+}
+
+// itemFieldThreshold is the scoped item-field pass's floor. Lower than
+// fpThreshold on purpose: inside a container that already relocated at
+// 0.65, a field whose class was renamed and that carries no attributes
+// scores tag 2 + attrs 1 + grandparent 1 + numText 2 + convert 1 =
+// 7/14.5 = 0.48 (its parent is the renamed container, its class is gone),
+// while a WRONG child of the same container scores ≤ 5/14.5 = 0.35. The
+// margin still separates them; the threshold only has to admit the
+// renamed field. (Spec amendment to D7(4): "same threshold" cannot pass
+// US-2 with attribute-less item fields.)
+const itemFieldThreshold = 0.45
+
+// instanceAgnosticFP fingerprints a REPEATING container: the first
+// instance's structure with ID cleared and Attrs kept only where every
+// instance carries the same value (shared itemprop survives, per-card
+// data-ids drop). Synthesis stores it; relocation scores against it.
+func instanceAgnosticFP(containers *goquery.Selection) ElementFP {
+	fp := fingerprintNode(containers.First())
+	fp.ID = ""
+	for a, v := range fp.Attrs {
+		shared := true
+		containers.Each(func(_ int, c *goquery.Selection) {
+			if c.AttrOr(a, "") != v {
+				shared = false
+			}
+		})
+		if !shared {
+			delete(fp.Attrs, a)
+		}
+	}
+	return fp
+}
+
+// RelocateItems re-finds a list doc's container and item fields on new-
+// template samples by fingerprint similarity, validating against the item
+// truth already retained — zero LLM calls. Container-first (D7): every
+// node scoring ≥ fpThreshold against the container FP (field name empty —
+// a hinted item-field name would fail the convertText term) seeds
+// candidate selectors; one survives iff it selects exactly N nodes on
+// EVERY fresh sample (≥2); then each item field is relocated inside the
+// first container and validated per item. Declines (false) on any
+// ambiguity — normal control flow, never an error.
+func RelocateItems(samples []SynthSample, old ItemSelector, sch *extract.Schema) (ItemSelector, bool) {
+	name, ok := ListProperty(sch)
+	if !ok || old.Container == "" || old.ContainerFP.Tag == "" {
+		return ItemSelector{}, false
+	}
+	var fresh []listSample
+	for _, s := range samples {
+		arr, ok := s.Truth[name].([]any)
+		if !ok || len(arr) == 0 {
+			continue
+		}
+		items := make([]map[string]any, 0, len(arr))
+		for _, e := range arr {
+			if m, ok := e.(map[string]any); ok {
+				items = append(items, m)
+			}
+		}
+		if len(items) == 0 {
+			continue
+		}
+		doc, err := goquery.NewDocumentFromReader(strings.NewReader(s.HTML))
+		if err != nil {
+			continue
+		}
+		if doc.Find(old.Container).Length() == len(items) {
+			continue // the old container still serves here — nothing to relocate
+		}
+		fresh = append(fresh, listSample{s: s, doc: doc, items: items})
+	}
+	if len(fresh) < 2 {
+		return ItemSelector{}, false
+	}
+	// (2)+(3) the container.
+	seen := map[string]bool{}
+	var cands []string
+	for _, u := range fresh {
+		u.doc.Find("*").Each(func(_ int, n *goquery.Selection) {
+			if scoreNode(n, old.ContainerFP, "", sch.Hints) < fpThreshold {
+				return
+			}
+			for _, c := range emitForSel(n) {
+				if !seen[c] {
+					seen[c] = true
+					cands = append(cands, c)
+				}
+			}
+		})
+	}
+	keys := make([]string, 0, len(old.Fields))
+	for k := range old.Fields {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, c := range cands {
+		countOK := true
+		for _, u := range fresh {
+			if u.doc.Find(c).Length() != len(u.items) {
+				countOK = false
+				break
+			}
+		}
+		if !countOK {
+			continue
+		}
+		// (4)+(5) every item field, relocated inside the first container and
+		// validated per item on every fresh sample.
+		item := ItemSelector{Container: c, Fields: map[string]FieldSelector{}, FieldFPs: map[string]ElementFP{}}
+		all := true
+		for _, key := range keys {
+			sel, ok := relocateItemField(fresh, c, name, key, old.FieldFPs[key], sch)
+			if !ok {
+				all = false
+				break
+			}
+			item.Fields[key] = sel
+		}
+		if !all {
+			continue
+		}
+		last := fresh[len(fresh)-1].doc.Find(c)
+		item.ContainerFP = instanceAgnosticFP(last)
+		first := last.First()
+		for key, sel := range item.Fields {
+			if n := first.Find(sel.Expr).First(); n.Length() > 0 {
+				item.FieldFPs[key] = fingerprintNode(n)
+			}
+		}
+		return item, true
+	}
+	return ItemSelector{}, false
+}
+
+// relocateItemField is Relocate for one item field, scoped: the best node
+// inside each fresh sample's first container (same scoring and margin,
+// the item threshold), then the first emitForSel candidate that matches
+// every item's truth on every fresh sample.
+func relocateItemField(fresh []listSample, container, name, key string, fp ElementFP, sch *extract.Schema) (FieldSelector, bool) {
+	if fp.Tag == "" {
+		return FieldSelector{}, false
+	}
+	field := strings.TrimPrefix(key, name+".")
+	seen := map[string]bool{}
+	var cands []string
+	for _, u := range fresh {
+		first := u.doc.Find(container).First()
+		if first.Length() == 0 {
+			return FieldSelector{}, false
+		}
+		node, ok := pickBest(func() *goquery.Selection { return first.Find("*") }, fp, key, sch.Hints, itemFieldThreshold)
+		if !ok {
+			return FieldSelector{}, false
+		}
+		for _, c := range emitForSel(node) {
+			if !seen[c] {
+				seen[c] = true
+				cands = append(cands, c)
+			}
+		}
+	}
+	for _, c := range cands {
+		sel := FieldSelector{Type: "css", Expr: c, Regex: sch.Hints.Regex[key], Coerce: sch.Hints.Coerce[key]}
+		if itemFieldAgreement(fresh, container, key, field, sel, sch) == len(fresh) {
+			return sel, true
+		}
+	}
+	return FieldSelector{}, false
 }

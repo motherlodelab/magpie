@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/motherlodelab/magpie/extract"
@@ -27,7 +28,21 @@ type domainState struct {
 // the fields still needing synthesis.
 func (c *crawlContext) tryRelocate(st *domainState, domain string, triggered []string) []string {
 	samples := st.healer.Samples()
-	if len(samples) == 0 || len(st.doc.Fingerprints) == 0 {
+	if len(samples) == 0 {
+		return triggered
+	}
+	// The list branch runs BEFORE the fingerprint guard: a pure list doc
+	// has no top-level Fields/Fingerprints at all.
+	if st.doc.Item != nil {
+		if item, ok := selector.RelocateItems(samples, *st.doc.Item, c.opts.Schema); ok {
+			st.doc.Item = &item
+			c.persistDoc(st, domain, len(samples))
+			fmt.Fprintln(os.Stderr, "warning: selector: list container relocated without LLM")
+			return c.withoutItemKeys(triggered)
+		}
+		return triggered
+	}
+	if len(st.doc.Fingerprints) == 0 {
 		return triggered
 	}
 	changed := false
@@ -53,13 +68,34 @@ func (c *crawlContext) tryRelocate(st *domainState, domain string, triggered []s
 		fmt.Fprintf(os.Stderr, "warning: selector: field %q relocated without LLM\n", f)
 	}
 	if changed {
-		if raw, err := json.Marshal(st.doc); err == nil {
-			if perr := c.db.PutSelectors(domain, c.schemaHash, string(raw), len(samples)); perr != nil {
-				fmt.Fprintf(os.Stderr, "warning: cache selectors: %v\n", perr)
-			}
-		}
+		c.persistDoc(st, domain, len(samples))
 	}
 	return remaining
+}
+
+// persistDoc writes the live doc back to the cache (warn-only).
+func (c *crawlContext) persistDoc(st *domainState, domain string, samples int) {
+	if raw, err := json.Marshal(st.doc); err == nil {
+		if perr := c.db.PutSelectors(domain, c.schemaHash, string(raw), samples); perr != nil {
+			fmt.Fprintf(os.Stderr, "warning: cache selectors: %v\n", perr)
+		}
+	}
+}
+
+// withoutItemKeys drops the list property's item keys ("<name>.<field>")
+// from a triggered list — a relocated item block healed them all.
+func (c *crawlContext) withoutItemKeys(triggered []string) []string {
+	name, ok := selector.ListProperty(c.opts.Schema)
+	if !ok {
+		return triggered
+	}
+	var out []string
+	for _, k := range triggered {
+		if !strings.HasPrefix(k, name+".") {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 // healField re-synthesizes triggered fields only (full template when ≥50%
@@ -69,6 +105,27 @@ func (c *crawlContext) healField(ctx context.Context, st *domainState, domain, p
 	triggered = c.tryRelocate(st, domain, triggered)
 	if len(triggered) == 0 {
 		return
+	}
+	// A declined LIST-doc heal never falls through to the single-record
+	// Synthesize (item keys would land in the top-level Fields map): one
+	// heal synth for the triggering page, then the item block is rebuilt
+	// from ALL retained samples — replaced, or cleared when nothing
+	// validates. Later pages run at 0 LLM.
+	if name, isList := selector.ListProperty(c.opts.Schema); isList && c.hasItemKeys(triggered, name) {
+		if res, err := c.extractOne(ctx, md, sidecar, "synth", "heal sample: "+pageURL); err == nil {
+			if validRequired(res.Record, c.required) && listRetained(res.Record, name) {
+				st.healer.Retain(selector.SynthSample{URL: pageURL, HTML: html, Sidecar: sidecar, Truth: res.Record})
+			}
+		}
+		item, err := selector.SynthesizeItems(ctx, st.healer.Samples(), c.opts.Schema, c.opts.Propose)
+		if err == nil {
+			st.doc.Item = item // nil clears a block that no longer validates
+		}
+		c.persistDoc(st, domain, len(st.healer.Samples()))
+		triggered = c.withoutItemKeys(triggered)
+		if len(triggered) == 0 {
+			return
+		}
 	}
 	// Fresh ground truth on the current (new-template) page.
 	if res, err := c.extractOne(ctx, md, sidecar, "synth", "heal sample: "+pageURL); err == nil {
@@ -116,11 +173,40 @@ func (c *crawlContext) healField(ctx context.Context, st *domainState, domain, p
 			}
 		}
 	}
-	if raw, err := json.Marshal(st.doc); err == nil {
-		if perr := c.db.PutSelectors(domain, c.schemaHash, string(raw), len(samples)); perr != nil {
-			fmt.Fprintf(os.Stderr, "warning: cache selectors: %v\n", perr)
+	c.persistDoc(st, domain, len(samples))
+}
+
+// hasItemKeys reports whether any triggered key is an item key.
+func (c *crawlContext) hasItemKeys(triggered []string, name string) bool {
+	for _, k := range triggered {
+		if strings.HasPrefix(k, name+".") {
+			return true
 		}
 	}
+	return false
+}
+
+// listRetained is the list retention rule (D8): validRequired AND ≥1 item.
+func listRetained(rec map[string]any, name string) bool {
+	items, ok := rec[name].([]any)
+	return ok && len(items) > 0
+}
+
+// projectItems turns an LLM record's list property into the page's item
+// records — both LLM paths project so the sink and csv see items, never
+// the array.
+func projectItems(rec map[string]any, name string) []map[string]any {
+	arr, ok := rec[name].([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(arr))
+	for _, e := range arr {
+		if m, ok := e.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // flushNullRates persists current null rates into fields_json.
@@ -131,19 +217,38 @@ func (c *crawlContext) flushNullRates(st *domainState, domain string) {
 		sel.NullRate = st.healer.NullRate(f)
 		st.doc.Fields[f] = sel
 	}
-	if raw, err := json.Marshal(st.doc); err == nil {
-		if perr := c.db.PutSelectors(domain, c.schemaHash, string(raw), st.doc.SamplesUsed); perr != nil {
-			fmt.Fprintf(os.Stderr, "warning: cache selectors: %v\n", perr)
+	if st.doc.Item != nil { // item-field rates persist too (D11)
+		for f, sel := range st.doc.Item.Fields {
+			sel.NullRate = st.healer.NullRate(f)
+			st.doc.Item.Fields[f] = sel
 		}
 	}
+	c.persistDoc(st, domain, st.doc.SamplesUsed)
 }
 
+// hasNonCacheable reports whether a cached doc leaves any field to the
+// LLM. List-aware: the array property is served by the item block (every
+// item field must be cached there), top-level scalars by Fields.
 func hasNonCacheable(docJSON string, sch *extract.Schema) bool {
 	var doc selector.SelectorDoc
 	if err := json.Unmarshal([]byte(docJSON), &doc); err != nil {
 		return true
 	}
+	listProp, isList := selector.ListProperty(sch)
+	if isList {
+		if doc.Item == nil {
+			return true
+		}
+		for _, f := range selector.ItemFields(sch) {
+			if _, ok := doc.Item.Fields[listProp+"."+f]; !ok {
+				return true
+			}
+		}
+	}
 	for _, f := range selector.SchemaFields(sch) {
+		if isList && f == listProp {
+			continue
+		}
 		if _, ok := doc.Fields[f]; !ok {
 			return true
 		}

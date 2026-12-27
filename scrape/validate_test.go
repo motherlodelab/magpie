@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/motherlodelab/magpie/extract"
 )
 
 // Characterization: these strings are API surface (CLI exit map + MCP
@@ -314,5 +316,44 @@ func TestResolveCDP(t *testing.T) {
 	t.Setenv("MAGPIE_CDP_URL", "")
 	if got := resolveCDP(Options{}); got != "" {
 		t.Errorf("empty env must stay empty: %q", got)
+	}
+}
+
+// TestValidate_ListShape — US-3: the shared predicate at the scrape edge.
+// A bare top-level array gets the D1 message under scrape's prefix as an
+// *OptionsError (0 fetches — Run validates first); two arrays of objects
+// too; a D1-shaped or scalar-only schema passes (vacuity guard).
+func TestValidate_ListShape(t *testing.T) {
+	parse := func(j string) *extract.Schema {
+		t.Helper()
+		sch, err := extract.ParseSchema([]byte(j))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sch
+	}
+	bare := ValidateOptions(Options{Schema: parse(`{"type":"array","items":{"type":"object","properties":{"a":{"type":"string"}}}}`)})
+	var oe *OptionsError
+	if !errors.As(bare, &oe) {
+		t.Fatalf("bare array: err = %v, want *OptionsError", bare)
+	}
+	const want = `scrape: extract: a list schema must wrap the array in an object property, e.g. {"type":"object","properties":{"items":{"type":"array","items":{…}}}}`
+	if bare.Error() != want {
+		t.Errorf("bare array err = %q, want %q", bare.Error(), want)
+	}
+	two := ValidateOptions(Options{Schema: parse(`{"type":"object","properties":{"a":{"type":"array","items":{"type":"object","properties":{"x":{"type":"string"}}}},"b":{"type":"array","items":{"type":"object","properties":{"y":{"type":"string"}}}}}}`)})
+	if !errors.As(two, &oe) || !strings.Contains(two.Error(), "scrape: extract: a list schema may declare one array of objects (found 2)") {
+		t.Errorf("two arrays err = %v, want the found-2 OptionsError", two)
+	}
+	for _, j := range []string{
+		`{"type":"object","required":["items"],"properties":{"items":{"type":"array","items":{"type":"object","properties":{"a":{"type":"string"}}}}}}`,
+		`{"type":"object","properties":{"title":{"type":"string"}}}`,
+	} {
+		if err := ValidateOptions(Options{Schema: parse(j)}); err != nil {
+			t.Errorf("schema %s: %v, want it to pass", j, err)
+		}
+	}
+	if err := ValidateOptions(Options{}); err != nil {
+		t.Errorf("partial Options (nil schema): %v — crawl/batch's subset calls must keep working", err)
 	}
 }

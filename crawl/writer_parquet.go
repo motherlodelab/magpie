@@ -13,6 +13,7 @@ import (
 	"math"
 
 	"github.com/motherlodelab/magpie/extract"
+	"github.com/motherlodelab/magpie/selector"
 	"github.com/parquet-go/parquet-go"
 )
 
@@ -37,6 +38,9 @@ func parquetSchema(sch *extract.Schema) (*parquet.Schema, []parquetKind) {
 	props := map[string]any{}
 	if obj, ok := sch.Raw.(map[string]any); ok {
 		props, _ = obj["properties"].(map[string]any)
+		if name, isList := selector.ListProperty(sch); isList { // item columns take their types from items.properties
+			props, _ = obj["properties"].(map[string]any)[name].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any) //nolint:forcetypeassert // shape proven by ListProperty
+		}
 	}
 	group := parquet.Group{}
 	kinds := make([]parquetKind, len(cols))

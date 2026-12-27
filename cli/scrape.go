@@ -264,6 +264,21 @@ func runScrape(ctx context.Context, rawURL string, o scrapeOptions) error {
 		}
 		return writeOut(cfg.Out, mdoc)
 	}
+	// A list run under --format jsonl is one {url, extracted} line per
+	// item; a scalar schema keeps today's indented envelope under jsonl
+	// too (the flag is accepted-but-ignored for it — D10, pinned).
+	if cfg.Format == "jsonl" && len(res.Records) > 0 {
+		var b strings.Builder
+		for _, item := range res.Records {
+			line, merr := json.Marshal(map[string]any{"url": res.FinalURL, "extracted": item})
+			if merr != nil {
+				return merr
+			}
+			b.Write(line)
+			b.WriteByte('\n')
+		}
+		return writeOut(cfg.Out, b.String())
+	}
 	edoc, merr := extractedDoc(res)
 	if merr != nil {
 		return merr
@@ -302,6 +317,7 @@ func markdownDoc(r scrape.Result) (string, error) {
 		URL: r.URL, FinalURL: r.FinalURL, Title: r.Title,
 		Markdown: r.Markdown, StructuredData: orEmpty(r.StructuredData),
 		XHR: r.XHR, SuggestedAPI: r.SuggestedEndpoints,
+		Records: r.Records, RecordCount: len(r.Records),
 	}, "scrape")
 }
 
@@ -363,6 +379,7 @@ func extractedDoc(r scrape.Result) (string, error) {
 	out := extractedOut{
 		URL: r.URL, FinalURL: r.FinalURL, Title: r.Title,
 		Extracted: r.Record, FromCache: r.FromCache,
+		Records: r.Records, RecordCount: len(r.Records),
 	}
 	if !r.FromCache {
 		out.Usage = usageOut{

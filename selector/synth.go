@@ -37,10 +37,17 @@ func Synthesize(ctx context.Context, samples []SynthSample, sch *extract.Schema,
 		Fields:        map[string]FieldSelector{},
 		SynthesizedAt: time.Now().UTC().Format(time.RFC3339),
 		SamplesUsed:   n,
-		EngineVersion: 2,
+		EngineVersion: 3,
 	}
 	want := map[string]bool{}
+	// A list schema's array property is the list path's (synthesizeItems),
+	// never a single-record field: its truth is an array, so the old path
+	// spent a propose call on it and cached nothing.
+	listProp, isList := ListProperty(sch)
 	for _, f := range SchemaFields(sch) {
+		if isList && f == listProp {
+			continue
+		}
 		want[f] = true
 	}
 	if only != nil {
@@ -163,6 +170,16 @@ func Synthesize(ctx context.Context, samples []SynthSample, sch *extract.Schema,
 			}
 			break
 		}
+	}
+	// The list path (D4): the item block — container + per-item fields.
+	// Only on a full synthesis; a heal's `only` never rebuilds it here (the
+	// crawl's list branch calls synthesizeItems itself over all samples).
+	if isList && only == nil {
+		item, err := synthesizeItems(ctx, samples, sch, propose)
+		if err != nil {
+			return SelectorDoc{}, err
+		}
+		doc.Item = item
 	}
 	return doc, nil
 }

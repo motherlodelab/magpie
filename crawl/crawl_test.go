@@ -1726,8 +1726,8 @@ func TestCrawl_HealRelocationZeroLLM(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Synthesize: %v", err)
 	}
-	if doc.EngineVersion != 2 {
-		t.Fatalf("EngineVersion = %d, want 2", doc.EngineVersion)
+	if doc.EngineVersion != 3 {
+		t.Fatalf("EngineVersion = %d, want 3", doc.EngineVersion)
 	}
 	fx, res, out, host := runRelocateCrawl(t, db, sch, doc)
 
@@ -1748,8 +1748,8 @@ func TestCrawl_HealRelocationZeroLLM(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw2), &cached); err != nil {
 		t.Fatal(err)
 	}
-	if cached.EngineVersion != 2 {
-		t.Errorf("cached EngineVersion = %d, want 2", cached.EngineVersion)
+	if cached.EngineVersion != 3 {
+		t.Errorf("cached EngineVersion = %d, want 3", cached.EngineVersion)
 	}
 	if cached.Fingerprints["price"].ID != "cost-now" {
 		t.Errorf("fingerprint ID = %q, want cost-now", cached.Fingerprints["price"].ID)

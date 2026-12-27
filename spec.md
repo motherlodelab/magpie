@@ -294,6 +294,19 @@ SQLite table `selector_cache` (§9). Selectors stored as a JSON document:
 
 The optional `fingerprints` map records, per css field, the structural fingerprint of the element its selector matches (§4.3 relocation); it is absent on EngineVersion-1 docs, and old caches behave exactly as before.
 
+**EngineVersion 3 — the list block.** A schema with ONE `type: array` property of objects (D1: `{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{…}},"x-magpie":{"item_selector":"li.card","dedup_key":"url"}}}}`) caches an `item` block instead of an `items` field; v2 docs load unchanged (`item` absent — a list schema has its own `schema_hash`, so there is no collision and no migration):
+
+```json
+"item": {
+  "container": "li.product-card",
+  "container_fp": {"tag":"li","attrs":{"itemprop":"itemListElement"},"parent":"ul#products","grandparent":"section.catalog"},
+  "fields":    {"items.title": {"type":"css","expr":"h3.product-title"}, "items.price": {"type":"css","expr":"span.price","coerce":"float"}, "items.url": {"type":"css","expr":"a.product-link"}},
+  "field_fps": {"items.title": {"tag":"h3","classes":["product-title"],"parent":"li.product-card"}, "…": "…"}
+}
+```
+
+`container` is the repeating element (the `item_selector` hint, else the first ancestor selector with count agreement on every sample under which every item field resolves); item fields are keyed `<arrayprop>.<field>` and resolved INSIDE each container (`extractFieldValueIn`). `container_fp` is instance-agnostic (ID cleared, attributes kept only where every instance shares the value) so relocation survives a class rename; `field_fps` drives the scoped item-field pass (threshold 0.45 — see D7's amendment). Item-field null rates persist on `fields.*.null_rate` like top-level ones. A bare top-level `type: array` or two array-of-object properties is rejected pre-I/O at both edges by `extract.ValidateListShape` (exit 2). Item fields are CSS-only and text-only in v1 (a `jsonld` item field or `x-magpie.jsonld_path` on one is non-cacheable: per-page LLM); top-level scalars on a list schema still ride the single-record path and are not copied into item records.
+
 Location: `%LOCALAPPDATA%\magpie\cache.db` on Windows, `$XDG_CACHE_HOME/magpie/cache.db` (fallback `~/.cache/magpie`) on Linux/macOS. Override with `--cache-db`.
 
 ---

@@ -13,6 +13,7 @@ import (
 
 	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/core"
+	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/selector"
 	"github.com/motherlodelab/magpie/store"
@@ -65,6 +66,10 @@ type crawlContext struct {
 	// final null-rate flush.
 	domains   map[string]*domainState
 	domainsMu sync.Mutex
+	// dedup is the sink's item set (list schemas); duplicates counts what
+	// it dropped. Sink-owned: one goroutine, no lock by design.
+	dedup      *dedup
+	duplicates int
 }
 
 // seedList is the run's seed set — the one home for "which seeds":
@@ -130,6 +135,12 @@ func newCrawlContext(opts Options) (*crawlContext, error) {
 	if opts.Extractor == nil && !opts.Corpus {
 		return nil, fmt.Errorf("crawl: nil extractor")
 	}
+	// The list-shape rejection BEFORE begin(): no run row, 0 fetches, 0
+	// LLM — the same predicate scrape.ValidateOptions applies, because
+	// crawl cannot import scrape (a corpus crawl's nil schema passes).
+	if err := extract.ValidateListShape(opts.Schema); err != nil {
+		return nil, err
+	}
 	if err := ValidateCorpus(opts.Corpus, opts.Format); err != nil {
 		return nil, err
 	}
@@ -148,6 +159,7 @@ func newCrawlContext(opts Options) (*crawlContext, error) {
 		proxy = u
 	}
 	cc := &crawlContext{db: opts.DB, opts: opts, proxy: proxy}
+	cc.dedup = newDedup(dedupKeyFor(opts.DedupKey, opts.Schema))
 	cc.maxPages = opts.MaxPages
 	if cc.maxPages <= 0 {
 		cc.maxPages = 100
@@ -306,7 +318,27 @@ func (c *crawlContext) runPipeline(ctx context.Context) (Result, error) {
 				fmt.Fprintf(os.Stderr, "warning: mark error: %v\n", merr)
 			}
 		} else {
-			recs, werr := w.write(r)
+			// List schemas: one write per ITEM (deduped at the sink), the
+			// page-level invariants untouched — outstanding, doneCount and
+			// MarkDone stay ONCE PER PAGE below, or the pump would hang.
+			var recs []map[string]any
+			var werr error
+			if len(r.Records) > 0 {
+				for _, item := range r.Records {
+					if c.dedup.drop(item) {
+						c.duplicates++
+						continue
+					}
+					var rs []map[string]any
+					rs, werr = w.write(core.PageResult{Task: r.Task, Record: item})
+					if werr != nil {
+						break
+					}
+					recs = append(recs, rs...)
+				}
+			} else {
+				recs, werr = w.write(r)
+			}
 			if werr != nil {
 				sinkErr = werr
 				pageErr = werr
@@ -317,8 +349,8 @@ func (c *crawlContext) runPipeline(ctx context.Context) (Result, error) {
 			} else if merr := c.db.MarkDone(c.runID, hashTask(r.Task)); merr != nil {
 				fmt.Fprintf(os.Stderr, "warning: mark done: %v\n", merr)
 			} else if c.opts.OnRecord != nil {
-				// The envelopes --out received (one record, or each chunk of a
-				// --chunk corpus page) — never a re-derived shape.
+				// The envelopes --out received (one record, each item, or each
+				// chunk of a --chunk corpus page) — never a re-derived shape.
 				for _, rec := range recs {
 					c.opts.OnRecord(rec)
 				}
@@ -370,7 +402,7 @@ func (c *crawlContext) finish(ctx context.Context, w *writer, sinkErr error, pum
 		}
 		return Result{RunID: c.runID}, serr
 	}
-	res := Result{RunID: c.runID, PagesOK: done, PagesErr: errs, Records: w.count()}
+	res := Result{RunID: c.runID, PagesOK: done, PagesErr: errs, Records: w.count(), Duplicates: c.duplicates}
 	finishWarn := func(status string) {
 		if ferr := c.db.FinishRun(c.runID, done, errs, status); ferr != nil {
 			fmt.Fprintf(os.Stderr, "warning: finish run: %v\n", ferr)

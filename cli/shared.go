@@ -244,6 +244,11 @@ type markdownOut struct {
 	StructuredData json.RawMessage             `json:"structured_data"`
 	XHR            []fetch.XHRCapture          `json:"xhr,omitempty"`
 	SuggestedAPI   []scrape.EndpointSuggestion `json:"suggested_api,omitempty"`
+	// Records/RecordCount ride a list-schema run (D10): the items across
+	// every snapshot, deduplicated. Absent for scalar runs — the envelope
+	// is byte-identical to before.
+	Records     []map[string]any `json:"records,omitempty"`
+	RecordCount int              `json:"record_count,omitempty"`
 }
 
 type usageOut struct {
@@ -262,6 +267,9 @@ type extractedOut struct {
 	Extracted map[string]any `json:"extracted"`
 	Usage     usageOut       `json:"usage"`
 	FromCache bool           `json:"from_cache"`
+	// Records/RecordCount ride a list-schema run (D10); absent otherwise.
+	Records     []map[string]any `json:"records,omitempty"`
+	RecordCount int              `json:"record_count,omitempty"`
 }
 
 func marshalOut(v any, what string) (string, error) {

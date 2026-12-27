@@ -1,0 +1,21 @@
+# The catalog schema WITH the container hint and the dedup key.
+type: object
+required: [items]
+properties:
+  items:
+    type: array
+    x-magpie:
+      item_selector: li.product-card
+      dedup_key: url
+    items:
+      type: object
+      required: [title, url]
+      properties:
+        title:
+          type: string
+        price:
+          type: number
+          x-magpie:
+            coerce: float
+        url:
+          type: string

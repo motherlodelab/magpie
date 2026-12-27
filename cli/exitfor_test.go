@@ -45,6 +45,9 @@ func TestExitCode(t *testing.T) {
 		{"no catalog", fmt.Errorf("vertical: shopify: shop.example: %w", vertical.ErrNoCatalog), 3},
 		{"plain error next to it", errors.New("x"), 1},
 		{"invalid config", fmt.Errorf("config: %w", config.ErrInvalid), 2},
+		// LIST.2: the list-shape rejection at the crawl edge (the scrape edge
+		// rides *scrape.OptionsError above) — exit 2 before any I/O.
+		{"list shape (crawl edge)", fmt.Errorf("crawl: %w", extract.ErrListShape), 2},
 		{"usage cmdError", fail(3, "crawl: no records extracted"), 3},
 	}
 	for _, tt := range tests {

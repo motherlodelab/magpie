@@ -270,10 +270,29 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 		return base, err
 	}
 
+	// List schema (D10): extract EVERY snapshot and concatenate; a scalar
+	// schema extracts only the final page. Snapshots are the pagination
+	// verbs' (cumulative for scroll-until-stable — dedup is mandatory).
+	listProp, isList := selector.ListProperty(o.Schema)
+	var snapshots []fetch.PageSnapshot
+	if isList {
+		snapshots = page.Pages
+		if len(snapshots) == 0 {
+			snapshots = []fetch.PageSnapshot{{URL: page.FinalURL, HTML: page.HTML}}
+		}
+	}
+
 	// Selector cache: hit + all required fields non-null → 0 LLM calls.
 	if o.UseCache {
 		if doc, found, gerr := d.DB.GetSelectors(domainOfURL(cleaned.FinalURL), selector.SchemaHash(o.Schema)); gerr == nil && found {
-			if rec, nulls := selectorApply(doc, o.Schema, page.HTML, cleaned.StructuredData); len(nulls) == 0 {
+			if isList {
+				records, nulls := selectorApplyList(doc, o.Schema, snapshots, cleaned.StructuredData)
+				if len(nulls) == 0 {
+					ok, er, status = 1, 0, "finished"
+					base.Records, base.Pages, base.FromCache = dedupeItems(records, o.Schema), len(snapshots), true
+					return base, nil
+				}
+			} else if rec, nulls := selectorApply(doc, o.Schema, page.HTML, cleaned.StructuredData); len(nulls) == 0 {
 				ok, er, status = 1, 0, "finished"
 				base.Record = rec
 				base.FromCache = true
@@ -288,6 +307,31 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 		return base, fmt.Errorf("scrape: %w", err)
 	}
 
+	if isList {
+		// One LLM extraction per snapshot; each record's list property is
+		// projected to items and the concatenation deduplicated.
+		var records []map[string]any
+		for i, snap := range snapshots {
+			md, sidecar := cleaned.Markdown, cleaned.StructuredData
+			if i < len(snapshots)-1 || len(snapshots) > 1 {
+				if c, cerr := clean.Clean(ctx, clean.RawPage{HTML: snap.HTML, URL: snap.URL, StatusCode: page.StatusCode, ContentType: page.Headers.Get("Content-Type")}); cerr == nil {
+					md, sidecar = c.Markdown, c.StructuredData
+				}
+			}
+			res, err := ex.Extract(ctx, extract.ExtractInput{Markdown: md, StructuredData: sidecar, Schema: o.Schema})
+			if err != nil {
+				return base, err
+			}
+			records = append(records, projectItems(res.Record, listProp)...)
+			if i == len(snapshots)-1 {
+				base.Usage, base.Provider, base.Model = res.Usage, res.Provider, res.Model
+				base.Record = res.Record
+			}
+		}
+		ok, er, status = 1, 0, "finished"
+		base.Records, base.Pages = dedupeItems(records, o.Schema), len(snapshots)
+		return base, nil
+	}
 	res, err := ex.Extract(ctx, extract.ExtractInput{
 		Markdown: cleaned.Markdown, StructuredData: cleaned.StructuredData, Schema: o.Schema,
 	})

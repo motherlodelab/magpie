@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/motherlodelab/magpie/clean"
@@ -79,6 +80,18 @@ func runCacheInspect(cmd *cobra.Command, _ []string) error {
 		for name, sel := range doc.Fields {
 			fmt.Printf("  field=%s type=%s expr=%s null_rate=%.2f\n", name, sel.Type, sel.Expr, sel.NullRate)
 		}
+		if doc.Item != nil { // the list block (D11): container, item fields, their null rates
+			keys := make([]string, 0, len(doc.Item.Fields))
+			for k := range doc.Item.Fields {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			fmt.Printf("  item: container=%s fields=[%s]\n", doc.Item.Container, strings.Join(keys, " "))
+			for _, k := range keys {
+				sel := doc.Item.Fields[k]
+				fmt.Printf("    item_field=%s type=%s expr=%s null_rate=%.2f\n", k, sel.Type, sel.Expr, sel.NullRate)
+			}
+		}
 		shown++
 	}
 	if shown == 0 {
@@ -117,6 +130,20 @@ func plural(n int64) string {
 		return "y"
 	}
 	return "ies"
+}
+
+// healRetains is the heal's sample retention rule: every required field
+// non-null, and — for a list schema — at least one item (an empty items
+// array is no evidence; the crawl's D8 rule).
+func healRetains(rec map[string]any, sch *extract.Schema) bool {
+	if !validRequiredLocal(rec, sch) {
+		return false
+	}
+	if name, isList := selector.ListProperty(sch); isList {
+		items, ok := rec[name].([]any)
+		return ok && len(items) > 0
+	}
+	return true
 }
 
 func runCacheHeal(cmd *cobra.Command, _ []string) error {
@@ -210,6 +237,9 @@ func runCacheHeal(cmd *cobra.Command, _ []string) error {
 			continue
 		}
 		if !validRequiredLocal(res.Record, sch) {
+			continue
+		}
+		if !healRetains(res.Record, sch) {
 			continue
 		}
 		samples = append(samples, selector.SynthSample{URL: finalURL, HTML: string(resp.HTML), Sidecar: cleaned.StructuredData, Truth: res.Record})

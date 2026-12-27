@@ -41,6 +41,10 @@ type Options struct {
 	Chunk        bool
 	ChunkTokens  int
 	ChunkOverlap int
+	// DedupKey drops repeated list items at the sink: a field name for
+	// key-field dedup, "" = the schema's x-magpie.dedup_key hint, else an
+	// exact-value match. Per run, in memory; counted in Result.Duplicates.
+	DedupKey     string
 	MaxPages     int
 	MaxDepth     int
 	SameHost     bool
@@ -99,7 +103,11 @@ type Result struct {
 	RunID    string
 	PagesOK  int
 	PagesErr int
-	Records  int
+	// Records is the ITEM count for a list schema (pages otherwise).
+	Records int
+	// Duplicates counts items the sink dropped as repeats (visible, never
+	// silent: `duplicates=%d` on the CLI summary, CrawlOut.Duplicates).
+	Duplicates int
 }
 
 // ValidateCorpus rejects an impossible corpus/format pair. Shared by the
