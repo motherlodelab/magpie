@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"strings"
 
+	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/crawl"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
@@ -34,6 +35,8 @@ func newCrawlCmd() *cobra.Command {
 	var allowSubdomains, noSitemap, sitemapOnly, autoThrottle bool
 	var browser, lang string
 	var corpus bool
+	var chunk bool
+	var chunkTokens, chunkOverlap int
 	cmd := &cobra.Command{
 		Use:   "crawl <url>",
 		Short: "BFS crawl + extract a site",
@@ -78,6 +81,7 @@ func newCrawlCmd() *cobra.Command {
 				PathPrefix: pathPrefix, Include: include, Exclude: exclude,
 				AllowSubdomains: allowSubdomains, NoSitemap: noSitemap, Browser: browser,
 				Lang: lang, Corpus: corpus, SitemapOnly: sitemapOnly, AutoThrottle: autoThrottle,
+				Chunk: chunk, ChunkTokens: chunkTokens, ChunkOverlap: chunkOverlap,
 			})
 		},
 	}
@@ -85,6 +89,9 @@ func newCrawlCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&corpus, "corpus", false, "schema-less corpus mode: one {url,title,depth,markdown} JSONL record per page with cleaned main-content text; zero LLM calls, no API key (jsonl only; mutually exclusive with --schema)")
 	cmd.Flags().StringVar(&format, "format", "jsonl", "jsonl|json|csv|sqlite")
 	cmd.Flags().StringVar(&out, "out", "", "output path (default stdout; jsonl/csv are created on the first record, so a run that writes no record leaves an existing file untouched; --format json still writes [] at the end)")
+	cmd.Flags().BoolVar(&chunk, "chunk", false, "corpus only: split each page's cleaned markdown into RAG chunks — one {url,title,heading_path,chunk_index,content,tokens,hash} JSONL record per chunk (sections split at ATX headings; a section over the budget becomes several chunks)")
+	cmd.Flags().IntVar(&chunkTokens, "chunk-tokens", clean.DefaultChunkTokens, "--chunk: per-chunk budget in tokens (chars/4), > 0")
+	cmd.Flags().IntVar(&chunkOverlap, "chunk-overlap", 0, "--chunk: tokens the next chunk re-includes from this one's tail, ≥ 0 (0 = none)")
 	cmd.Flags().StringVar(&resume, "resume", "", "resume a checkpointed run_id")
 	cmd.Flags().IntVar(&maxPages, "max-pages", 100, "max pages to claim/fetch (counts pages that fed synthesis too); the global budget across all --seeds-file seeds")
 	cmd.Flags().IntVar(&maxDepth, "max-depth", 3, "max link depth from seed")
@@ -136,6 +143,11 @@ type crawlCLIOptions struct {
 	AutoThrottle    bool
 	Browser         string
 	Lang            string
+	// Chunk (corpus only) splits pages into RAG chunks; validated by
+	// crawl.ValidateChunk pre-I/O (exit 2).
+	Chunk        bool
+	ChunkTokens  int
+	ChunkOverlap int
 }
 
 // runCrawlStatus is the CLI twin of the MCP crawl_site run_id poll: the
@@ -266,6 +278,9 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 	} else if cfg.Schema == "" {
 		return fail(2, "crawl: --schema is required")
 	}
+	if err := crawl.ValidateChunk(o.Corpus, o.Chunk, o.ChunkTokens, o.ChunkOverlap); err != nil {
+		return fail(2, "%v", err)
+	}
 	switch cfg.Format {
 	case "jsonl", "json", "csv", "sqlite":
 	default:
@@ -369,6 +384,7 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 		Format: cfg.Format, Out: cfg.Out, RunID: runID,
 		Resume: resuming, ResumeID: o.Resume, IgnoreRobots: o.IgnoreRobots,
 		Browser: o.Browser, Lang: o.Lang, Corpus: o.Corpus,
+		Chunk: o.Chunk, ChunkTokens: o.ChunkTokens, ChunkOverlap: o.ChunkOverlap,
 		Provider: provider, Model: model, MaxCost: cfg.MaxCost,
 		DB: db, Extractor: ex, Propose: propose, OnRecord: onRecord,
 	})

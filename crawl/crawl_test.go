@@ -1262,7 +1262,7 @@ func TestWriter_RecordShapes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newWriter corpus: %v", err)
 	}
-	err = wc.write(core.PageResult{
+	_, err = wc.write(core.PageResult{
 		Task: core.FetchTask{URL: "http://ex.com/a", Depth: 2}, Title: "T", Text: "body",
 	})
 	if err != nil {
@@ -1292,7 +1292,7 @@ func TestWriter_RecordShapes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newWriter extracted: %v", err)
 	}
-	err = we.write(core.PageResult{
+	_, err = we.write(core.PageResult{
 		Task: core.FetchTask{URL: "http://ex.com/b"}, Record: map[string]any{"price": 12.99},
 	})
 	if err != nil {

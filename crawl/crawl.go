@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/core"
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/selector"
@@ -130,6 +131,9 @@ func newCrawlContext(opts Options) (*crawlContext, error) {
 		return nil, fmt.Errorf("crawl: nil extractor")
 	}
 	if err := ValidateCorpus(opts.Corpus, opts.Format); err != nil {
+		return nil, err
+	}
+	if err := ValidateChunk(opts.Corpus, opts.Chunk, opts.ChunkTokens, opts.ChunkOverlap); err != nil {
 		return nil, err
 	}
 	// Per-run egress validated once, pre-I/O (typed ErrProxyConfig) —
@@ -287,6 +291,9 @@ func (c *crawlContext) runPipeline(ctx context.Context) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	if c.opts.Chunk {
+		w.chunk = &clean.ChunkOptions{MaxTokens: c.opts.ChunkTokens, Overlap: c.opts.ChunkOverlap}
+	}
 	var sinkErr error
 	doneCount := 0
 	sink := func(r core.PageResult) {
@@ -299,7 +306,8 @@ func (c *crawlContext) runPipeline(ctx context.Context) (Result, error) {
 				fmt.Fprintf(os.Stderr, "warning: mark error: %v\n", merr)
 			}
 		} else {
-			if werr := w.write(r); werr != nil {
+			recs, werr := w.write(r)
+			if werr != nil {
 				sinkErr = werr
 				pageErr = werr
 				cancel()
@@ -309,7 +317,11 @@ func (c *crawlContext) runPipeline(ctx context.Context) (Result, error) {
 			} else if merr := c.db.MarkDone(c.runID, hashTask(r.Task)); merr != nil {
 				fmt.Fprintf(os.Stderr, "warning: mark done: %v\n", merr)
 			} else if c.opts.OnRecord != nil {
-				c.opts.OnRecord(w.record(r))
+				// The envelopes --out received (one record, or each chunk of a
+				// --chunk corpus page) — never a re-derived shape.
+				for _, rec := range recs {
+					c.opts.OnRecord(rec)
+				}
 			}
 		}
 		c.outstanding.Add(-1)

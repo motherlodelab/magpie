@@ -102,7 +102,7 @@ func TestWriter_OutLazyUntilFirstRecord(t *testing.T) {
 				cw.Flush()
 			}
 			for i := 1; i <= 2; i++ {
-				if err := w.write(outTestRecord(i)); err != nil {
+				if _, err := w.write(outTestRecord(i)); err != nil {
 					t.Fatalf("write %d: %v", i, err)
 				}
 			}
