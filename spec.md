@@ -963,6 +963,17 @@ additive-omitempty fields) except the hidden-text strip, which changes
   browsers-as-a-service). Userinfo in the endpoint is redacted in errors
   (never surfaced). Applies to scrape browser fetches and screenshots; scrape
   accepts it even under `render=auto` (it only matters if a browser runs).
+- **Local HTTP API (`serve --api`):** `serve` mounts a JSON REST API beside
+  `/mcp` on the same guarded loopback listener — `/api/v1/{scrape,crawl,
+  batch,map,probe,search,extract,diff,research,runs/{id}}` with an async Job
+  Registry (`202` + polling, SSE progress, a records page; SQLite-persisted,
+  restart-safe), `GET /openapi.json` (OpenAPI 3.1, generated from the route
+  table), one error envelope `{error:{code,message,exit_code}}` whose
+  `exit_code` is `scrape.ExitCode` (the one table the CLI shares), and —
+  under `--compat firecrawl` — Firecrawl's v2 shapes on `/v2/*` so the
+  Firecrawl SDKs run locally. The same registry gives MCP `crawl_site` its
+  `async: true` mode. The design, its verified ground truth and its
+  amendments are `plan/newPlan/phase-API.md` + `phase-API-tests.md`.
 
 ---
 

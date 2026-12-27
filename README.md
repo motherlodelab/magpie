@@ -721,6 +721,9 @@ magpie serve --transport http --addr 0.0.0.0:8089 --token-file /run/secrets/magp
 | `--addr` | addr (default `127.0.0.1:8080`) | HTTP listen address; non-loopback binds fail closed (exit 2) without a bearer token |
 | `--token-file` | path | Read Bearer token from file (overrides `MAGPIE_SERVE_TOKEN`; warns if readable by group/others; no bare `--token` flag) |
 | `--allow-origin` | origin URL (repeatable) | Allow additional `Origin` headers beyond loopback origins (foreign `Origin` headers return `403`) |
+| `--api` | flag | Mount the REST API (`/api/v1/*`, `/openapi.json`) beside `/mcp` — HTTP transport only (exit 2 with stdio) |
+| `--compat` | `firecrawl` | Add Firecrawl's v2 request/response shapes under `/v2/*` so the Firecrawl SDKs run against this server (requires `--api`) |
+| `--max-jobs` | int (default 2) | Background jobs (async crawl/research, MCP `async: true`) that run at once; the rest queue |
 
 HTTP mode exposes unauthenticated `GET /healthz` (`200 ok`) alongside `/mcp`
 (and `/` alias) guarded by `Origin` validation and optional Bearer auth.
@@ -731,6 +734,72 @@ at once) and returns `{run_id, status: "queued"}` at once — poll that
 `run_id`. `--api` mounts the REST API beside `/mcp` (see
 [REST API](#rest-api-serve---api)); `--compat firecrawl` adds Firecrawl's
 v2 shapes under `/v2/*`. See [MCP server](#mcp-server) for the 15-tool list.
+
+#### REST API (`serve --api`)
+
+`magpie serve --transport http --api` mounts a JSON REST API beside `/mcp`
+on the same loopback listener, behind the same Bearer/Origin guards (and
+the same DNS-rebinding `Host` check — a loopback arrival naming a foreign
+`Host` is `403` on every API path). `GET /openapi.json` is the OpenAPI 3.1
+document, generated from the route table the server mounts, and
+`GET /healthz` answers `ok`; both are unauthenticated (surface only: no
+data, no secret). Requests are strict (an unknown field is a `400` naming
+it) and capped at 4 MiB.
+
+| Method | Path | Body → answer |
+| :-- | :-- | :-- |
+| POST | `/api/v1/scrape` | `url`, `schema`/`schema_name`, `render`, `page_format`, `vertical`, `actions[]`, `lang`, `headers[]`, `cookies`, `browser`, `profile`, `capture_xhr[]`, `suggest_api`, `cdp_url`, `proxy`, `timeout_ms` → the page record (markdown + `structured_data`, or `extracted` + `usage`, or `records` for a list schema) |
+| POST | `/api/v1/crawl` | `url` xor `seeds[]`, `max_pages` (50), `max_depth`, scope globs, sitemap flags, `schema`/`schema_name` (none = corpus crawl), `vertical`, `render`, `actions[]`, `cookies`, `headers[]`, `cdp_url`, `lang`, `rate`, `concurrency`, `ignore_robots`, `wait` → `202 {id, run_id, status, status_url, events_url, records_url}` (+ `Location`); `wait:true` runs inline and answers `200` with the finished job |
+| GET / DELETE | `/api/v1/runs/{id}` | the job (status, cancel flag, live `run` stats, `result` or `error` + `exit_code`) / cancel it (`202`; `409` once terminal; `404` unknown) |
+| GET | `/api/v1/runs/{id}/events` | Server-Sent Events: `progress {done}`, `record {url, record}`, `done {run_id, pages_ok, pages_err, records}` or `error {message, exit_code}`; `: ping` every 15 s; ends at the terminal frame |
+| GET | `/api/v1/runs/{id}/records` | `?offset&limit` (≤ 1000) → `{run_id, offset, limit, total, records:[{url, record, ts}]}` — a stable page of every extracted item |
+| POST | `/api/v1/batch` | `urls[]` (≤ 100) + the scrape options, `schema`/`schema_name`, `vertical`, `as`, `provider`, `model` → `{results:[{url, ok, title, markdown, error?, extracted?, records?}]}` in input order |
+| POST | `/api/v1/map` | `site` → `{site, urls[], truncated}` (sitemap-derived) |
+| POST | `/api/v1/probe` | `url` → the pre-flight report (quality, challenge vendor, JS score, data islands, robots, sitemap, recommended strategy; zero LLM) |
+| POST | `/api/v1/search` | `query`, `provider`, `limit`, `scrape_top` → `{query, hits:[{position, title, url, snippet?, page?}]}` |
+| POST | `/api/v1/extract` | `content`, `content_type: html\|markdown`, `schema`/`schema_name` or `prompt`, `provider`, `model` → `{extracted or answer, usage, provider, model}` — no fetch |
+| POST | `/api/v1/diff` | `url`, `previous_snapshot` → `{url, diff, changed}` |
+| POST | `/api/v1/research` | `question`, `options` (provider, model, `max_cost_usd`, effort, sources, search) → `202` as above; the result is the cited report (a `run_id` summary if it exceeds 4 MiB) |
+
+`/api/v1/crawl` has no `block_assets` (scrape-only today; a follow-up).
+
+**Errors.** Every non-2xx native body is `{error:{code, message, exit_code}}`:
+`message` is the pipeline error verbatim, `exit_code` the code the CLI
+would exit with, and the HTTP status follows it — `400 validation`
+(exit 2), `403 robots_blocked` (5), `402 cost_ceiling` (6), `412
+missing_key` (7), `422 challenge`/`quality` (8), `504 timeout`, `404
+not_found`, `409 conflict`, `500 internal`. A bad body is `400
+bad_request`.
+
+**Async flow.**
+
+```bash
+curl -s -X POST localhost:8080/api/v1/crawl -H 'content-type: application/json' \
+  -d '{"url":"https://example.com/docs","max_pages":200,"schema_name":"product"}'
+# {"id":"3f9c…","run_id":"a1b2…","status":"queued","status_url":"/api/v1/runs/3f9c…", …}
+curl -s localhost:8080/api/v1/runs/3f9c…            # queued → running → completed, with live run stats
+curl -sN localhost:8080/api/v1/runs/3f9c…/events    # SSE: progress… record… done
+curl -s 'localhost:8080/api/v1/runs/3f9c…/records?offset=0&limit=1000'
+curl -s -X DELETE localhost:8080/api/v1/runs/3f9c…  # cancel (queued: at once; running: cancel_requested → cancelled)
+```
+
+`--max-jobs` bounds the jobs that run at once (the rest queue). Jobs are
+persisted in `cache.db`: a job left `queued`/`running` by a killed `serve`
+reads `interrupted` after the restart, and `crawl --resume <run_id>` is the
+way to finish it. A slow or absent SSE reader never slows a crawl — events
+are dropped and the next delivered frame says how many.
+
+**Firecrawl compatibility (`--compat firecrawl`).** Adds
+`/v2/scrape`, `/v2/crawl`, `/v2/crawl/{id}`, `/v2/map`, `/v2/search` with
+Firecrawl's v2 shapes, so a Firecrawl SDK runs against this server by
+changing its base URL: Python `FirecrawlApp(api_url="http://127.0.0.1:8080")`,
+JS `new FirecrawlApp({apiUrl: "http://127.0.0.1:8080"})` (with
+`--token-file`, pass that token as the API key). Every option magpie
+cannot honour is named in the response's `warning` — never silently
+ignored. `/v1/*` is not mounted.
+
+The request guards live in the `loopback` package so magpie-desktop's
+in-app MCP server can apply the same Origin and Host checks.
 
 #### `magpie build` — compile a custom binary with extra modules
 
