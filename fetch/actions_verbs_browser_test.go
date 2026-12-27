@@ -37,6 +37,9 @@ func pngDims(t *testing.T, png []byte) (w, h int) {
 // navigation delays `load` to ~3 s; the fetch then returns ~500 ms after the
 // wire goes quiet — well under the old fixed load+2 s (≈5 s), and never
 // before the subresource landed (the >2.5 s floor keeps the row honest).
+// The pool is warmed first so Chrome's launch stays OUTSIDE the timed
+// window: with a fresh fetcher the 4.5 s bound was only a warm-launch away
+// from a flake on a cold runner.
 func TestWaitIdle_ReplacesFixedSettle(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/slow.png" {
@@ -48,22 +51,31 @@ func TestWaitIdle_ReplacesFixedSettle(t *testing.T) {
 		_, _ = w.Write([]byte(`<html><body><p>body text</p><img src="/slow.png"></body></html>`)) //nolint:errcheck // test server
 	}))
 	t.Cleanup(srv.Close)
-	r := fetch.NewRodFetcher()
-	defer r.Close()
-	start := time.Now()
-	resp, err := r.Fetch(t.Context(), fetch.FetchRequest{URL: srv.URL, Timeout: 30 * time.Second})
-	if err != nil {
+	p := fetch.NewPool(fetch.PoolOptions{Size: 1})
+	t.Cleanup(func() { _ = p.Close() })
+	do := func() (*fetch.FetchResponse, error) {
+		s := p.Fetcher()
+		defer func() { _ = s.Close() }() //nolint:errcheck // teardown
+		return s.Fetch(t.Context(), fetch.FetchRequest{URL: srv.URL, Timeout: 30 * time.Second})
+	}
+	if _, err := do(); err != nil { // warm: the launch (or its download) is paid here
 		if strings.Contains(err.Error(), "launch browser") {
 			t.Skipf("no browser available: %v", err)
 		}
+		t.Fatalf("warm-up fetch: %v", err)
+	}
+	start := time.Now()
+	resp, err := do()
+	if err != nil {
 		t.Fatalf("Fetch: %v", err)
 	}
 	elapsed := time.Since(start)
+	t.Logf("network-quiet fetch of a 3 s-subresource page: %v (bound 4.5 s; launch excluded)", elapsed)
 	if !strings.Contains(string(resp.HTML), "slow.png") {
 		t.Fatal("page did not render")
 	}
 	if elapsed > 4500*time.Millisecond {
-		t.Errorf("fetch took %v; the network-quiet settle should return ~3.5 s here (old fixed settle: ~5 s + launch)", elapsed)
+		t.Errorf("fetch took %v; the network-quiet settle should return ~3.5 s here (old fixed settle: ~5 s)", elapsed)
 	}
 	if elapsed < 2500*time.Millisecond {
 		t.Errorf("fetch took %v; it returned before the 3 s subresource — the tracker missed it", elapsed)

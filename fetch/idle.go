@@ -79,11 +79,11 @@ func (n *netIdle) quietFor() time.Duration {
 	return time.Since(n.last)
 }
 
-// wait blocks until the page has been quiet for netQuietWindow or cap
-// elapses, whichever comes first. A cap reached is not an error: the
+// wait blocks until the page has been quiet for netQuietWindow or max
+// elapses, whichever comes first. A max reached is not an error: the
 // caller's budget was spent, the page is taken as it is.
-func (n *netIdle) wait(ctx context.Context, cap time.Duration) error {
-	deadline := time.NewTimer(cap)
+func (n *netIdle) wait(ctx context.Context, max time.Duration) error {
+	deadline := time.NewTimer(max)
 	defer deadline.Stop()
 	tick := time.NewTicker(idlePoll)
 	defer tick.Stop()
