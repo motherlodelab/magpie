@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/motherlodelab/magpie/clean"
@@ -85,6 +86,10 @@ type Options struct {
 	// page instead of the viewport. --page-format screenshot is always
 	// full-page regardless.
 	FullPage bool
+	// Timeout is the per-request fetch budget for both the static and the
+	// browser path (the REST API's timeout_ms). 0 = fetch's 20 s default;
+	// ValidateOptions bounds it to 120 s pre-I/O.
+	Timeout time.Duration
 }
 
 // Result is one scraped page.
@@ -224,8 +229,15 @@ func ValidateOptions(o Options) error {
 			return &OptionsError{fmt.Sprintf("scrape: %v", err)}
 		}
 	}
+	if o.Timeout < 0 || o.Timeout > maxTimeout {
+		return &OptionsError{fmt.Sprintf("scrape: timeout must be between 0 and %s", maxTimeout)}
+	}
 	return nil
 }
+
+// maxTimeout bounds Options.Timeout: a per-request budget above two
+// minutes is a usage error, not a request worth waiting on.
+const maxTimeout = 120 * time.Second
 
 // defaultRender is the single home for the Render empty→"auto" default,
 // shared by ValidateOptions and Run's dispatch.
