@@ -90,7 +90,7 @@ func TestCompletions_EnumFlags(t *testing.T) {
 		{
 			name: "crawl --format",
 			args: []string{"crawl", "--format", ""},
-			want: []string{"jsonl", "json", "csv", "sqlite"},
+			want: []string{"jsonl", "json", "csv", "sqlite", "xlsx", "parquet"},
 		},
 		{
 			name: "scrape --format",

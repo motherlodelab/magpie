@@ -666,15 +666,16 @@ magpie
 │     --model <name>
 │     --no-cache              Bypass selector cache
 │     --out <file>            Output path (default stdout)
-│     --format jsonl|json|csv|sqlite   (default json)
+│     --format jsonl|json|csv|sqlite|xlsx|parquet   (default json)
 │     --max-cost <usd>
 ├── crawl <url>               BFS crawl + extract
 │     --max-pages N (100)  --max-depth N (3)  --same-host (true)
 │     --schema <file>  (required unless --corpus)  --concurrency N  --rate <per-host-rps>
 │     --corpus                 Schema-less corpus mode: {url,title,depth,markdown} JSONL per page,
 │                              zero LLM calls (jsonl only; mutually exclusive with --schema)
+│     --chunk [--chunk-tokens N=512] [--chunk-overlap N=0]   Corpus → RAG chunks (§10.1)
 │     --resume <run_id>       Resume a checkpointed crawl
-│     --format jsonl|json|csv|sqlite
+│     --format jsonl|json|csv|sqlite|xlsx|parquet
 ├── extract                   Extract from stdin/file (no fetch)
 │     --schema <file>  --content-type html|markdown
 ├── serve                     Run as MCP server
@@ -695,11 +696,30 @@ magpie
 
 ### 10.1 Output formats
 - **JSONL** (default for crawl): one record per line, streamable.
-- **JSON**: single array (single scrape).
+- **JSON**: a single array, STREAMED on crawl (`[` on the first record, `,`
+  between records, `]` at close — O(1) RAM, bytes identical to encoding the
+  array at once; an empty run still ends `[]`). Single scrape emits one array.
 - **CSV**: flat schemas only; nested fields error with a clear message.
 - **SQLite**: write records into a `records` table in the run DB.
+- **XLSX** (`xlsx/`, F-20): a minimal OOXML workbook from the stdlib alone —
+  one sheet, inline strings (no shared-strings table), no styles; strings
+  that start with `= + - @ TAB CR` get a `'` prefix (formula defusing, no
+  number-shaped exception — a real number is a numeric cell here); control
+  characters XML forbids are stripped. Rows stream into the zip; nothing is
+  written until the first record. ponytail: multi-sheet/styles/shared strings
+  are the ceiling.
+- **Parquet** (`parquet-go/parquet-go` direct, gate H1-G3 — re-measured at
+  `c39f551`: +6.45 MB stripped, +11 modules, `CGO_ENABLED=0` ×3): column types
+  come from the JSON schema (`integer`→INT64, `number`→DOUBLE, `boolean`→BOOLEAN,
+  else STRING), all optional so null round-trips; columns in csv order; nested
+  values refused like csv. The footer lands only when a record was written.
 - **Corpus** (`crawl --corpus`): schema-less JSONL `{url,title,depth,markdown}` per page —
   cleaned main-content text for RAG ingestion; zero LLM calls (keyless); jsonl only.
+  `--chunk` (corpus only) replaces the page record with RAG chunks
+  `{url,title,heading_path,chunk_index,content,tokens,hash}` from `clean.ChunkMarkdown`:
+  sections split at ATX headings (fenced code excluded), `heading_path` is the
+  heading chain, `--chunk-tokens` (chars/4, default 512) is the per-chunk budget
+  with `--chunk-overlap` tokens of tail overlap; sections are never merged.
 
 ### 10.2 Exit codes
 - `0` success.

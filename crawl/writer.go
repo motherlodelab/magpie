@@ -17,6 +17,8 @@ import (
 	"github.com/motherlodelab/magpie/core"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/store"
+	"github.com/motherlodelab/magpie/xlsx"
+	"github.com/parquet-go/parquet-go"
 )
 
 // writer serializes PageResults. Every format streams: jsonl per line;
@@ -37,9 +39,15 @@ type writer struct {
 	// chunk (corpus + --chunk): each page's markdown fans out into RAG
 	// records instead of one {url,title,depth,markdown} line.
 	chunk *clean.ChunkOptions
-	db    *store.DB
-	runID string
-	n     int
+	// xlsx and parquet: one sheet / one file over w.out, columns in
+	// csvColumns order (built at construction from the schema).
+	xw      *xlsx.Writer
+	pq      *parquet.GenericWriter[any]
+	pqCols  []string
+	pqKinds []parquetKind
+	db      *store.DB
+	runID   string
+	n       int
 }
 
 // lazyOut is --out: created on the first write, never before. A run that
@@ -142,9 +150,22 @@ func newWriterTo(out io.Writer, format string, sch *extract.Schema, db *store.DB
 			w.closeQuiet()
 			return nil, err
 		}
+	case "xlsx":
+		w.cols = csvColumns(sch)
+		xw, err := xlsx.New(w.out, w.cols)
+		if err != nil {
+			w.closeQuiet()
+			return nil, err
+		}
+		w.xw = xw
+	case "parquet":
+		var schema *parquet.Schema
+		schema, w.pqKinds = parquetSchema(sch)
+		w.pqCols = csvColumns(sch)
+		w.pq = parquet.NewGenericWriter[any](w.out, schema)
 	default:
 		w.closeQuiet()
-		return nil, fmt.Errorf("crawl: format %q must be jsonl|json|csv|sqlite", format)
+		return nil, fmt.Errorf("crawl: format %q must be jsonl|json|csv|sqlite|xlsx|parquet", format)
 	}
 	return w, nil
 }
@@ -304,8 +325,47 @@ func (w *writer) write(r core.PageResult) ([]map[string]any, error) {
 		}
 		w.n++
 		return []map[string]any{w.record(r)}, nil
+	case "xlsx":
+		cells, err := flatCells(r.Record, w.cols)
+		if err != nil {
+			return nil, err
+		}
+		if err := w.xw.Write(cells); err != nil {
+			return nil, fmt.Errorf("crawl: xlsx write: %w", err)
+		}
+		w.n++
+		return []map[string]any{w.record(r)}, nil
+	case "parquet":
+		row, err := parquetRow(r.Record, w.pqCols, w.pqKinds)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := w.pq.WriteRows([]parquet.Row{row}); err != nil {
+			return nil, fmt.Errorf("crawl: parquet write: %w", err)
+		}
+		w.n++
+		return []map[string]any{w.record(r)}, nil
 	}
 	return nil, fmt.Errorf("crawl: unknown format %q", w.format)
+}
+
+// flatCells projects a record onto the column order as typed cells for
+// the xlsx writer (nil = empty cell); nested values are refused with the
+// csv writer's message — flat schemas only, every row format alike.
+func flatCells(rec map[string]any, cols []string) ([]any, error) {
+	cells := make([]any, len(cols))
+	for i, c := range cols {
+		v, ok := rec[c]
+		if !ok {
+			continue
+		}
+		switch v.(type) {
+		case map[string]any, []any:
+			return nil, fmt.Errorf("crawl: xlsx: nested value in field %q (flat schemas only)", c)
+		}
+		cells[i] = v
+	}
+	return cells, nil
 }
 
 func (w *writer) close() error {
@@ -325,6 +385,18 @@ func (w *writer) close() error {
 		w.csvW.Flush()
 		if err = w.csvW.Error(); err != nil {
 			err = fmt.Errorf("crawl: csv write: %w", err)
+		}
+	case "xlsx":
+		if err = w.xw.Close(); err != nil {
+			err = fmt.Errorf("crawl: xlsx close: %w", err)
+		}
+	case "parquet":
+		// The footer lands only when a record was written: an empty run
+		// writes nothing (the row formats' rule), so --out stays uncreated.
+		if w.n > 0 {
+			if err = w.pq.Close(); err != nil {
+				err = fmt.Errorf("crawl: parquet close: %w", err)
+			}
 		}
 	}
 	if cerr := w.closeFile(); cerr != nil && err == nil {

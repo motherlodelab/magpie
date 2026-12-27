@@ -87,8 +87,8 @@ func newCrawlCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&schema, "schema", "", "JSON Schema: file path (yaml/json) or a schema-library name (see `magpie schema`; required unless --corpus)")
 	cmd.Flags().BoolVar(&corpus, "corpus", false, "schema-less corpus mode: one {url,title,depth,markdown} JSONL record per page with cleaned main-content text; zero LLM calls, no API key (jsonl only; mutually exclusive with --schema)")
-	cmd.Flags().StringVar(&format, "format", "jsonl", "jsonl|json|csv|sqlite")
-	cmd.Flags().StringVar(&out, "out", "", "output path (default stdout; jsonl/csv are created on the first record, so a run that writes no record leaves an existing file untouched; --format json still writes [] at the end)")
+	cmd.Flags().StringVar(&format, "format", "jsonl", "jsonl|json|csv|sqlite|xlsx|parquet")
+	cmd.Flags().StringVar(&out, "out", "", "output path (default stdout; jsonl/csv/xlsx/parquet are created on the first record, so a run that writes no record leaves an existing file untouched; --format json still writes [] at the end)")
 	cmd.Flags().BoolVar(&chunk, "chunk", false, "corpus only: split each page's cleaned markdown into RAG chunks — one {url,title,heading_path,chunk_index,content,tokens,hash} JSONL record per chunk (sections split at ATX headings; a section over the budget becomes several chunks)")
 	cmd.Flags().IntVar(&chunkTokens, "chunk-tokens", clean.DefaultChunkTokens, "--chunk: per-chunk budget in tokens (chars/4), > 0")
 	cmd.Flags().IntVar(&chunkOverlap, "chunk-overlap", 0, "--chunk: tokens the next chunk re-includes from this one's tail, ≥ 0 (0 = none)")
@@ -282,9 +282,9 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 		return fail(2, "%v", err)
 	}
 	switch cfg.Format {
-	case "jsonl", "json", "csv", "sqlite":
+	case "jsonl", "json", "csv", "sqlite", "xlsx", "parquet":
 	default:
-		return fail(2, "crawl: --format must be jsonl|json|csv|sqlite")
+		return fail(2, "crawl: --format must be jsonl|json|csv|sqlite|xlsx|parquet")
 	}
 	// Pure option contradiction: fails before credential resolution.
 	if err := crawl.ValidateSitemapOnly(o.SitemapOnly, o.NoSitemap); err != nil {

@@ -537,9 +537,12 @@ cat stores.txt | magpie crawl --seeds-file - --corpus --max-pages 20000
 | :-- | :-- | :-- |
 | `--schema` | file path or library name (**required unless `--corpus`**) | Schema applied to every page (see `magpie schema`) |
 | `--corpus` | flag | Schema-less corpus mode: one `{url,title,depth,markdown}` JSONL record per page with cleaned main-content text; zero LLM calls, no API key (jsonl only; mutually exclusive with `--schema`) |
+| `--chunk` | flag (corpus only) | Split each page's cleaned markdown into RAG chunks — one `{url,title,heading_path,chunk_index,content,tokens,hash}` JSONL record per chunk. Sections split at ATX headings (fenced code excluded); `heading_path` is the heading chain to the section; a section past the budget becomes several chunks that share a tail overlap; sections are never merged. `hash` is the chunk content's sha256 |
+| `--chunk-tokens` | int (default 512) | `--chunk`: per-chunk budget in tokens (chars ÷ 4, the package's token estimate), must be > 0 |
+| `--chunk-overlap` | int (default 0) | `--chunk`: tokens the next chunk re-includes from this one's tail, ≥ 0 |
 | `--seeds-file` | path (`-` = stdin) | Multi-store run: one absolute http(s) URL per line, replacing `<url>` (mutually exclusive with it and with `--status`); no line-count cap. On `--resume`, read only so the multi-seed budget warning stays active (seeds are never re-fetched) |
-| `--format` | `jsonl\|json\|csv\|sqlite` (default jsonl) | Output shape |
-| `--out` | path (default stdout) | Write records to a file |
+| `--format` | `jsonl\|json\|csv\|sqlite\|xlsx\|parquet` (default jsonl) | Output shape: jsonl/json stream (json is a single array, `[` on the first record); csv/xlsx/parquet are flat schemas only (columns = schema `required` then sorted; nested values error); xlsx is one sheet with inline strings; parquet takes column types from the schema (`integer`/`number`/`boolean`/string, all nullable) |
+| `--out` | path (default stdout) | Write records to a file (jsonl/csv/xlsx/parquet are created on the first record, so an empty run leaves an existing file untouched; json still writes `[]`) |
 | `--max-pages` | int (default 100) | Max pages to claim/fetch — the **global** budget across every `--seeds-file` seed; in the default mode seeds are claimed before sitemap expansions (in `--sitemap-only` the seed itself is never enqueued), expansions are interleaved round-robin across stores, and a multi-seed run cut short says so on stderr (`--resume` continues the pending rows; pass the same `--seeds-file` so the warning stays active) |
 | `--max-depth` | int (default 3) | Max link depth from the seed |
 | `--concurrency` | int (default 8) | Fetch workers |
