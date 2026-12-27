@@ -44,7 +44,25 @@ type Options struct {
 	// DedupKey drops repeated list items at the sink: a field name for
 	// key-field dedup, "" = the schema's x-magpie.dedup_key hint, else an
 	// exact-value match. Per run, in memory; counted in Result.Duplicates.
-	DedupKey     string
+	DedupKey string
+	// Vertical selects a zero-LLM typed extractor per page: "" = off,
+	// "auto" = strict auto-dispatch, a name = explicit (a mismatching URL
+	// fails the page with vertical.ErrURLMismatch).
+	Vertical string
+	// Actions are browser action lines (fetch.ParseActions grammar); any
+	// action fetches every page through the browser (render=static
+	// contradicts them — rejected at the edges by scrape.ValidateOptions).
+	Actions []string
+	// Cookies, Headers, Lang ride every page fetch (static and browser).
+	Cookies string
+	Headers []string
+	// CDP is a remote browser endpoint for the browser path ("" = the
+	// local warm pool).
+	CDP string
+	// Render is auto|static|browser for page fetches: browser forces the
+	// browser path for every page, static forbids escalation, auto (the
+	// default) escalates on the JS-required score.
+	Render       string
 	MaxPages     int
 	MaxDepth     int
 	SameHost     bool

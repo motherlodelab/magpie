@@ -93,6 +93,11 @@ func TestCompletions_EnumFlags(t *testing.T) {
 			want: []string{"jsonl", "json", "csv", "sqlite", "xlsx", "parquet"},
 		},
 		{
+			name: "batch --format",
+			args: []string{"batch", "--format", ""},
+			want: []string{"jsonl", "json", "csv", "sqlite"},
+		},
+		{
 			name: "scrape --format",
 			args: []string{"scrape", "--format", ""},
 			want: []string{"json", "jsonl"},
@@ -120,6 +125,11 @@ func TestCompletions_EnumFlags(t *testing.T) {
 		{
 			name: "scrape --render",
 			args: []string{"scrape", "--render", ""},
+			want: []string{"auto", "static", "browser"},
+		},
+		{
+			name: "crawl --render",
+			args: []string{"crawl", "--render", ""},
 			want: []string{"auto", "static", "browser"},
 		},
 		{

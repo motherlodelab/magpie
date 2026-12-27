@@ -265,6 +265,10 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 			return base, fmt.Errorf("scrape: provider %s: %w", provider, err)
 		}
 	}
+	if d.ExtractorFor == nil { // a schema run needs a constructor; fail loudly, never nil-panic
+		er = 0 // config error, not a page error
+		return base, fmt.Errorf("scrape: nil ExtractorFor (a schema run needs an extractor constructor)")
+	}
 	ex, err := d.ExtractorFor(provider, key, model, o.Schema, runID)
 	if err != nil {
 		return base, err

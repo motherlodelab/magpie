@@ -6,7 +6,6 @@ package scrape
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/url"
 
@@ -28,26 +27,18 @@ type verticalFetcher struct {
 }
 
 func (f verticalFetcher) Fetch(ctx context.Context, req fetch.FetchRequest) (*fetch.FetchResponse, error) {
-	// Extractors build their own FetchRequest and can't see run options —
-	// the per-run egress rides every sub-fetch (main page already got it
-	// via fetchURL).
-	req.Proxy = f.o.Proxy
-	resp, err := f.static.Fetch(ctx, req)
-	if err == nil {
-		return resp, nil
-	}
-	var ce *fetch.ChallengeError
-	if !errors.As(err, &ce) {
-		return nil, err
-	}
+	// The escalation rule lives in fetch (one home for scrape and crawl);
+	// the browser stays this package's seam (fetchBrowser unless a test
+	// injected one).
 	browser := f.browser
 	if browser == nil {
 		browser = fetchBrowser
 	}
-	if bresp, berr := browser(ctx, req.URL, Options{CDP: f.o.CDP, Lang: f.o.Lang, Proxy: f.o.Proxy}); berr == nil {
-		return bresp, nil
-	}
-	return nil, err
+	esc := &fetch.EscalatingFetcher{Static: f.static, CDP: f.o.CDP, Lang: f.o.Lang, Proxy: f.o.Proxy,
+		Browser: func(ctx context.Context, rawURL string) (*fetch.FetchResponse, error) {
+			return browser(ctx, rawURL, Options{CDP: f.o.CDP, Lang: f.o.Lang, Proxy: f.o.Proxy})
+		}}
+	return esc.Fetch(ctx, req)
 }
 
 // runVertical runs one zero-LLM extractor over a challenge-escalating

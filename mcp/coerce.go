@@ -315,11 +315,24 @@ func (in *CrawlIn) UnmarshalJSON(data []byte) error {
 		Browser      string          `json:"browser"`
 		Schema       json.RawMessage `json:"schema"`
 		RunID        string          `json:"run_id"`
+		Vertical     string          `json:"vertical"`
+		Actions      json.RawMessage `json:"actions"`
+		Cookies      string          `json:"cookies"`
+		Header       json.RawMessage `json:"header"`
+		Render       string          `json:"render"`
+		CDP          string          `json:"cdp_url"`
 	}
 	if err := json.Unmarshal(data, &sh); err != nil {
 		return err
 	}
 	in.URL, in.RunID, in.PathPrefix, in.Browser = sh.URL, sh.RunID, sh.PathPrefix, sh.Browser
+	in.Vertical, in.Cookies, in.Render, in.CDP = sh.Vertical, sh.Cookies, sh.Render, sh.CDP
+	if err := decodeFlexField("actions", sh.Actions, &in.Actions); err != nil {
+		return err
+	}
+	if err := decodeFlexField("header", sh.Header, &in.Header); err != nil {
+		return err
+	}
 	if err := decodeFlexField("max_pages", sh.MaxPages, &in.MaxPages); err != nil {
 		return err
 	}
@@ -376,11 +389,24 @@ func (in *BatchIn) UnmarshalJSON(data []byte) error {
 		Include         json.RawMessage `json:"include"`
 		Exclude         json.RawMessage `json:"exclude"`
 		OnlyMainContent json.RawMessage `json:"only_main_content"`
+		Schema          json.RawMessage `json:"schema"`
+		Vertical        string          `json:"vertical"`
+		Browser         string          `json:"browser"`
+		Lang            string          `json:"lang"`
+		Header          json.RawMessage `json:"header"`
+		CDP             string          `json:"cdp_url"`
 	}
 	if err := json.Unmarshal(data, &sh); err != nil {
 		return err
 	}
 	in.Render, in.Profile, in.Cookies = sh.Render, sh.Profile, sh.Cookies
+	in.Vertical, in.Browser, in.Lang, in.CDP = sh.Vertical, sh.Browser, sh.Lang, sh.CDP
+	if err := decodeFlexField("schema", sh.Schema, &in.Schema); err != nil {
+		return err
+	}
+	if err := decodeFlexField("header", sh.Header, &in.Header); err != nil {
+		return err
+	}
 	if err := decodeFlexField("urls", sh.URLs, &in.URLs); err != nil {
 		return err
 	}

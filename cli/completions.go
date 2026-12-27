@@ -38,7 +38,7 @@ func registerCompletions(root *cobra.Command) {
 		case "research":
 			registerFlagCompletion(cmd, "provider", llmProviders)
 		case "batch":
-			registerFlagCompletion(cmd, "format", completeValues("json", "jsonl"))
+			registerFlagCompletion(cmd, "format", completeValues("jsonl", "json", "csv", "sqlite"))
 		case "shopify":
 			registerFlagCompletion(cmd, "format", completeValues("jsonl", "json"))
 		case "diff":

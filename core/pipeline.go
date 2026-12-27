@@ -35,6 +35,19 @@ type Cleaned struct {
 	Err     error
 }
 
+// Snapshots is the page's pagination snapshots (a pagination verb ran),
+// or the single fetched page — the list path's unit of work. Nil without
+// a response (the error path).
+func (c Cleaned) Snapshots() []fetch.PageSnapshot {
+	if c.Resp == nil {
+		return nil
+	}
+	if len(c.Resp.Pages) > 0 {
+		return c.Resp.Pages
+	}
+	return []fetch.PageSnapshot{{URL: c.Resp.FinalURL, HTML: c.Resp.HTML}}
+}
+
 // PageResult is one finished page for the writer.
 type PageResult struct {
 	Task   FetchTask

@@ -71,7 +71,7 @@ func newScrapeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&provider, "provider", "", ProviderHelp)
 	cmd.Flags().StringVar(&model, "model", "", "model name")
 	cmd.Flags().StringVar(&out, "out", "", "output path (default stdout)")
-	cmd.Flags().StringVar(&format, "format", "", "json|jsonl (csv|sqlite not supported in Phase 1)")
+	cmd.Flags().StringVar(&format, "format", "", "json|jsonl (csv|sqlite are crawl and batch formats)")
 	cmd.Flags().BoolVar(&noCache, "no-cache", false, "bypass selector cache")
 	cmd.Flags().StringVar(&pageFormat, "page-format", "", "page output format: markdown|llm|text|json|html|raw|screenshot")
 	cmd.Flags().StringSliceVar(&include, "include", nil, "comma-separated CSS selectors: scrape only matching subtrees")
@@ -154,9 +154,6 @@ func runScrape(ctx context.Context, rawURL string, o scrapeOptions) error {
 	}
 	applyScrapeFlags(&cfg, o)
 
-	if cfg.Format == "csv" || cfg.Format == "sqlite" {
-		return fail(2, "format %q not supported in Phase 1 (use json|jsonl)", cfg.Format)
-	}
 	if cfg.Format == "" {
 		cfg.Format = "json"
 	}

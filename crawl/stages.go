@@ -15,6 +15,16 @@ import (
 	"github.com/motherlodelab/magpie/selector"
 )
 
+// browserFetch is the pooled-browser fetch as a var — the default suite's
+// seam (tests have no rod): both the forced path (render=browser, actions)
+// and the auto escalation go through it. Production opens a warm session
+// in its own incognito context and closes it on return.
+var browserFetch = func(ctx context.Context, cdp, proxy string, req fetch.FetchRequest, acts []fetch.Action) (*fetch.FetchResponse, error) {
+	s := fetch.Session(cdp, proxy)
+	defer func() { _ = s.Close() }() //nolint:errcheck // teardown unactionable
+	return s.FetchWithActions(ctx, req, acts)
+}
+
 func (c *crawlContext) fetchPage(ctx context.Context, task core.FetchTask) (core.FetchedPage, error) {
 	// hostOf's error only ever means "no usable host" (host == ""):
 	// unparsable URL or missing host — such tasks skip pacing and get
@@ -36,8 +46,24 @@ func (c *crawlContext) fetchPage(ctx context.Context, task core.FetchTask) (core
 	}
 	var last *fetch.FetchResponse
 	fetchStart := time.Now()
+	// render=browser or any action: every page through the warm pool (in
+	// its own incognito context), actions run in order, pagination
+	// snapshots riding the response. One path for the two cases.
+	if c.opts.Render == "browser" || len(c.actions) > 0 {
+		bresp, berr := browserFetch(ctx, c.opts.CDP, c.opts.Proxy, fetch.FetchRequest{URL: task.URL, Lang: c.opts.Lang, Cookies: c.opts.Cookies, Headers: c.opts.Headers}, c.actions)
+		if berr != nil {
+			if qerr := qualityErr(ctx, task, bresp); qerr != nil {
+				return core.FetchedPage{Task: task, Err: qerr}, nil
+			}
+			return core.FetchedPage{Task: task, Err: berr}, nil
+		}
+		if lerr := c.db.LogFetch(c.runID, int64(len(bresp.HTML)), time.Since(fetchStart).Milliseconds()); lerr != nil {
+			fmt.Fprintf(os.Stderr, "warning: log fetch: %v\n", lerr)
+		}
+		return core.FetchedPage{Task: task, Resp: bresp}, nil
+	}
 	resp, err := FetchWithRetry(ctx, func() (*fetch.FetchResponse, error) {
-		r, ferr := c.static.Fetch(ctx, fetch.FetchRequest{URL: task.URL, Browser: c.opts.Browser, Lang: c.opts.Lang, Proxy: c.opts.Proxy})
+		r, ferr := c.static.Fetch(ctx, fetch.FetchRequest{URL: task.URL, Browser: c.opts.Browser, Lang: c.opts.Lang, Proxy: c.opts.Proxy, Cookies: c.opts.Cookies, Headers: c.opts.Headers})
 		// Reset on transport failure: qualityErr must classify the
 		// terminal outcome, never a stale response from an earlier try.
 		last = r
@@ -65,22 +91,24 @@ func (c *crawlContext) fetchPage(ctx context.Context, task core.FetchTask) (core
 		}
 		return core.FetchedPage{Task: task, Err: classify(resp, nil)}, nil
 	}
-	if score, embedded := fetch.ScoreJSRequired(resp.HTML, resp.Headers); !embedded && fetch.NeedsBrowser(score) && isHTTP(task.URL) {
-		if err := c.gate.Acquire(ctx); err != nil {
-			return core.FetchedPage{}, err
+	if c.opts.Render != "static" {
+		if score, embedded := fetch.ScoreJSRequired(resp.HTML, resp.Headers); !embedded && fetch.NeedsBrowser(score) && isHTTP(task.URL) {
+			if err := c.gate.Acquire(ctx); err != nil {
+				return core.FetchedPage{}, err
+			}
+			bresp, berr := func() (*fetch.FetchResponse, error) {
+				defer c.gate.Release()
+				// A warm browser from the pool, in its own incognito context —
+				// the old throwaway's isolation at none of its launch cost.
+				rod := fetch.Session("", c.opts.Proxy)
+				defer func() { _ = rod.Close() }() //nolint:errcheck // teardown unactionable
+				return rod.Fetch(ctx, fetch.FetchRequest{URL: task.URL, Lang: c.opts.Lang, Cookies: c.opts.Cookies, Headers: c.opts.Headers})
+			}()
+			if berr != nil {
+				return core.FetchedPage{Task: task, Err: berr}, nil
+			}
+			resp = bresp
 		}
-		bresp, berr := func() (*fetch.FetchResponse, error) {
-			defer c.gate.Release()
-			// A warm browser from the pool, in its own incognito context —
-			// the old throwaway's isolation at none of its launch cost.
-			rod := fetch.Session("", c.opts.Proxy)
-			defer func() { _ = rod.Close() }() //nolint:errcheck // teardown unactionable
-			return rod.Fetch(ctx, fetch.FetchRequest{URL: task.URL, Lang: c.opts.Lang})
-		}()
-		if berr != nil {
-			return core.FetchedPage{Task: task, Err: berr}, nil
-		}
-		resp = bresp
 	}
 	// Fetch telemetry rides the run row next to LLM usage. Warn-only:
 	// a logging failure must never fail the page.
@@ -171,6 +199,18 @@ func (c *crawlContext) extractPage(ctx context.Context, cl core.Cleaned) (core.P
 	if c.opts.Corpus {
 		return core.PageResult{Task: cl.Task, Err: cl.Err, Title: cl.Page.Title, Text: cl.Page.Markdown}, nil
 	}
+	// Vertical dispatch (F-11): a typed zero-LLM extractor replaces the
+	// selector path for the dispatched pages — no cache interaction, as in
+	// scrape. "auto" with no match falls through to the plain crawl.
+	if c.opts.Vertical != "" {
+		ex, ok, verr := c.verticalFor(cl.Task.URL)
+		if verr != nil {
+			return core.PageResult{Task: cl.Task, Err: verr}, nil
+		}
+		if ok {
+			return c.extractVertical(ctx, cl, ex)
+		}
+	}
 	finalURL := cl.Page.FinalURL
 	if finalURL == "" && cl.Resp != nil {
 		finalURL = cl.Resp.FinalURL
@@ -223,8 +263,22 @@ func (c *crawlContext) extractPage(ctx context.Context, cl core.Cleaned) (core.P
 				md = cleaned.Markdown
 			}
 		}
+		// The D10 integration contract: a pagination verb's snapshots are
+		// every page the browser visit took — each is extracted and the
+		// items concatenated (cumulative scroll snapshots dedup at the sink).
+		snaps := cl.Snapshots()
 		if st.doc.Item != nil {
-			records, nulls = applier.ApplyList(html, cl.Sidecar)
+			seenNull := map[string]bool{}
+			for _, snap := range snaps {
+				rs, ns := applier.ApplyList(string(snap.HTML), cl.Sidecar)
+				records = append(records, rs...)
+				for _, n := range ns {
+					if !seenNull[n] {
+						seenNull[n] = true
+						nulls = append(nulls, n)
+					}
+				}
+			}
 		} else {
 			_, nulls = applier.ApplyList(html, cl.Sidecar) // every item field null: the heal trigger
 		}
