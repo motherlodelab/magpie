@@ -281,14 +281,14 @@ func TestRegistry_FailedJobKeepsSiblings(t *testing.T) {
 		t.Errorf("failed job = %+v; want the verbatim error and no result", j)
 	}
 	// The sibling still has a live context: the failure never cancelled it.
+	// (It may still be waiting for its slot here — scheduler order is not
+	// asserted — so wait for running, then prove it survives.)
 	select {
 	case <-release:
 		t.Fatal("test bug")
 	default:
 	}
-	if sj, err := reg.Get(sibling.ID); err != nil || sj.Status != store.JobRunning {
-		t.Fatalf("sibling status after the failure = %q; want still running", sj.Status)
-	}
+	_ = waitFor(t, reg, sibling.ID, store.JobRunning)
 	close(release)
 	sj := waitFor(t, reg, sibling.ID, store.JobCompleted)
 	if string(sj.Result) != `"done"` {
@@ -303,10 +303,10 @@ func TestRegistry_OpenInterruptsStale(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() }) //nolint:errcheck // test teardown
 	// A previous process left these behind.
-	if _, err := db.InsertJob("stale-q", "crawl", []byte(`{}`)); err != nil {
+	if _, err := db.InsertJob("stale-q", "crawl", "", []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.InsertJob("stale-r", "crawl", []byte(`{}`)); err != nil {
+	if _, err := db.InsertJob("stale-r", "crawl", "run-9", []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.SetJobRunning("stale-r", "run-9"); err != nil {
@@ -424,9 +424,9 @@ func TestRegistry_OnFinished(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ok, _ := reg.Submit(t.Context(), "crawl", nil, func(context.Context, store.Job) (any, error) { return "r", nil })
-	bad, _ := reg.Submit(t.Context(), "crawl", nil, func(context.Context, store.Job) (any, error) { return nil, errors.New("x") })
-	q, _ := reg.Submit(t.Context(), "crawl", nil, func(context.Context, store.Job) (any, error) { t.Error("cancelled job ran"); return nil, nil })
+	ok := mustSubmit(t, reg, func(context.Context, store.Job) (any, error) { return "r", nil })
+	bad := mustSubmit(t, reg, func(context.Context, store.Job) (any, error) { return nil, errors.New("x") })
+	q := mustSubmit(t, reg, func(context.Context, store.Job) (any, error) { t.Error("cancelled job ran"); return nil, nil })
 	if err := reg.Cancel(q.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -450,6 +450,34 @@ func TestRegistry_OnFinished(t *testing.T) {
 	}
 }
 
+// SetOnFinished installs the hook after Open (api.New runs after the
+// registry it serves).
+func TestRegistry_SetOnFinished(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "jobs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() }) //nolint:errcheck // test teardown
+	var seen atomic.Int32
+	reg, err := Open(Options{DB: db, MaxConcurrent: 1, Base: t.Context()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg.SetOnFinished(func(store.Job) { seen.Add(1) })
+	job, err := reg.Submit(t.Context(), "crawl", nil, func(context.Context, store.Job) (any, error) { return nil, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, reg, job.ID, store.JobCompleted)
+	deadline := time.Now().Add(2 * time.Second)
+	for seen.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if seen.Load() != 1 {
+		t.Errorf("hook fired %d times, want 1", seen.Load())
+	}
+}
+
 // A run may return a product alongside its error (the API's failure
 // record with the exit code): the registry persists both.
 func TestRegistry_ResultAlongsideError(t *testing.T) {
@@ -463,5 +491,40 @@ func TestRegistry_ResultAlongsideError(t *testing.T) {
 	j := waitFor(t, reg, job.ID, store.JobFailed)
 	if j.Error != "crawl: robots" || string(j.Result) != `{"exit_code":5}` {
 		t.Errorf("failed job = error %q result %s; want both persisted", j.Error, j.Result)
+	}
+}
+
+func mustSubmit(t *testing.T, reg *Registry, run RunFunc) store.Job {
+	t.Helper()
+	j, err := reg.Submit(t.Context(), "crawl", nil, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return j
+}
+
+// The run_id is minted at Submit, not when the slot frees: a client that
+// starts a job (MCP async, REST 202) must be able to poll it at once.
+func TestRegistry_RunIDMintedAtSubmit(t *testing.T) {
+	reg, _ := openRegistry(t, 1)
+	hold := make(chan struct{})
+	t.Cleanup(func() { close(hold) })
+	holder := mustSubmit(t, reg, func(ctx context.Context, _ store.Job) (any, error) {
+		<-hold
+		return nil, nil
+	})
+	waitFor(t, reg, holder.ID, store.JobRunning)
+	queued := mustSubmit(t, reg, func(_ context.Context, j store.Job) (any, error) { return j.RunID, nil })
+	if queued.RunID == "" {
+		t.Fatal("Submit returned an empty run_id; the poll path needs it at once")
+	}
+	// The queued row carries it, and the run keeps it when it starts.
+	if j, err := reg.Get(queued.ID); err != nil || j.RunID != queued.RunID || j.Status != store.JobQueued {
+		t.Fatalf("queued row = %+v, %v; want run_id %q", j, err, queued.RunID)
+	}
+	hold <- struct{}{}
+	done := waitFor(t, reg, queued.ID, store.JobCompleted)
+	if string(done.Result) != `"`+queued.RunID+`"` {
+		t.Errorf("the run saw run_id %s, want %s", done.Result, queued.RunID)
 	}
 }

@@ -724,9 +724,13 @@ magpie serve --transport http --addr 0.0.0.0:8089 --token-file /run/secrets/magp
 
 HTTP mode exposes unauthenticated `GET /healthz` (`200 ok`) alongside `/mcp`
 (and `/` alias) guarded by `Origin` validation and optional Bearer auth.
-`crawl_site` runs synchronously to completion (no background jobs):
-keep MaxPages bounded or use HTTP mode with generous client timeouts.
-See [MCP server](#mcp-server) for the 15-tool list.
+`crawl_site` runs synchronously to completion by default: keep MaxPages
+bounded or use HTTP mode with generous client timeouts. Under `serve`,
+`async: true` starts the crawl in the background registry (`--max-jobs`
+at once) and returns `{run_id, status: "queued"}` at once — poll that
+`run_id`. `--api` mounts the REST API beside `/mcp` (see
+[REST API](#rest-api-serve---api)); `--compat firecrawl` adds Firecrawl's
+v2 shapes under `/v2/*`. See [MCP server](#mcp-server) for the 15-tool list.
 
 #### `magpie build` — compile a custom binary with extra modules
 
@@ -1021,9 +1025,14 @@ normally — detection is size-gated.
 
 `magpie serve` exposes the pipeline to agents over the Model Context
 Protocol: stdio for local clients, stateless Streamable HTTP for remote
-ones. `crawl_site` runs synchronously to completion (no background jobs),
-returns a `run_id`, and re-invoking it with that `run_id` reports stored
-status without touching the extractor.
+ones. `crawl_site` runs synchronously to completion by default, returns a
+`run_id`, and re-invoking it with that `run_id` reports stored status
+without touching the extractor. Under `serve`, `async: true` starts the
+crawl in the background Job Registry (`--max-jobs` run at once; stale
+jobs from a killed process read `interrupted`) and returns
+`{run_id, status: "queued"}` at once — the same `run_id` poll works, and
+the crawl's records are kept (`GET /api/v1/runs/<job>/records` with
+`--api`).
 
 **Agent integrations:** `magpie init --client <claude-code|claude-desktop|cursor|windsurf|vscode|zed|cline|opencode|pi|codex>`
 writes this config for you — it merges the `magpie` stanza into the client's

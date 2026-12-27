@@ -1,12 +1,15 @@
 // Package mcp exposes the pipeline as an MCP server: scrape_url,
-// crawl_site, extract_structured, get_cached_selectors plus the Phase C
-// agent surface (batch, map, summarize, diff, brand, list_extractors,
-// vertical_scrape, get_vertical_schema), search, deep research, and probe_url.
-// Handlers share scrape.Run / scrape.Probe / crawl.Run / research.Run with the CLI; the
-// transport (stdio vs Streamable HTTP) is chosen in cli/serve.go.
+// crawl_site (synchronous, or async through the Job Registry under
+// `magpie serve`), extract_structured, get_cached_selectors plus the
+// Phase C agent surface (batch, map, summarize, diff, brand,
+// list_extractors, vertical_scrape, get_vertical_schema), search, deep
+// research, and probe_url. Handlers share scrape.Run / scrape.Probe /
+// crawl.Run / research.Run with the CLI and the REST API; the transport
+// (stdio vs Streamable HTTP) is chosen in cli/serve.go.
 package mcp
 
 import (
+	"github.com/motherlodelab/magpie/jobs"
 	"github.com/motherlodelab/magpie/scrape"
 	"github.com/motherlodelab/magpie/store"
 
@@ -22,6 +25,9 @@ type Deps struct {
 	DefaultProvider string
 	DefaultModel    string
 	MaxCost         float64
+	// Jobs enables crawl_site's async mode (serve opens the registry);
+	// nil → async is refused with a clear error, never a panic.
+	Jobs *jobs.Registry
 }
 
 // NewServer registers the fifteen tools on a fresh server. Every tool goes
@@ -31,7 +37,7 @@ type Deps struct {
 func NewServer(d Deps) *sdk.Server {
 	server := sdk.NewServer(&sdk.Implementation{Name: "magpie", Version: "v1.0.0"}, nil)
 	sdk.AddTool(server, widenedTool[ScrapeIn]("scrape_url", "Fetch, clean and extract one URL"), handleScrape(d))
-	sdk.AddTool(server, widenedTool[CrawlIn]("crawl_site", "Crawl a site (synchronous) or poll a previous run by run_id"), handleCrawl(d))
+	sdk.AddTool(server, widenedTool[CrawlIn]("crawl_site", "Crawl a site (synchronous by default; async:true starts it in the background and returns at once), or poll a previous run by run_id"), handleCrawl(d))
 	sdk.AddTool(server, widenedTool[ExtractIn]("extract_structured", "Extract structured data from HTML or markdown (no fetch)"), handleExtract(d))
 	sdk.AddTool(server, widenedTool[SelectorsIn]("get_cached_selectors", "List cached selectors for a domain"), handleSelectors(d))
 	sdk.AddTool(server, widenedTool[BatchIn]("batch", "Scrape up to 100 URLs with bounded concurrency (markdown only, zero LLM)"), handleBatch(d))

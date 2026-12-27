@@ -191,6 +191,10 @@ type CrawlIn struct {
 	Render   string     `json:"render,omitempty" jsonschema:"auto, static, or browser page fetches"`
 	CDP      string     `json:"cdp_url,omitempty" jsonschema:"remote browser CDP endpoint (ws://, wss://, http(s)://); overrides MAGPIE_CDP_URL"`
 	RunID    string     `json:"run_id,omitempty" jsonschema:"poll a previous run instead of crawling"`
+	// Async starts the crawl in the Job Registry and returns at once with
+	// {run_id, status:"queued"} — poll that run_id for the result; its
+	// records are kept (GET /api/v1/runs/<job>/records under serve --api).
+	Async *FlexBool `json:"async,omitempty" jsonschema:"start the crawl in the background and return at once (requires magpie serve); poll the returned run_id"`
 }
 
 // CrawlOut is the crawl_site output (fresh run and status poll share it).
@@ -199,12 +203,15 @@ type CrawlOut struct {
 	PagesCrawled int    `json:"pages_crawled" jsonschema:"pages done plus errored"`
 	// Records is the ITEM count on a fresh run (pages for a scalar
 	// schema) and the page count on the run_id poll path — the run row
-	// stores no item count. The jsonschema text is the contract.
-	Records    int            `json:"records" jsonschema:"fresh run: records extracted (items for a list schema); run_id poll: pages_ok (the run row stores no item count)"`
+	// stores no item count. The jsonschema text is the contract. An async
+	// start returns 0 (nothing has run yet).
+	Records    int            `json:"records" jsonschema:"fresh run: records extracted (items for a list schema); run_id poll: pages_ok (the run row stores no item count); async start: 0"`
 	Duplicates int            `json:"duplicates,omitempty" jsonschema:"list items dropped as repeats at the sink (fresh run; absent when 0)"`
 	Errors     int            `json:"errors,omitempty" jsonschema:"pages errored"`
-	Status     string         `json:"status" jsonschema:"run status"`
+	Status     string         `json:"status" jsonschema:"run status (an async start answers queued)"`
 	Usage      map[string]any `json:"usage,omitempty" jsonschema:"accumulated LLM usage"`
+	// Note rides an async start: where the records live.
+	Note string `json:"note,omitempty" jsonschema:"async start: how to follow the job"`
 }
 
 // flexBool dereferences an optional bool input with a default
@@ -218,9 +225,17 @@ func flexBool(b *FlexBool, def bool) bool {
 
 func handleCrawl(d Deps) func(context.Context, *sdk.CallToolRequest, CrawlIn) (*sdk.CallToolResult, CrawlOut, error) {
 	return func(ctx context.Context, req *sdk.CallToolRequest, in CrawlIn) (*sdk.CallToolResult, CrawlOut, error) {
-		// Status-only path: stored status, zero extractor involvement.
+		// Status-only path: stored status, zero extractor involvement. An
+		// async-started crawl that has not reached its slot yet has no
+		// run_history row (nor does one cancelled while queued): the job
+		// row answers with its registry status.
 		if in.RunID != "" {
 			info, err := d.DB.GetRun(in.RunID)
+			if err != nil && d.Jobs != nil {
+				if j, jerr := d.Jobs.ByRunID(in.RunID); jerr == nil {
+					return nil, CrawlOut{RunID: in.RunID, Status: j.Status}, nil
+				}
+			}
 			if err != nil {
 				return nil, CrawlOut{}, fmt.Errorf("mcp: crawl_site: %w", err)
 			}
@@ -234,77 +249,125 @@ func handleCrawl(d Deps) func(context.Context, *sdk.CallToolRequest, CrawlIn) (*
 			}, nil
 		}
 
-		sch, err := crawlSchema(map[string]any(in.Schema))
-		if err != nil {
-			return nil, CrawlOut{}, err
-		}
-		// The screenshot action verb never crosses the MCP boundary (an
-		// action line would hand an agent a server-side file-write).
-		for i, line := range in.Actions {
-			if verb, _, _ := strings.Cut(strings.TrimSpace(string(line)), " "); verb == "screenshot" {
-				return nil, CrawlOut{}, fmt.Errorf("mcp: crawl_site: screenshot action is CLI-only (line %d)", i+1)
-			}
-		}
-		// One pre-I/O validation site (scrape owns the switches), as the CLI.
-		if verr := scrape.ValidateOptions(scrape.Options{Browser: in.Browser, Vertical: in.Vertical, Render: in.Render,
-			Actions: []string(in.Actions), Headers: []string(in.Header), CDP: in.CDP}); verr != nil {
-			return nil, CrawlOut{}, fmt.Errorf("mcp: crawl_site: %w", verr)
-		}
-		sameHost := flexBool(in.SameHost, true)
-		allowSubdomains, noSitemap := flexBool(in.AllowSubdomains, false), flexBool(in.NoSitemap, false)
-		sitemapOnly, autoThrottle := flexBool(in.SitemapOnly, false), flexBool(in.AutoThrottle, false)
-		// Contradiction check rides the crawl-side predicate so CLI and MCP
-		// can never drift (the crawl package owns its option semantics).
-		if err := crawl.ValidateSitemapOnly(sitemapOnly, noSitemap); err != nil {
-			return nil, CrawlOut{}, fmt.Errorf("mcp: crawl_site: %w", err)
-		}
-		key := ""
-		if d.ScrapeDeps.APIKeyFor != nil {
-			key = d.ScrapeDeps.APIKeyFor(d.DefaultProvider)
-		}
-		runID := store.NewRunID()
-		ex, err := d.ScrapeDeps.ExtractorFor(d.DefaultProvider, key, d.DefaultModel, sch, runID)
-		if err != nil {
-			return nil, CrawlOut{}, fmt.Errorf("mcp: crawl_site: %w", err)
-		}
+		return runCrawlSite(ctx, d, in, req, progressOf(req))
+	}
+}
 
-		// Progress: one NotifyProgress per finished page when the client
-		// sent a progress token. Total is omitted — the frontier total is
-		// unknowable upfront.
-		var progress func(done int)
-		if token := req.Params.GetProgressToken(); token != nil {
-			progress = func(done int) {
-				_ = req.Session.NotifyProgress(ctx, &sdk.ProgressNotificationParams{ //nolint:errcheck // progress is best-effort; a failed notify must not fail the crawl
-					ProgressToken: token, Progress: float64(done),
-					Message: fmt.Sprintf("%d pages", done),
-				})
-			}
+// progressOf adapts the client's progress token to crawl's Progress
+// callback (nil when the client sent none).
+func progressOf(req *sdk.CallToolRequest) func(done int) {
+	token := req.Params.GetProgressToken()
+	if token == nil {
+		return nil
+	}
+	return func(done int) {
+		_ = req.Session.NotifyProgress(context.Background(), &sdk.ProgressNotificationParams{ //nolint:errcheck // progress is best-effort; a failed notify must not fail the crawl
+			ProgressToken: token, Progress: float64(done),
+			Message: fmt.Sprintf("%d pages", done),
+		})
+	}
+}
+
+// runCrawlSite is crawl_site's fresh-run body for both modes. The two
+// branches differ only in persistence (D5/D9): the async branch runs under
+// the Job Registry with Format "sqlite", so its records are readable
+// through the API; the sync branch keeps today's jsonl → os.DevNull
+// (records are the tool's reply, nothing is kept). Everything before —
+// schema, screenshot refusal, validation — is shared.
+func runCrawlSite(ctx context.Context, d Deps, in CrawlIn, req *sdk.CallToolRequest, progress func(done int)) (*sdk.CallToolResult, CrawlOut, error) {
+	sch, err := crawlSchema(map[string]any(in.Schema))
+	if err != nil {
+		return nil, CrawlOut{}, err
+	}
+	// The screenshot action verb never crosses the MCP boundary (an
+	// action line would hand an agent a server-side file-write).
+	for i, line := range in.Actions {
+		if verb, _, _ := strings.Cut(strings.TrimSpace(string(line)), " "); verb == "screenshot" {
+			return nil, CrawlOut{}, fmt.Errorf("mcp: crawl_site: screenshot action is CLI-only (line %d)", i+1)
 		}
-		res, err := crawl.Run(ctx, crawl.Options{
+	}
+	// One pre-I/O validation site (scrape owns the switches), as the CLI.
+	if verr := scrape.ValidateOptions(scrape.Options{Browser: in.Browser, Vertical: in.Vertical, Render: in.Render,
+		Actions: []string(in.Actions), Headers: []string(in.Header), CDP: in.CDP}); verr != nil {
+		return nil, CrawlOut{}, fmt.Errorf("mcp: crawl_site: %w", verr)
+	}
+	sameHost := flexBool(in.SameHost, true)
+	allowSubdomains, noSitemap := flexBool(in.AllowSubdomains, false), flexBool(in.NoSitemap, false)
+	sitemapOnly, autoThrottle := flexBool(in.SitemapOnly, false), flexBool(in.AutoThrottle, false)
+	// Contradiction check rides the crawl-side predicate so CLI and MCP
+	// can never drift (the crawl package owns its option semantics).
+	if err := crawl.ValidateSitemapOnly(sitemapOnly, noSitemap); err != nil {
+		return nil, CrawlOut{}, fmt.Errorf("mcp: crawl_site: %w", err)
+	}
+	key := ""
+	if d.ScrapeDeps.APIKeyFor != nil {
+		key = d.ScrapeDeps.APIKeyFor(d.DefaultProvider)
+	}
+	build := func(runID string) (extract.Extractor, error) {
+		return d.ScrapeDeps.ExtractorFor(d.DefaultProvider, key, d.DefaultModel, sch, runID)
+	}
+	opts := func(runID, format, out string) crawl.Options {
+		return crawl.Options{
 			SeedURL: in.URL, Schema: sch, MaxPages: int(in.MaxPages), MaxDepth: int(in.MaxDepth),
 			SameHost: sameHost, PathPrefix: in.PathPrefix,
 			Include: []string(in.Include), Exclude: []string(in.Exclude),
 			AllowSubdomains: allowSubdomains, NoSitemap: noSitemap,
 			SitemapOnly: sitemapOnly, AutoThrottle: autoThrottle,
-			Format: "jsonl", Out: os.DevNull, RunID: runID,
+			Format: format, Out: out, RunID: runID,
 			Browser:  in.Browser,
 			Vertical: in.Vertical, Actions: []string(in.Actions), Cookies: in.Cookies, Headers: []string(in.Header), CDP: in.CDP, Render: in.Render,
 			Provider: d.DefaultProvider, Model: d.DefaultModel, MaxCost: d.MaxCost,
-			DB: d.DB, Extractor: ex, Progress: progress,
+			DB: d.DB, Progress: progress,
+		}
+	}
+
+	if in.Async != nil && bool(*in.Async) {
+		if d.Jobs == nil {
+			return nil, CrawlOut{}, errors.New("mcp: crawl_site: async requires a job registry (start via magpie serve)")
+		}
+		job, err := d.Jobs.Submit(ctx, "mcp_crawl", map[string]any{"url": in.URL}, func(jctx context.Context, j store.Job) (any, error) {
+			ex, err := build(j.RunID)
+			if err != nil {
+				return nil, err
+			}
+			o := opts(j.RunID, "sqlite", "")
+			o.Extractor = ex
+			res, err := crawl.Run(jctx, o)
+			if err != nil {
+				if jctx.Err() != nil {
+					return nil, jctx.Err()
+				}
+				return nil, err
+			}
+			return map[string]any{"pages_ok": res.PagesOK, "pages_err": res.PagesErr, "records": res.Records}, nil
 		})
 		if err != nil {
 			return nil, CrawlOut{}, fmt.Errorf("mcp: crawl_site: %w", err)
 		}
-		info, err := d.DB.GetRun(res.RunID)
-		if err != nil {
-			return nil, CrawlOut{}, fmt.Errorf("mcp: crawl_site: %w", err)
-		}
-		return nil, CrawlOut{
-			RunID: res.RunID, PagesCrawled: res.PagesOK + res.PagesErr,
-			Records: res.Records, Duplicates: res.Duplicates, Errors: res.PagesErr,
-			Status: info.Status, Usage: runUsage(info),
-		}, nil
+		return nil, CrawlOut{RunID: job.RunID, Status: job.Status,
+			Note: "started in the background; poll with run_id (records: GET /api/v1/runs/" + job.ID + "/records under serve --api)"}, nil
 	}
+
+	runID := store.NewRunID()
+	ex, err := build(runID)
+	if err != nil {
+		return nil, CrawlOut{}, fmt.Errorf("mcp: crawl_site: %w", err)
+	}
+	o := opts(runID, "jsonl", os.DevNull)
+	o.Extractor = ex
+	res, err := crawl.Run(ctx, o)
+	if err != nil {
+		return nil, CrawlOut{}, fmt.Errorf("mcp: crawl_site: %w", err)
+	}
+	info, err := d.DB.GetRun(res.RunID)
+	if err != nil {
+		return nil, CrawlOut{}, fmt.Errorf("mcp: crawl_site: %w", err)
+	}
+	return nil, CrawlOut{
+		RunID: res.RunID, PagesCrawled: res.PagesOK + res.PagesErr,
+		Records: res.Records, Duplicates: res.Duplicates, Errors: res.PagesErr,
+		Status: info.Status, Usage: runUsage(info),
+	}, nil
 }
 
 func crawlSchema(m map[string]any) (*extract.Schema, error) {

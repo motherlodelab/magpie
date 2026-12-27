@@ -47,15 +47,23 @@ func newServeCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "serve",
-		Short: "Serve the pipeline over MCP (stdio or Streamable HTTP)",
+		Short: "Serve the pipeline over MCP (stdio or Streamable HTTP) and, with --api, REST",
 		Long: `Serve magpie tools over MCP.
 
 Tools: scrape_url, crawl_site, extract_structured, get_cached_selectors,
-batch, map, summarize, diff, brand, list_extractors, vertical_scrape.
+batch, map, summarize, diff, brand, list_extractors, vertical_scrape,
+search, research, probe_url, get_vertical_schema.
 
-crawl_site runs synchronously to completion (no background jobs): keep
-MaxPages bounded or use HTTP mode, and set generous client timeouts for
-large crawls.
+crawl_site runs synchronously to completion by default: keep MaxPages
+bounded or pass async:true, which starts the crawl in the background
+registry (--max-jobs at once) and returns {run_id, status:"queued"} at
+once — poll that run_id; its records are kept.
+
+--api (HTTP transport) mounts the REST API beside /mcp: /api/v1/scrape,
+crawl (async: 202 + /runs/{id}, SSE events, records), batch, map, probe,
+search, extract, diff, research (async), and /openapi.json (OpenAPI 3.1).
+--compat firecrawl adds Firecrawl's v2 shapes under /v2/* so the Firecrawl
+SDKs run against this server (point them at http://127.0.0.1:8080).
 
 HTTP mode is stateless (no sticky sessions needed) and binds loopback
 (127.0.0.1:8080) by default. Binding a non-loopback address requires a
@@ -182,7 +190,7 @@ func runServe(ctx context.Context, o serveOptions) error {
 			},
 			APIKeyFor: cfg.APIKey,
 		},
-		DefaultProvider: provider, DefaultModel: model, MaxCost: cfg.MaxCost,
+		DefaultProvider: provider, DefaultModel: model, MaxCost: cfg.MaxCost, Jobs: reg,
 	})
 
 	if transport == "http" {

@@ -95,6 +95,14 @@ func Open(o Options) (*Registry, error) {
 	}, nil
 }
 
+// SetOnFinished installs (or clears, with nil) the OnFinished hook after
+// Open — for a surface built after the registry it serves (api.New).
+func (r *Registry) SetOnFinished(fn func(store.Job)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.onFinished = fn
+}
+
 // RunFunc is one job's body. It receives the job's own context (cancelled
 // by Cancel or Close) and the stored row — ID for the bus, RunID for the
 // run_history row the job drives. A returned error is persisted verbatim
@@ -121,7 +129,9 @@ func (r *Registry) Submit(ctx context.Context, kind string, request any, run Run
 	if r.closed {
 		return store.Job{}, ErrClosed
 	}
-	job, err := r.db.InsertJob(store.NewRunID(), kind, req)
+	// Both ids are minted here: the run_id is in the 202/async reply so a
+	// client can poll the run before the job ever gets its slot.
+	job, err := r.db.InsertJob(store.NewRunID(), kind, store.NewRunID(), req)
 	if err != nil {
 		return store.Job{}, err
 	}
@@ -151,7 +161,13 @@ func (r *Registry) execute(id string, run RunFunc) {
 	defer func() { <-r.sem }()
 
 	r.mu.Lock()
-	runID := store.NewRunID()
+	row, err := r.db.GetJob(id)
+	if err != nil {
+		r.warn(id, "load", err)
+		r.mu.Unlock()
+		return
+	}
+	runID := row.RunID
 	ok, err := r.db.SetJobRunning(id, runID)
 	if err != nil {
 		r.warn(id, "set running", err)
@@ -164,7 +180,7 @@ func (r *Registry) execute(id string, run RunFunc) {
 	r.handles[id] = &handle{cancel: cancel}
 	r.mu.Unlock()
 
-	result, runErr := run(jobCtx, store.Job{ID: id, RunID: runID})
+	result, runErr := run(jobCtx, store.Job{ID: id, Kind: row.Kind, RunID: runID})
 
 	// One critical section from "run returned" to the terminal row: Cancel
 	// either gets here first (sets cancelRequested, cancels — run has or
@@ -315,3 +331,6 @@ func (r *Registry) Close(ctx context.Context) error {
 		return fmt.Errorf("jobs: close: %w", ctx.Err())
 	}
 }
+
+// ByRunID reads the job driving a run_history id; store.ErrNoJob when none.
+func (r *Registry) ByRunID(runID string) (store.Job, error) { return r.db.FindJobByRunID(runID) }

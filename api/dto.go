@@ -235,7 +235,7 @@ type CrawlRequest struct {
 // JobAccepted is the 202 body of an async route.
 type JobAccepted struct {
 	ID         string `json:"id"`
-	RunID      string `json:"run_id" jsonschema:"empty until the job starts; then the run_history row it drives"`
+	RunID      string `json:"run_id" jsonschema:"the run_history row the job drives (minted at submit, so it can be polled at once)"`
 	Status     string `json:"status"`
 	StatusURL  string `json:"status_url"`
 	EventsURL  string `json:"events_url" jsonschema:"SSE progress stream"`

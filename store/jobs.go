@@ -68,18 +68,19 @@ func scanJob(sc interface {
 	return j, nil
 }
 
-// InsertJob stores a queued job; the caller owns id uniqueness (the
-// registry mints it). Returns the row as stored.
-func (d *DB) InsertJob(id, kind string, request []byte) (Job, error) {
+// InsertJob stores a queued job with the run_id it will drive (the
+// registry mints both ids — a client polls the run from the start).
+// Returns the row as stored.
+func (d *DB) InsertJob(id, kind, runID string, request []byte) (Job, error) {
 	if id == "" {
 		return Job{}, fmt.Errorf("store: insert job: empty id")
 	}
 	created := nowUTC()
-	if _, err := d.db.Exec(`INSERT INTO jobs(id, kind, status, request_json, created_at) VALUES(?,?,?,?,?)`,
-		id, kind, JobQueued, string(request), created); err != nil {
+	if _, err := d.db.Exec(`INSERT INTO jobs(id, kind, status, run_id, request_json, created_at) VALUES(?,?,?,?,?,?)`,
+		id, kind, JobQueued, runID, string(request), created); err != nil {
 		return Job{}, fmt.Errorf("store: insert job: %w", err)
 	}
-	return Job{ID: id, Kind: kind, Status: JobQueued, Request: request, CreatedAt: created}, nil
+	return Job{ID: id, Kind: kind, Status: JobQueued, RunID: runID, Request: request, CreatedAt: created}, nil
 }
 
 // GetJob reads one row; unknown ids return ErrNoJob.
@@ -123,10 +124,9 @@ func (d *DB) ListJobs(limit int, status string) ([]Job, error) {
 	return out, rows.Err()
 }
 
-// SetJobRunning moves queued → running and records the run_id the run
-// will drive (run_history / research_runs). Conditional on 'queued': false
-// means a cancel won the race while the job waited for its slot, and the
-// caller must skip it.
+// SetJobRunning moves queued → running and stamps started_at. Conditional
+// on 'queued': false means a cancel won the race while the job waited for
+// its slot, and the caller must skip it. (run_id was set at insert.)
 func (d *DB) SetJobRunning(id, runID string) (bool, error) {
 	res, err := d.db.Exec(`UPDATE jobs SET status=?, started_at=?, run_id=? WHERE id=? AND status=?`,
 		JobRunning, nowUTC(), runID, id, JobQueued)
@@ -196,4 +196,16 @@ func (d *DB) InterruptStaleJobs() (int, error) {
 		return 0, fmt.Errorf("store: interrupt stale jobs: %w", err)
 	}
 	return int(n), nil
+}
+
+// FindJobByRunID reads the job driving runID; unknown → ErrNoJob.
+func (d *DB) FindJobByRunID(runID string) (Job, error) {
+	j, err := scanJob(d.db.QueryRow(`SELECT `+jobCols+` FROM jobs WHERE run_id=? ORDER BY rowid DESC LIMIT 1`, runID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Job{}, fmt.Errorf("%w for run %q: %w", ErrNoJob, runID, sql.ErrNoRows)
+	}
+	if err != nil {
+		return Job{}, fmt.Errorf("store: find job by run: %w", err)
+	}
+	return j, nil
 }

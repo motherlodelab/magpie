@@ -321,6 +321,7 @@ func (in *CrawlIn) UnmarshalJSON(data []byte) error {
 		Header       json.RawMessage `json:"header"`
 		Render       string          `json:"render"`
 		CDP          string          `json:"cdp_url"`
+		Async        json.RawMessage `json:"async"`
 	}
 	if err := json.Unmarshal(data, &sh); err != nil {
 		return err
@@ -331,6 +332,9 @@ func (in *CrawlIn) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	if err := decodeFlexField("header", sh.Header, &in.Header); err != nil {
+		return err
+	}
+	if err := decodeFlexField("async", sh.Async, &in.Async); err != nil {
 		return err
 	}
 	if err := decodeFlexField("max_pages", sh.MaxPages, &in.MaxPages); err != nil {

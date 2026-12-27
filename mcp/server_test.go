@@ -12,8 +12,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/motherlodelab/magpie/extract"
+	"github.com/motherlodelab/magpie/jobs"
 	magpiemcp "github.com/motherlodelab/magpie/mcp"
 	"github.com/motherlodelab/magpie/scrape"
 	"github.com/motherlodelab/magpie/store"
@@ -474,5 +476,148 @@ func TestScrapeURL_BadRender(t *testing.T) {
 	}
 	if len(contents) == 0 || contents[0].Text != `mcp: scrape_url: scrape: render "nope" must be auto|static|browser` {
 		t.Errorf("tool error = %s, want scrape's exact validation string", raw)
+	}
+}
+
+// originGated serves /a → {/b (held until release), /c}: an async crawl
+// is observable while it is still running.
+func originGated(t *testing.T) (seed string, release func()) {
+	t.Helper()
+	gate := make(chan struct{})
+	var once sync.Once
+	release = func() { once.Do(func() { close(gate) }) }
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch r.URL.Path {
+		case "/a":
+			_, _ = w.Write([]byte(pageHTML("Page A", `<nav><a href="/b">b</a><a href="/c">c</a></nav>`))) //nolint:errcheck // httptest local
+		case "/b":
+			<-gate
+			_, _ = w.Write([]byte(pageHTML("Page B", ""))) //nolint:errcheck // httptest local
+		case "/c":
+			_, _ = w.Write([]byte(pageHTML("Page C", ""))) //nolint:errcheck // httptest local
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	t.Cleanup(release)
+	return srv.URL + "/a", release
+}
+
+func openMCPRegistry(t *testing.T, db *store.DB) *jobs.Registry {
+	t.Helper()
+	reg, err := jobs.Open(jobs.Options{DB: db, MaxConcurrent: 1, Base: t.Context()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = reg.Close(ctx) //nolint:errcheck // test teardown
+	})
+	return reg
+}
+
+// waitJob polls the jobs table until the row with this run_id is terminal.
+func waitJob(t *testing.T, db *store.DB, runID string) store.Job {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		all, err := db.ListJobs(0, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, j := range all {
+			if j.RunID == runID && (j.Status == store.JobCompleted || j.Status == store.JobFailed || j.Status == store.JobCancelled || j.Status == store.JobInterrupted) {
+				return j
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("no terminal job for run %s", runID)
+	return store.Job{}
+}
+
+func TestMCP_CrawlAsync(t *testing.T) {
+	db := openMCPDB(t)
+	fx := &fakeExtractor{}
+	reg := openMCPRegistry(t, db)
+	srv := magpiemcp.NewServer(magpiemcp.Deps{
+		DB: db, Jobs: reg,
+		ScrapeDeps: scrape.Deps{
+			DB:           db,
+			ExtractorFor: func(_, _, _ string, _ *extract.Schema, _ string) (extract.Extractor, error) { return fx, nil },
+			APIKeyFor:    func(string) string { return "test-key" },
+		},
+		DefaultProvider: "fake", DefaultModel: "fake",
+	})
+	cs := dialInMemory(t, srv, nil)
+	seed, release := originGated(t)
+	start := time.Now()
+	res := callTool(t, cs, "crawl_site", map[string]any{"url": seed, "max_pages": 10, "schema": testSchemaMap, "async": true}, "")
+	if res.IsError {
+		t.Fatalf("async crawl_site: %v", res.Content)
+	}
+	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+		t.Errorf("async crawl_site took %v; it must return while the crawl runs", elapsed)
+	}
+	out := decodeOut(t, res)
+	runID, _ := out["run_id"].(string) //nolint:forcetypeassert // the output's shape is under test
+	if runID == "" || out["status"] != "queued" {
+		t.Fatalf("async out = %v, want run_id + status queued", out)
+	}
+	// Poll path unchanged: re-invoking with that run_id reports the stored
+	// status while the crawl is still held at /b.
+	res = callTool(t, cs, "crawl_site", map[string]any{"run_id": runID}, "")
+	out = decodeOut(t, res)
+	if out["status"] != "running" {
+		t.Errorf("poll while running = %v, want status running", out)
+	}
+	release()
+	j := waitJob(t, db, runID)
+	if j.Status != store.JobCompleted {
+		t.Fatalf("job = %s %s", j.Status, j.Error)
+	}
+	// The D5 rule via D9: the async branch persists records (Format sqlite),
+	// so /runs/{id}/records is never silently empty for an MCP-started job.
+	if n, err := db.CountRecords(runID); err != nil || n != 3 {
+		t.Errorf("records for the MCP-started job = %d, %v; want 3", n, err)
+	}
+	res = callTool(t, cs, "crawl_site", map[string]any{"run_id": runID}, "")
+	out = decodeOut(t, res)
+	if out["status"] != "finished" || out["records"] != float64(3) {
+		t.Errorf("poll after completion = %v", out)
+	}
+	// The sync path still discards (jsonl → devnull): no records table rows.
+	_, release2 := originGated(t)
+	release2()
+	res = callTool(t, cs, "crawl_site", map[string]any{"url": seed, "max_pages": 10, "schema": testSchemaMap}, "")
+	out = decodeOut(t, res)
+	syncID, _ := out["run_id"].(string) //nolint:forcetypeassert // shape under test
+	if n, err := db.CountRecords(syncID); err != nil || n != 0 {
+		t.Errorf("sync crawl wrote %d records rows (%v); today's contract discards them", n, err)
+	}
+}
+
+func TestMCP_CrawlAsyncNoRegistry(t *testing.T) {
+	db := openMCPDB(t)
+	fx := &fakeExtractor{}
+	srv := testMCPServer(t, db, fx) // Deps.Jobs nil
+	cs := dialInMemory(t, srv, nil)
+	res := callTool(t, cs, "crawl_site", map[string]any{"url": origin3Pages(t), "max_pages": 5, "async": true}, "")
+	if !res.IsError {
+		t.Fatalf("async without a registry must be an error result, got %v", res.Content)
+	}
+	text := ""
+	for _, c := range res.Content {
+		if tc, ok := c.(*sdk.TextContent); ok {
+			text += tc.Text
+		}
+	}
+	if !strings.Contains(text, "mcp: crawl_site: async requires a job registry (start via magpie serve)") {
+		t.Errorf("error text = %q", text)
 	}
 }

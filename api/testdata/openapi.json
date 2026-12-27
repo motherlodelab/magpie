@@ -608,7 +608,7 @@
           },
           "run_id": {
             "type": "string",
-            "description": "empty until the job starts; then the run_history row it drives"
+            "description": "the run_history row the job drives (minted at submit, so it can be polled at once)"
           },
           "status": {
             "type": "string"

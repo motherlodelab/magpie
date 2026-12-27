@@ -11,7 +11,7 @@ import (
 
 func insertJob(t *testing.T, db *store.DB, id, kind string) store.Job {
 	t.Helper()
-	j, err := db.InsertJob(id, kind, []byte(`{"url":"https://x"}`))
+	j, err := db.InsertJob(id, kind, "run-"+id, []byte(`{"url":"https://x"}`))
 	if err != nil {
 		t.Fatalf("InsertJob(%s): %v", id, err)
 	}
@@ -23,8 +23,8 @@ func TestJob_RoundTrip(t *testing.T) {
 	db := openTempDB(t)
 	j := insertJob(t, db, "j1", "crawl")
 	if j.ID != "j1" || j.Kind != "crawl" || j.Status != store.JobQueued || j.CancelRequested ||
-		j.RunID != "" || j.Error != "" || len(j.Result) != 0 || j.CreatedAt == "" || j.StartedAt != "" || j.FinishedAt != "" {
-		t.Fatalf("fresh job = %+v, want a queued row with created_at only", j)
+		j.RunID != "run-j1" || j.Error != "" || len(j.Result) != 0 || j.CreatedAt == "" || j.StartedAt != "" || j.FinishedAt != "" {
+		t.Fatalf("fresh job = %+v, want a queued row with its run_id and created_at", j)
 	}
 	if string(j.Request) != `{"url":"https://x"}` {
 		t.Errorf("request = %s, want the stored JSON verbatim", j.Request)
@@ -250,8 +250,14 @@ func TestRecords_PagingStable(t *testing.T) {
 		t.Errorf("paged over %d distinct records, want %d", len(seen), total)
 	}
 	// Re-reading one page twice gives the same rows (the real stability claim).
-	a, _ := db.ListRecords("run", 7, 7)
-	b, _ := db.ListRecords("run", 7, 7)
+	a, err := db.ListRecords("run", 7, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := db.ListRecords("run", 7, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i := range a {
 		if a[i].RecordJSON != b[i].RecordJSON {
 			t.Fatalf("page 2 differs between reads: %v vs %v", a[i], b[i])
@@ -281,5 +287,20 @@ func TestTablesExist_JobsAndRecords(t *testing.T) {
 		if n != 0 {
 			t.Errorf("table %s fresh count = %d, want 0", tbl, n)
 		}
+	}
+}
+
+// FindJobByRunID is the poll path's fallback: a queued job has its run_id
+// but no run_history row yet.
+func TestJob_FindByRunID(t *testing.T) {
+	db := openTempDB(t)
+	insertJob(t, db, "a", "crawl")
+	insertJob(t, db, "b", "crawl")
+	got, err := db.FindJobByRunID("run-b")
+	if err != nil || got.ID != "b" {
+		t.Fatalf("FindJobByRunID(run-b) = %+v, %v; want job b", got, err)
+	}
+	if _, err := db.FindJobByRunID("nope"); !errors.Is(err, store.ErrNoJob) {
+		t.Errorf("FindJobByRunID(unknown) = %v, want ErrNoJob", err)
 	}
 }

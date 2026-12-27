@@ -75,8 +75,8 @@ func TestJobs_CrawlAccepted(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &acc); err != nil {
 		t.Fatal(err)
 	}
-	if acc.ID == "" || acc.RunID != "" || acc.Status != "queued" {
-		t.Errorf("accepted = %s", body)
+	if acc.ID == "" || acc.RunID == "" || acc.Status != "queued" {
+		t.Errorf("accepted = %s (want id, the run_id minted at submit, status queued)", body)
 	}
 	if acc.StatusURL != "/api/v1/runs/"+acc.ID || acc.EventsURL != "/api/v1/runs/"+acc.ID+"/events" || acc.RecordsURL != "/api/v1/runs/"+acc.ID+"/records" {
 		t.Errorf("accepted urls = %+v", acc)
@@ -225,8 +225,9 @@ func TestJobs_Cancel(t *testing.T) {
 	f.release()
 	waitStatus(t, ts, holder.ID, "completed")
 	time.Sleep(50 * time.Millisecond)
-	// RunID is set only by SetJobRunning: empty means the slot skip won.
-	if j := pollJobOnce(t, ts, queued.ID); j.Status != "cancelled" || j.RunID != "" || j.Run != nil {
+	// started_at is stamped only by SetJobRunning and a run row only by
+	// crawl.Run: both absent means the slot skip won.
+	if j := pollJobOnce(t, ts, queued.ID); j.Status != "cancelled" || j.StartedAt != "" || j.Run != nil {
 		t.Errorf("cancelled queued job = %+v (must never have run)", j)
 	}
 

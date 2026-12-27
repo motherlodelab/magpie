@@ -71,7 +71,7 @@ browser escalation, proxy, cookies, …).
 | Tool | Action |
 | :-- | :-- |
 | `scrape_url` | Fetch → clean → extract one URL (schema optional; `actions` DSL lines and `lang` accepted) |
-| `crawl_site` | Crawl a site, or poll a previous run via `run_id` (synchronous — keep `MaxPages` bounded) |
+| `crawl_site` | Crawl a site, start it in the background (`async: true` under `magpie serve`), or poll a previous run via `run_id` (synchronous by default — keep `MaxPages` bounded) |
 | `extract_structured` | Extract from HTML/markdown, no fetch (schema) or plain text (prompt) |
 | `get_cached_selectors` | List cached selectors for a domain |
 | `batch` | Scrape ≤100 URLs with bounded concurrency (markdown only, zero LLM) |
@@ -108,6 +108,9 @@ hints add CSS selectors, regex, coercion:
 ## Politeness
 
 Per-host crawl rate is capped at 1 request/second. Keep `MaxPages` bounded —
-`crawl_site` runs synchronously, so an unbounded crawl blocks your tool call
-until it finishes. Respect robots.txt outcomes (`ErrRobotsBlocked`) instead
-of retrying around them.
+`crawl_site` runs synchronously by default, so an unbounded crawl blocks your
+tool call until it finishes; under `magpie serve`, `async: true` starts it in
+the background and returns `{run_id, status: "queued"}` at once (poll that
+`run_id`; its records are kept). Respect robots.txt outcomes
+(`ErrRobotsBlocked`) instead of retrying around them. `magpie serve --api`
+also exposes the same pipeline as REST (`/api/v1/*`, `/openapi.json`).

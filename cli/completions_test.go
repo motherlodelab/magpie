@@ -147,6 +147,11 @@ func TestCompletions_EnumFlags(t *testing.T) {
 			args: []string{"serve", "--transport", ""},
 			want: []string{"stdio", "http"},
 		},
+		{
+			name: "serve --compat",
+			args: []string{"serve", "--compat", ""},
+			want: []string{"firecrawl"},
+		},
 	}
 
 	for _, tt := range tests {
