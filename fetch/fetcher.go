@@ -65,6 +65,10 @@ type FetchResponse struct {
 	// the static path). Additive + omitempty: existing envelopes and
 	// goldens never drift.
 	XHR []XHRCapture
+	// Pages holds every snapshot a pagination verb took, in order; HTML
+	// is the final one. Nil unless `paginate`/`scroll-until-stable` ran —
+	// non-paginated output is byte-identical.
+	Pages []PageSnapshot `json:"pages,omitempty"`
 }
 
 // Fetcher fetches one URL. Rod lives behind this interface.

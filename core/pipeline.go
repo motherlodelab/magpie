@@ -39,6 +39,10 @@ type Cleaned struct {
 type PageResult struct {
 	Task   FetchTask
 	Record map[string]any
+	// Records is the list-schema projection: one map per item (Record
+	// stays for the single-record page and the page-level scalars). The
+	// sink writes and dedups per item when it is non-empty.
+	Records []map[string]any
 	// Corpus mode only: cleaned page title + markdown. Plain fields — the
 	// struct is never marshaled directly; (*crawl.writer).record reads them.
 	Title string

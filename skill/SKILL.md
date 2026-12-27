@@ -48,6 +48,8 @@ preference:
 | `magpie scrape <url> --suggest-api` | Rank the XHR/fetch JSON responses an SPA loads and list the JSON API endpoints behind it (browser rendering only) |
 | `magpie scrape <url> --action '<line>'` | Drive the browser before capture — `click <sel>` · `type <sel> <text>` · `scroll <n\|top\|bottom>` · `wait <ms>` · `wait-for <sel>` · `select <sel> <value>` · `press <key>` · `hover <sel>` · `wait-idle [ms]` · `screenshot <path>` (CLI-only) · `eval-js <expr>`; forces browser rendering, which waits for network quiet after load |
 | `magpie crawl <url>` | BFS crawl + extract a site |
+| `magpie crawl <url> --corpus --chunk` | RAG chunks: one `{url,title,heading_path,chunk_index,content,tokens,hash}` JSONL record per section of every page (`--chunk-tokens` budget, `--chunk-overlap`) |
+| list schemas | Wrap repeating items in ONE `type: array` property (`x-magpie.item_selector`, `dedup_key`): every page yields all its items with 0 LLM on warm cache; `--action 'paginate <next>'` / `'scroll-until-stable'` reach further pages |
 | `magpie crawl --seeds-file <file\|->` | Crawl many stores in one run: one seed URL per line, per-seed robots skip-not-abort |
 | `magpie extract` | Extract structured data from stdin/file (no fetch) |
 | `magpie summarize <url>` | Summarize one URL in at most N sentences |

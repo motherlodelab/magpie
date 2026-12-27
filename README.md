@@ -369,6 +369,54 @@ exit 0 on change or not. `--once` is the cron/systemd-timer mode.
 | `--render` | `auto\|static\|browser` | Fetch mode |
 | `--lang` | e.g. `fr-CA,fr;q=0.9` | Accept-Language override |
 
+#### List schemas — many records per page, zero LLM on warm cache
+
+A product grid, a directory, a search-results page — one page, many
+records. Wrap the repeating items in ONE array-of-objects property:
+
+```yaml
+type: object
+required: [items]
+properties:
+  items:
+    type: array
+    x-magpie:
+      item_selector: li.product-card   # optional: the repeating container
+      dedup_key: url                   # optional: drop repeats by this field
+    items:
+      type: object
+      required: [title, url]
+      properties:
+        title: {type: string}
+        price: {type: number, x-magpie: {coerce: float}}
+        url:   {type: string}
+```
+
+Cold, the first three pages pay for synthesis as usual and the engine
+learns the **container** (`item_selector`, else the first repeating
+ancestor whose count matches the item count on every sample) plus each
+item field **scoped inside it** — then every later page yields all its
+items with 0 LLM calls, one record per item: `crawl` writes one jsonl/csv/
+sqlite/xlsx/parquet row per item (`records=` on the summary line is the
+item count; repeated items are dropped at the sink and counted in
+`duplicates=`), `scrape --format jsonl` prints one `{url, extracted}` line
+per item, `--format json` adds `records` + `record_count`, and MCP
+`scrape_url` returns `records`. A class-renamed redesign is healed without
+an LLM call by relocating the container first (`cache inspect` shows the
+`item:` block); a redesign that keeps nothing in common re-synthesizes —
+fail-visible, as for single records.
+
+Reach page 2 with the pagination verbs: `--action 'paginate button.next'`
+follows a next control (one snapshot per page), `--action
+'scroll-until-stable'` drains an infinite-scroll list (cumulative
+snapshots); every snapshot is extracted and the items concatenated and
+deduplicated (`dedup_key`, else exact match).
+
+Limits (v1): a bare top-level `array` schema is rejected (exit 2 — wrap it
+in an object property), one list per schema, item fields are CSS text only
+(no `href`, no per-item JSON-LD), nested lists are not supported, and
+top-level scalar fields on a list schema are not copied into item records.
+
 #### Actions DSL — drive the browser before capture
 
 `--action`/`--actions` (scrape) run rod interactions in order inside the
@@ -392,6 +440,8 @@ the verb and line number, before any I/O.
 | `select` | `select #country DE` | Choose an `<option>` by value, then by visible label; raises `input`+`change` (Puppeteer semantics) |
 | `press` | `press Enter` | Press a key on the focused element — a named key (`Enter`, `Tab`, `Escape`, `ArrowDown`…) or a single character |
 | `hover` | `hover .menu-item` | Move the mouse over the element (reveals hover menus) |
+| `paginate` | `paginate button.next 10` | Snapshot the page, click the next control, repeat until it is absent or `[max-pages]` (default 10, 1–100) snapshots were taken — every snapshot is extracted, items concatenated and deduplicated |
+| `scroll-until-stable` | `scroll-until-stable 10` | Scroll to the bottom, snapshot after each scroll (cumulative), stop when the page's HTML length and element count stop changing or after `[max-scrolls]` (default 10, 1–100) |
 
 ```bash
 magpie scrape https://example.com/list --action 'click .load-more' \
@@ -764,7 +814,7 @@ keyring > config file.
 | :-- | :-- |
 | 0 | ok |
 | 1 | runtime error |
-| 2 | usage error — incl. non-public/SSRF-rejected URLs, proxy-pool config errors, and a `--schema <name>` that is neither a file nor a library entry |
+| 2 | usage error — incl. non-public/SSRF-rejected URLs, proxy-pool config errors, a `--schema <name>` that is neither a file nor a library entry, and a mis-shaped list schema (a bare top-level `array`, or more than one array of objects — the message says to wrap the array in an object property) |
 | 3 | all-failed (batch/crawl) — incl. a store with no catalog (`magpie shopify`) |
 | 4 | partial success — incl. `crawl --status` with an unknown run_id |
 | 5 | robots-blocked — aborts a single-seed crawl; in a `--seeds-file` run only when **every** seed is blocked (blocked seeds are otherwise skipped with a warning) |

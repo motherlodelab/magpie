@@ -60,6 +60,11 @@ type ScrapeOut struct {
 	Usage        map[string]any              `json:"usage,omitempty" jsonschema:"LLM usage when the extractor ran"`
 	XHR          []fetch.XHRCapture          `json:"xhr,omitempty" jsonschema:"captured XHR/fetch response bodies (with capture_xhr)"`
 	SuggestedAPI []scrape.EndpointSuggestion `json:"suggested_api,omitempty" jsonschema:"ranked API endpoint candidates behind the page (with suggest_api)"`
+	// Records is the list-schema projection (one entry per item across
+	// every snapshot, deduplicated); Pages the snapshot count a pagination
+	// verb took. Absent for scalar runs.
+	Records []map[string]any `json:"records,omitempty" jsonschema:"items of a list schema, one per record, deduplicated"`
+	Pages   int              `json:"pages,omitempty" jsonschema:"snapshots a pagination action took"`
 }
 
 func handleScrape(d Deps) func(context.Context, *sdk.CallToolRequest, ScrapeIn) (*sdk.CallToolResult, ScrapeOut, error) {
@@ -119,7 +124,7 @@ func handleScrape(d Deps) func(context.Context, *sdk.CallToolRequest, ScrapeIn) 
 			return nil, ScrapeOut{}, werr
 		}
 		out := ScrapeOut{URL: res.URL, FinalURL: res.FinalURL, Title: res.Title, FromCache: res.FromCache,
-			XHR: res.XHR, SuggestedAPI: res.SuggestedEndpoints}
+			XHR: res.XHR, SuggestedAPI: res.SuggestedEndpoints, Records: res.Records, Pages: res.Pages}
 		if sch == nil {
 			out.Markdown = res.Markdown
 			if in.PageFormat != "" {
@@ -183,12 +188,16 @@ type CrawlIn struct {
 
 // CrawlOut is the crawl_site output (fresh run and status poll share it).
 type CrawlOut struct {
-	RunID        string         `json:"run_id" jsonschema:"run id (pass back as run_id to poll)"`
-	PagesCrawled int            `json:"pages_crawled" jsonschema:"pages done plus errored"`
-	Records      int            `json:"records" jsonschema:"records extracted (pages_ok)"`
-	Errors       int            `json:"errors,omitempty" jsonschema:"pages errored"`
-	Status       string         `json:"status" jsonschema:"run status"`
-	Usage        map[string]any `json:"usage,omitempty" jsonschema:"accumulated LLM usage"`
+	RunID        string `json:"run_id" jsonschema:"run id (pass back as run_id to poll)"`
+	PagesCrawled int    `json:"pages_crawled" jsonschema:"pages done plus errored"`
+	// Records is the ITEM count on a fresh run (pages for a scalar
+	// schema) and the page count on the run_id poll path — the run row
+	// stores no item count. The jsonschema text is the contract.
+	Records    int            `json:"records" jsonschema:"fresh run: records extracted (items for a list schema); run_id poll: pages_ok (the run row stores no item count)"`
+	Duplicates int            `json:"duplicates,omitempty" jsonschema:"list items dropped as repeats at the sink (fresh run; absent when 0)"`
+	Errors     int            `json:"errors,omitempty" jsonschema:"pages errored"`
+	Status     string         `json:"status" jsonschema:"run status"`
+	Usage      map[string]any `json:"usage,omitempty" jsonschema:"accumulated LLM usage"`
 }
 
 // flexBool dereferences an optional bool input with a default
@@ -272,7 +281,7 @@ func handleCrawl(d Deps) func(context.Context, *sdk.CallToolRequest, CrawlIn) (*
 		}
 		return nil, CrawlOut{
 			RunID: res.RunID, PagesCrawled: res.PagesOK + res.PagesErr,
-			Records: res.Records, Errors: res.PagesErr,
+			Records: res.Records, Duplicates: res.Duplicates, Errors: res.PagesErr,
 			Status: info.Status, Usage: runUsage(info),
 		}, nil
 	}

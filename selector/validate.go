@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/motherlodelab/magpie/extract"
@@ -32,7 +33,20 @@ type FieldSelector struct {
 	NullRate float64 `json:"null_rate"`
 }
 
-// SelectorDoc is the cached §4.4 document.
+// ItemSelector is the cached list path (D3): the repeating container plus
+// the per-item field selectors, each keyed "<arrayprop>.<field>" and
+// resolved INSIDE a container. FieldFPs is kept in sync with Fields (same
+// key set) for relocation.
+type ItemSelector struct {
+	Container   string                   `json:"container"`
+	ContainerFP ElementFP                `json:"container_fp"`
+	Fields      map[string]FieldSelector `json:"fields"`
+	FieldFPs    map[string]ElementFP     `json:"field_fps"`
+}
+
+// SelectorDoc is the cached §4.4 document. EngineVersion 3 added Item;
+// v2 docs load unchanged (Item nil — a list schema has its own schema_hash,
+// so there is no collision and no migration).
 type SelectorDoc struct {
 	SchemaHash    string                   `json:"schema_hash"`
 	Domain        string                   `json:"domain"`
@@ -41,6 +55,7 @@ type SelectorDoc struct {
 	SynthesizedAt string                   `json:"synthesized_at"`
 	SamplesUsed   int                      `json:"samples_used"`
 	EngineVersion int                      `json:"engine_version"`
+	Item          *ItemSelector            `json:"item,omitempty"`
 }
 
 // SchemaHash is hex(SHA-256(json.Marshal(sch.Raw))). json.Marshal sorts map
@@ -61,6 +76,52 @@ func SchemaFields(sch *extract.Schema) []string {
 	return extract.SchemaFields(sch)
 }
 
+// ListProperty names the schema's list property: exactly one property of
+// type array whose items is an object with properties. The ONLY list-
+// detection home — the bare-array and >1-array rejections live in
+// extract.ValidateListShape, never here.
+func ListProperty(sch *extract.Schema) (string, bool) {
+	obj, ok := sch.Raw.(map[string]any)
+	if !ok {
+		return "", false
+	}
+	props, _ := obj["properties"].(map[string]any)
+	name := ""
+	for pname, p := range props {
+		m, ok := p.(map[string]any)
+		if !ok || m["type"] != "array" {
+			continue
+		}
+		if item, ok := m["items"].(map[string]any); ok && item["properties"] != nil {
+			if name != "" {
+				return "", false // more than one: not a well-formed list (ValidateListShape rejects it)
+			}
+			name = pname
+		}
+	}
+	return name, name != ""
+}
+
+// ItemFields returns the list property's item property names, sorted —
+// nil when the schema is not a list.
+func ItemFields(sch *extract.Schema) []string {
+	name, ok := ListProperty(sch)
+	if !ok {
+		return nil
+	}
+	item := sch.Raw.(map[string]any)["properties"].(map[string]any)[name].(map[string]any)["items"].(map[string]any) //nolint:forcetypeassert // shape proven by ListProperty
+	return sortedKeysOf(item["properties"].(map[string]any))                                                         //nolint:forcetypeassert // shape proven by ListProperty
+}
+
+func sortedKeysOf(m map[string]any) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // HasXPathHint reports whether the schema mentions xpath_hint anywhere
 // (CSS-only engine: warn once, ignore).
 func HasXPathHint(sch *extract.Schema) bool {
@@ -72,7 +133,16 @@ func HasXPathHint(sch *extract.Schema) bool {
 }
 
 // ExtractFieldValue applies one field selector to an already-parsed document.
+// A thin delegate: the page-scoped call is extractFieldValueIn over the
+// document's root selection, so the single-record path cannot drift.
 func ExtractFieldValue(doc *goquery.Document, sidecar json.RawMessage, field string, sel FieldSelector, hints extract.FieldHints) (any, bool) {
+	return extractFieldValueIn(doc.Selection, sidecar, field, sel, hints)
+}
+
+// extractFieldValueIn applies one field selector INSIDE a scope — the
+// document root for a page-level field, a container for an item field
+// (Find never matches the scope node itself).
+func extractFieldValueIn(scope *goquery.Selection, sidecar json.RawMessage, field string, sel FieldSelector, hints extract.FieldHints) (any, bool) {
 	if sel.Type == "jsonld" || sel.Type == "" {
 		if path, ok := hints.JSONLDPath[field]; ok && path != "" {
 			v, found := extract.JSONLDWalk(sidecar, path)
@@ -90,7 +160,7 @@ func ExtractFieldValue(doc *goquery.Document, sidecar json.RawMessage, field str
 	}
 	if hints.Multiple[field] {
 		var vals []any
-		doc.Find(sel.Expr).Each(func(_ int, s *goquery.Selection) {
+		scope.Find(sel.Expr).Each(func(_ int, s *goquery.Selection) {
 			if v, ok := convertText(field, strings.TrimSpace(s.Text()), hints); ok {
 				vals = append(vals, v)
 			}
@@ -100,7 +170,7 @@ func ExtractFieldValue(doc *goquery.Document, sidecar json.RawMessage, field str
 		}
 		return vals, true
 	}
-	sel2 := doc.Find(sel.Expr).First()
+	sel2 := scope.Find(sel.Expr).First()
 	if sel2.Length() == 0 {
 		return nil, false
 	}

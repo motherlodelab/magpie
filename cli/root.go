@@ -147,6 +147,7 @@ func exitCode(err error) int {
 		errors.Is(err, fetch.ErrPrivateAddress),
 		errors.Is(err, fetch.ErrProxyConfig),
 		errors.Is(err, crawl.ErrBadScope),
+		errors.Is(err, extract.ErrListShape),
 		errors.Is(err, config.ErrInvalid):
 		code = 2
 	}

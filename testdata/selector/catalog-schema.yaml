@@ -1,0 +1,20 @@
+# Phase LIST fixture: a D1-shaped list schema — one array-of-object
+# property. NO item_selector here (exercises the heuristic container
+# discovery); catalog-schema-hint.yaml adds the hint and the dedup key.
+type: object
+required: [items]
+properties:
+  items:
+    type: array
+    items:
+      type: object
+      required: [title, url]
+      properties:
+        title:
+          type: string
+        price:
+          type: number
+          x-magpie:
+            coerce: float
+        url:
+          type: string
