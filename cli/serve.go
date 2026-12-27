@@ -8,18 +8,19 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/motherlodelab/magpie/api"
 	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/extract"
+	"github.com/motherlodelab/magpie/jobs"
+	"github.com/motherlodelab/magpie/loopback"
 	magpiemcp "github.com/motherlodelab/magpie/mcp"
 	"github.com/motherlodelab/magpie/scrape"
 	"github.com/motherlodelab/magpie/store"
@@ -40,6 +41,9 @@ func newServeCmd() *cobra.Command {
 		addr         string
 		tokenFile    string
 		allowOrigins []string
+		apiOn        bool
+		compat       string
+		maxJobs      int
 	)
 	cmd := &cobra.Command{
 		Use:   "serve",
@@ -62,6 +66,9 @@ bearer token via --token-file or MAGPIE_SERVE_TOKEN.`,
 				Addr:         addr,
 				TokenFile:    tokenFile,
 				AllowOrigins: allowOrigins,
+				API:          apiOn,
+				Compat:       compat,
+				MaxJobs:      maxJobs,
 			})
 		},
 	}
@@ -69,6 +76,9 @@ bearer token via --token-file or MAGPIE_SERVE_TOKEN.`,
 	cmd.Flags().StringVar(&addr, "addr", "", "HTTP listen addr (default "+defaultServeAddr+")")
 	cmd.Flags().StringVar(&tokenFile, "token-file", "", "file containing Bearer token for HTTP mode (overrides MAGPIE_SERVE_TOKEN)")
 	cmd.Flags().StringArrayVar(&allowOrigins, "allow-origin", nil, "additional Origin header value to allow in HTTP mode (repeatable)")
+	cmd.Flags().BoolVar(&apiOn, "api", false, "mount the REST API (/api/v1/*, /openapi.json) beside /mcp (HTTP transport only)")
+	cmd.Flags().StringVar(&compat, "compat", "", "compatibility mount: firecrawl adds Firecrawl v2 shapes under /v2/* (requires --api)")
+	cmd.Flags().IntVar(&maxJobs, "max-jobs", 2, "max background jobs (async crawl/research) running at once")
 	return cmd
 }
 
@@ -77,9 +87,24 @@ type serveOptions struct {
 	Addr         string
 	TokenFile    string
 	AllowOrigins []string
+	API          bool
+	Compat       string
+	MaxJobs      int
 }
 
 func runServe(ctx context.Context, o serveOptions) error {
+	// Usage errors fail pre-I/O, before the token file or the DB is touched.
+	switch o.Compat {
+	case api.CompatNone, api.CompatFirecrawl:
+	default:
+		return fail(2, "serve: --compat must be firecrawl")
+	}
+	if o.Compat != "" && !o.API {
+		return fail(2, "serve: --compat requires --api")
+	}
+	if o.MaxJobs < 0 {
+		return fail(2, "serve: --max-jobs must be ≥ 1")
+	}
 	cfg, err := resolveConfig()
 	if err != nil {
 		return err
@@ -102,6 +127,9 @@ func runServe(ctx context.Context, o serveOptions) error {
 	if transport == "" {
 		transport = "stdio"
 	}
+	if o.API && transport != "http" {
+		return fail(2, "serve: --api requires --transport http")
+	}
 	addr := cfg.ServeAddr
 	if addr == "" {
 		addr = defaultServeAddr
@@ -118,11 +146,31 @@ func runServe(ctx context.Context, o serveOptions) error {
 		}
 	}
 
+	// Signal-aware from here on: the server, and every background job the
+	// registry starts, ends on Ctrl-C / SIGTERM.
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	db, err := store.Open(cfg.CacheDB)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = db.Close() }() //nolint:errcheck // server lifetime; close unactionable
+
+	// The registry opens after the store and closes on EVERY return path,
+	// after the server returned and before the deferred db.Close (defers
+	// run last-registered-first): no job goroutine outlives the store.
+	reg, err := jobs.Open(jobs.Options{DB: db, MaxConcurrent: o.MaxJobs, Base: ctx})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := reg.Close(shutCtx); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: serve: jobs: %v\n", err) //nolint:errcheck // stderr warning at shutdown
+		}
+	}()
 
 	provider, model := cfg.ExtractProvider, cfg.Model
 	srv := magpiemcp.NewServer(magpiemcp.Deps{
@@ -137,10 +185,22 @@ func runServe(ctx context.Context, o serveOptions) error {
 		DefaultProvider: provider, DefaultModel: model, MaxCost: cfg.MaxCost,
 	})
 
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
 	if transport == "http" {
+		var apiSrv *api.Server
+		if o.API {
+			apiSrv = api.New(api.Deps{
+				DB: db, Jobs: reg,
+				ScrapeDeps: scrape.Deps{
+					DB: db,
+					ExtractorFor: func(p, key, m string, sch *extract.Schema, runID string) (extract.Extractor, error) {
+						return newExtractor(p, key, m, sch, db, runID)
+					},
+					APIKeyFor: cfg.APIKey,
+				},
+				DefaultProvider: provider, DefaultModel: model, MaxCost: cfg.MaxCost,
+				Compat: o.Compat, Version: Version, SchemaDir: config.SchemaDir(),
+			})
+		}
 		ln, err := net.Listen("tcp", addr)
 		if err != nil {
 			return fmt.Errorf("serve: %w", err)
@@ -148,8 +208,11 @@ func runServe(ctx context.Context, o serveOptions) error {
 		boundAddr := ln.Addr().String()
 		httpSrv := &http.Server{
 			Addr:              boundAddr,
-			Handler:           newServeHTTPHandler(srv, token, o.AllowOrigins),
+			Handler:           buildServeHTTPHandler(serveHTTPDeps{mcp: srv, token: token, origins: o.AllowOrigins, api: apiSrv}),
 			ReadHeaderTimeout: 10 * time.Second,
+		}
+		if apiSrv != nil {
+			fmt.Fprintf(os.Stderr, "magpie: serving REST API on http://%s/openapi.json\n", boundAddr)
 		}
 		fmt.Fprintf(os.Stderr, "magpie: serving MCP over http on %s\n", boundAddr)
 		if err := serveHTTP(ctx, httpSrv, ln); err != nil {
@@ -199,19 +262,6 @@ func resolveServeToken(tokenFile string, stderr io.Writer) (string, error) {
 	return strings.TrimSpace(os.Getenv("MAGPIE_SERVE_TOKEN")), nil
 }
 
-func isLoopbackHost(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	if host == "" {
-		return false
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.IsLoopback()
-	}
-	return false
-}
-
 // validateServeBind refuses non-loopback HTTP binds unless a bearer token is configured.
 func validateServeBind(addr, token string) error {
 	host, port, err := net.SplitHostPort(addr)
@@ -222,73 +272,76 @@ func validateServeBind(addr, token string) error {
 	if perr != nil || p < 0 || p > 65535 {
 		return fail(2, "serve: invalid --addr %q: port %q must be 0-65535", addr, port)
 	}
-	if !isLoopbackHost(host) && token == "" {
+	if !loopback.IsLoopbackHost(host) && token == "" {
 		return fail(2, "serve: refusing to bind non-loopback address %q without a bearer token (set MAGPIE_SERVE_TOKEN or pass --token-file)", addr)
 	}
 	return nil
 }
 
-func originGuard(allowOrigins []string) func(http.Handler) http.Handler {
+// newGuard is the one guard chain for every authenticated subtree (/mcp,
+// /, /api/v1/*, /v2/*): the Host check first (DNS rebinding — a loopback
+// arrival naming a foreign Host is 403 before anything else), then the
+// Origin check, then the constant-time static Bearer. A token-less loopback
+// bind skips only the Bearer step.
+func newGuard(token string, allowOrigins []string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			origins := r.Header.Values("Origin")
-			if len(origins) == 0 {
-				next.ServeHTTP(w, r)
-				return
+		h := next
+		if token != "" {
+			want := []byte(token)
+			verify := func(_ context.Context, got string, _ *http.Request) (*auth.TokenInfo, error) {
+				if subtle.ConstantTimeCompare([]byte(got), want) != 1 {
+					return nil, auth.ErrInvalidToken
+				}
+				return &auth.TokenInfo{}, nil
 			}
-			if len(origins) > 1 || origins[0] == "" {
-				http.Error(w, "forbidden origin", http.StatusForbidden)
-				return
-			}
-			origin := origins[0]
-			if slices.Contains(allowOrigins, origin) {
-				next.ServeHTTP(w, r)
-				return
-			}
-			if u, err := url.Parse(origin); err == nil &&
-				(u.Scheme == "http" || u.Scheme == "https") &&
-				u.User == nil &&
-				u.Opaque == "" &&
-				u.Path == "" &&
-				u.RawQuery == "" &&
-				u.Fragment == "" &&
-				isLoopbackHost(u.Hostname()) {
-				next.ServeHTTP(w, r)
-				return
-			}
-			http.Error(w, "forbidden origin", http.StatusForbidden)
-		})
+			// Static bearer tokens carry no exp claim; without AllowMissingExpiration every request 401s.
+			h = auth.RequireBearerToken(verify, &auth.RequireBearerTokenOptions{
+				AllowMissingExpiration: true,
+			})(h)
+		}
+		return loopback.HostGuard(loopback.OriginGuard(allowOrigins)(h))
 	}
 }
 
+// serveHTTPDeps is what the HTTP handler is built from: the MCP server,
+// the guard inputs, and — with --api — the REST server (nil otherwise).
+type serveHTTPDeps struct {
+	mcp     *sdk.Server
+	token   string
+	origins []string
+	api     *api.Server
+}
+
+// newServeHTTPHandler is the --api-less handler: /healthz (bare), /mcp and
+// the / alias under the guard.
 func newServeHTTPHandler(srv *sdk.Server, token string, allowOrigins []string) http.Handler {
+	return buildServeHTTPHandler(serveHTTPDeps{mcp: srv, token: token, origins: allowOrigins})
+}
+
+// buildServeHTTPHandler assembles the mux. With --api the api package
+// mounts /healthz, /openapi.json (bare, Host-checked) and /api/v1/* (plus
+// /v2/* under --compat) through the same guard; without it, /healthz is
+// served here exactly as before. /mcp and the / alias (MCP clients POST to
+// /) are always mounted last in meaning: Go's mux resolves /api/v1/ and
+// /v2/ over the / alias, so paths outside the mounts keep their behaviour.
+func buildServeHTTPHandler(o serveHTTPDeps) http.Handler {
+	guard := newGuard(o.token, o.origins)
 	var mcpHandler http.Handler = sdk.NewStreamableHTTPHandler(func(_ *http.Request) *sdk.Server {
-		return srv
+		return o.mcp
 	}, &sdk.StreamableHTTPOptions{Stateless: true})
 
-	if token != "" {
-		want := []byte(token)
-		verify := func(_ context.Context, got string, _ *http.Request) (*auth.TokenInfo, error) {
-			if subtle.ConstantTimeCompare([]byte(got), want) != 1 {
-				return nil, auth.ErrInvalidToken
-			}
-			return &auth.TokenInfo{}, nil
-		}
-		// Static bearer tokens carry no exp claim; without AllowMissingExpiration every request 401s.
-		mcpHandler = auth.RequireBearerToken(verify, &auth.RequireBearerTokenOptions{
-			AllowMissingExpiration: true,
-		})(mcpHandler)
-	}
-	mcpHandler = originGuard(allowOrigins)(mcpHandler)
-
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok")) //nolint:errcheck // best-effort health probe response
-	})
-	mux.Handle("/mcp", mcpHandler)
-	mux.Handle("/", mcpHandler)
+	if o.api != nil {
+		o.api.Mount(mux, guard)
+	} else {
+		mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok")) //nolint:errcheck // best-effort health probe response
+		})
+	}
+	mux.Handle("/mcp", guard(mcpHandler))
+	mux.Handle("/", guard(mcpHandler))
 	return mux
 }
 
