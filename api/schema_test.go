@@ -101,3 +101,13 @@ func assertResponse(t *testing.T, s *Server, method, path string, status int, bo
 	}
 	validateJSON(t, compileComponent(t, s, "Error"), fmt.Sprintf("%s %s %d → Error", method, path, status), body)
 }
+
+// requestSchema returns the compiled request component for a route.
+func requestSchema(t *testing.T, s *Server, method, path string) *jsonschema.Schema {
+	t.Helper()
+	r := routeFor(t, s, method, path)
+	if r.reqName == "" {
+		t.Fatalf("%s %s declares no request schema", method, path)
+	}
+	return compileComponent(t, s, r.reqName)
+}
