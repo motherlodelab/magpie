@@ -38,3 +38,17 @@ routing" section). Repo-private entries stay in this file.
   `json.Valid`, and is never suggested — big list APIs are invisible to the flag until the cap or a tolerant parse is decided.
 - 2026-12-25 Lane 1.1-D (F-06, branch `core-h1-f06`): MCP tool count is **15** after the Wave 1.1 merge (14 on this lane's branch) — the 13 pre-existing + `get_vertical_schema` (`mcp/server.go` doc comment, `TestToolCatalog`, `TestMCPServer_ToolCount`, README MCP section, `skill/SKILL.md`). The parallel F-05 lane adds `probe_url` and merges first: the integrator bumps every "14" to **15** (the root `.pi/memory/MEMORY.md` "13 tools" fact lives outside the lane worktree and needs the same bump). Schema library = `config.SchemaDir()` + dir-parameterised `extract/library.go`; `cli.loadSchemaRef` is the one `--schema` resolver (path-like → file as before, else library name, not found → exit 2); `vertical.Schema(name)` + 27 goldens under `testdata/vertical/schema/` with `TestVerticalSchema_Contract` as the done-when (`go test ./vertical/ -run TestVerticalSchema_Contract -v | grep -c validated` must print 27). **`loadSchemaRef("")` returns `(nil, nil)` by contract — every caller must guard the empty ref** (review round 1: `schema validate ""` panicked on the nil schema).
 
+- 2026-12-27 Lane 1.3-A (H1-T09 F-16, branch `h1-f16`): `serve --api` landed as new packages `api/` (route table → mux + OpenAPI 3.1 golden `api/testdata/openapi.json`,
+  `-update` regenerates), `jobs/` (Registry: errgroup-owned goroutines that ALWAYS return nil, semaphore `max`, `OnFinished` hook, `run_id` minted at Submit),
+  `loopback/` (`IsLoopbackHost`/`OriginGuard` moved verbatim out of cli + `HostGuard`; a leaf the desktop imports at the next tag — H1-T20 item 1). Store gains
+  `jobs` + `records` tables at Open (`store/jobs.go`, `records.go`; the `records` DDL moved out of `crawl/writer.go`), `scrape.ExitCode` is THE exit-code table
+  (`cli.exitCode` keeps only `*cmdError` + `config.ErrInvalid`), `scrape.Options.Timeout` (≤ `scrape.MaxTimeout`). Firecrawl v2 compat (`--compat firecrawl`,
+  `/v2/*`) validates every response against `api/testdata/firecrawl-v2-shapes.json` — H1-G4 option C, a structural transcription of firecrawl-docs @ `fc04a1c`
+  (no licence upstream; see its README). MCP `crawl_site` gained `async: true` via `mcp.Deps.Jobs` (nil → named error). GOTCHAS: (1) `santhosh-tekuri/jsonschema/v6`
+  `Compiler.AddResource` takes a DECODED value (`jsonschema.UnmarshalJSON`), not a reader — a reader is accepted and then fails "not valid against metaschema"
+  with `InvalidJsonValue{Value: *strings.Reader}`; (2) `database/sql` on this toolchain will not scan TEXT into `json.RawMessage` (it is `jsontext.Value`) — scan
+  `string`, convert; (3) `crawl.Run` returns nil on a cancelled ctx (graceful stop) — a job's outcome must check `ctx.Err()` itself or a cancelled crawl reads
+  `completed`; (4) under `render=auto` a typed challenge gets ONE real-browser escalation — tests that want the typed `ChallengeError` pin `render=static` or they
+  launch Chrome where installed; (5) `/v2/search` has no provider in Firecrawl's shape — without magpie's `provider` extension key it defaults to duckduckgo,
+  a LIVE request (tests must pass `"provider":"searxng"`); (6) HTTP/1.1 flushed streams are chunked — parse `resp.Body`, not the raw conn; (7) the Firecrawl
+  shapes' JSON-pointer keys need `~1` escaping (`/scrape` → `~1scrape`). Suite at lane end: 2047 tests / 25 pkgs, 42.4 s (baseline 1868 / 46.9 s).

@@ -1,0 +1,1977 @@
+{
+  "components": {
+    "schemas": {
+      "BatchRequest": {
+        "type": "object",
+        "properties": {
+          "urls": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "up to 100 absolute http(s) URLs (the cap is the memory bound); results come back in input order"
+          },
+          "concurrency": {
+            "type": "integer",
+            "description": "max parallel scrapes (default 8)"
+          },
+          "render": {
+            "type": "string",
+            "description": "auto|static|browser (default auto)"
+          },
+          "profile": {
+            "type": "string",
+            "description": "request header bundle: default, chrome, firefox, safari, edge, ios, chrome_android"
+          },
+          "browser": {
+            "type": "string",
+            "description": "TLS-impersonating browser fingerprint: chrome, firefox, safari, edge, ios, chrome_android, random"
+          },
+          "cookies": {
+            "type": "string",
+            "description": "raw Cookie header value"
+          },
+          "lang": {
+            "type": "string",
+            "description": "Accept-Language header value (no control characters)"
+          },
+          "include": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "CSS selectors: scrape only matching subtrees"
+          },
+          "exclude": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "CSS selectors: drop matching nodes"
+          },
+          "only_main_content": {
+            "type": [
+              "null",
+              "boolean"
+            ],
+            "description": "main-content only (default true; the cleaner is main-content-only anyway)"
+          },
+          "schema": {
+            "description": "inline JSON Schema; with it (or vertical) every page's extracted records ride extracted/records. Mutually exclusive with schema_name"
+          },
+          "schema_name": {
+            "type": "string",
+            "description": "a shared schema-library name; ignored when schema is set"
+          },
+          "vertical": {
+            "type": "string",
+            "description": "zero-LLM typed extractor: auto or a name (magpie vertical --list)"
+          },
+          "as": {
+            "type": "string",
+            "description": "a saved credential profile (magpie profile save); explicit cookies/headers win field-by-field"
+          },
+          "headers": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "raw request headers \"Name: value\" (no control characters)"
+          },
+          "cdp_url": {
+            "type": "string",
+            "description": "remote browser CDP endpoint (ws://, wss://, http(s)://)"
+          },
+          "provider": {
+            "type": "string",
+            "description": "LLM provider for extraction runs (default: the server's)"
+          },
+          "model": {
+            "type": "string",
+            "description": "model name (default: the server's)"
+          }
+        },
+        "required": [
+          "urls"
+        ],
+        "additionalProperties": false
+      },
+      "BatchResponse": {
+        "type": "object",
+        "properties": {
+          "results": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string"
+                },
+                "ok": {
+                  "type": "boolean"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "markdown": {
+                  "type": "string"
+                },
+                "error": {
+                  "type": "string"
+                },
+                "extracted": {
+                  "type": "object",
+                  "additionalProperties": true
+                },
+                "records": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  }
+                }
+              },
+              "required": [
+                "url",
+                "ok"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "results"
+        ],
+        "additionalProperties": false
+      },
+      "CrawlRequest": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "seed URL (exactly one of url or seeds)"
+          },
+          "seeds": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "seed URLs for one multi-seed crawl (exactly one of url or seeds)"
+          },
+          "max_pages": {
+            "type": "integer",
+            "description": "max pages to fetch (default 50)"
+          },
+          "max_depth": {
+            "type": "integer",
+            "description": "max link depth from the seed (default 3)"
+          },
+          "same_host": {
+            "type": [
+              "null",
+              "boolean"
+            ],
+            "description": "follow only same-host links (default true)"
+          },
+          "path_prefix": {
+            "type": "string",
+            "description": "only follow links under this path prefix"
+          },
+          "include": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "URL globs to include (** crosses /, * stays in one segment)"
+          },
+          "exclude": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "URL globs to exclude (wins over include)"
+          },
+          "allow_subdomains": {
+            "type": [
+              "null",
+              "boolean"
+            ],
+            "description": "follow links into subdomains of the seed host"
+          },
+          "no_sitemap": {
+            "type": [
+              "null",
+              "boolean"
+            ],
+            "description": "skip sitemap seed expansion"
+          },
+          "sitemap_only": {
+            "type": [
+              "null",
+              "boolean"
+            ],
+            "description": "frontier = sitemap URLs only; contradicts no_sitemap"
+          },
+          "auto_throttle": {
+            "type": [
+              "null",
+              "boolean"
+            ],
+            "description": "adaptive per-host pacing: back off on 429/5xx"
+          },
+          "browser": {
+            "type": "string",
+            "description": "TLS-impersonating browser fingerprint: chrome, firefox, safari, edge, ios, chrome_android, random"
+          },
+          "schema": {
+            "description": "inline JSON Schema to extract against; omit for a corpus crawl. Mutually exclusive with schema_name"
+          },
+          "schema_name": {
+            "type": "string",
+            "description": "a shared schema-library name; ignored when schema is set"
+          },
+          "actions": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "browser action lines (forces the browser path for every page)"
+          },
+          "wait": {
+            "type": [
+              "null",
+              "boolean"
+            ],
+            "description": "run inline: respond 200 with the finished Job instead of 202"
+          },
+          "vertical": {
+            "type": "string",
+            "description": "zero-LLM typed extractor for every page: auto or a name"
+          },
+          "render": {
+            "type": "string",
+            "description": "auto|static|browser page fetches"
+          },
+          "cookies": {
+            "type": "string",
+            "description": "raw Cookie header value riding every page fetch"
+          },
+          "headers": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "raw request headers \"Name: value\""
+          },
+          "cdp_url": {
+            "type": "string",
+            "description": "remote browser CDP endpoint (ws://, wss://, http(s)://)"
+          },
+          "lang": {
+            "type": "string",
+            "description": "Accept-Language header value (no control characters)"
+          },
+          "rate": {
+            "type": "number",
+            "description": "per-host requests/sec (default 1)"
+          },
+          "concurrency": {
+            "type": "integer",
+            "description": "fetch workers (default 8)"
+          },
+          "ignore_robots": {
+            "type": [
+              "null",
+              "boolean"
+            ],
+            "description": "fetch despite robots.txt"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DiffRequest": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "absolute http(s) URL to diff"
+          },
+          "previous_snapshot": {
+            "type": "string",
+            "description": "previous markdown snapshot to diff against (empty = everything is new)"
+          }
+        },
+        "required": [
+          "url",
+          "previous_snapshot"
+        ],
+        "additionalProperties": false
+      },
+      "DiffResponse": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "diff": {
+            "type": "string",
+            "description": "word-level -old +new stream (empty when identical)"
+          },
+          "changed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "url",
+          "diff",
+          "changed"
+        ],
+        "additionalProperties": false
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "exit_code": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "exit_code"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "additionalProperties": false
+      },
+      "ExtractRequest": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string",
+            "description": "HTML or markdown to extract from (the whole body is capped at 4 MiB)"
+          },
+          "content_type": {
+            "type": "string",
+            "description": "html or markdown (default html)"
+          },
+          "schema": {
+            "description": "inline JSON Schema; required unless prompt is set. Mutually exclusive with prompt and schema_name"
+          },
+          "schema_name": {
+            "type": "string",
+            "description": "a shared schema-library name; ignored when schema is set"
+          },
+          "prompt": {
+            "type": "string",
+            "description": "free-text instruction; returns plain text with no validator. Mutually exclusive with schema"
+          },
+          "provider": {
+            "type": "string",
+            "description": "LLM provider (default: the server's)"
+          },
+          "model": {
+            "type": "string",
+            "description": "model name (default: the server's)"
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "additionalProperties": false
+      },
+      "ExtractResponse": {
+        "type": "object",
+        "properties": {
+          "extracted": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "answer": {
+            "type": "string"
+          },
+          "usage": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "prompt_tokens": {
+                "type": "integer"
+              },
+              "completion_tokens": {
+                "type": "integer"
+              },
+              "usd_estimate": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "provider",
+              "model",
+              "prompt_tokens",
+              "completion_tokens",
+              "usd_estimate"
+            ],
+            "additionalProperties": false
+          },
+          "provider": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "model"
+        ],
+        "additionalProperties": false
+      },
+      "Job": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "cancel_requested": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": "string"
+          },
+          "finished_at": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "run": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "pages_ok": {
+                "type": "integer"
+              },
+              "pages_err": {
+                "type": "integer"
+              },
+              "pending": {
+                "type": "integer"
+              },
+              "inflight": {
+                "type": "integer"
+              },
+              "records": {
+                "type": "integer",
+                "description": "items extracted so far (records, not pages)"
+              },
+              "status": {
+                "type": "string",
+                "description": "run_history status"
+              },
+              "usage": {
+                "type": [
+                  "null",
+                  "object"
+                ],
+                "properties": {
+                  "prompt_tokens": {
+                    "type": "integer"
+                  },
+                  "completion_tokens": {
+                    "type": "integer"
+                  },
+                  "usd_estimate": {
+                    "type": "number"
+                  },
+                  "fetch_pages": {
+                    "type": "integer"
+                  },
+                  "fetch_bytes": {
+                    "type": "integer"
+                  },
+                  "fetch_ms": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "prompt_tokens",
+                  "completion_tokens",
+                  "usd_estimate",
+                  "fetch_pages",
+                  "fetch_bytes",
+                  "fetch_ms"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "description": "live stats once the job has a run_id",
+            "required": [
+              "pages_ok",
+              "pages_err",
+              "pending",
+              "inflight",
+              "records",
+              "status"
+            ],
+            "additionalProperties": false
+          },
+          "result": true,
+          "error": {
+            "type": "string",
+            "description": "the pipeline error verbatim (failed jobs)"
+          },
+          "exit_code": {
+            "type": "integer",
+            "description": "the CLI exit code a failed job would have (0 otherwise)"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "status",
+          "cancel_requested",
+          "created_at",
+          "run_id"
+        ],
+        "additionalProperties": false
+      },
+      "JobAccepted": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string",
+            "description": "the run_history row the job drives (minted at submit, so it can be polled at once)"
+          },
+          "status": {
+            "type": "string"
+          },
+          "status_url": {
+            "type": "string"
+          },
+          "events_url": {
+            "type": "string",
+            "description": "SSE progress stream"
+          },
+          "records_url": {
+            "type": "string",
+            "description": "the extracted records, paged (crawl jobs)"
+          }
+        },
+        "required": [
+          "id",
+          "run_id",
+          "status",
+          "status_url",
+          "events_url",
+          "records_url"
+        ],
+        "additionalProperties": false
+      },
+      "MapRequest": {
+        "type": "object",
+        "properties": {
+          "site": {
+            "type": "string",
+            "description": "site origin to list sitemap URLs for"
+          }
+        },
+        "required": [
+          "site"
+        ],
+        "additionalProperties": false
+      },
+      "MapResponse": {
+        "type": "object",
+        "properties": {
+          "site": {
+            "type": "string"
+          },
+          "urls": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "true when the sitemap caps cut the listing"
+          }
+        },
+        "required": [
+          "site",
+          "urls",
+          "truncated"
+        ],
+        "additionalProperties": false
+      },
+      "ProbeReport": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "final_url": {
+            "type": "string"
+          },
+          "content_type": {
+            "type": "string"
+          },
+          "status_code": {
+            "type": "integer"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "ms": {
+            "type": "integer"
+          },
+          "quality": {
+            "type": "string"
+          },
+          "challenge": {
+            "type": "string"
+          },
+          "js": {
+            "type": "object",
+            "properties": {
+              "score": {
+                "type": "integer"
+              },
+              "needs_browser": {
+                "type": "boolean"
+              },
+              "embedded": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "score",
+              "needs_browser",
+              "embedded"
+            ],
+            "additionalProperties": false
+          },
+          "islands": {
+            "type": "object",
+            "properties": {
+              "jsonld_blocks": {
+                "type": "integer"
+              },
+              "next_data": {
+                "type": "boolean"
+              },
+              "nuxt": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "jsonld_blocks",
+              "next_data",
+              "nuxt"
+            ],
+            "additionalProperties": false
+          },
+          "og": {
+            "type": "boolean"
+          },
+          "verticals": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "opt_in": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "name",
+                "opt_in"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "robots": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "allowed": {
+                "type": "boolean"
+              },
+              "crawl_delay_ms": {
+                "type": "integer"
+              },
+              "fetched": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "allowed",
+              "crawl_delay_ms",
+              "fetched"
+            ],
+            "additionalProperties": false
+          },
+          "sitemap": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "present": {
+                "type": "boolean"
+              },
+              "urls": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "truncated": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "present"
+            ],
+            "additionalProperties": false
+          },
+          "selector_cache": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "domain": {
+                "type": "string"
+              },
+              "schema_rows": {
+                "type": "integer"
+              },
+              "fields": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "domain",
+              "schema_rows"
+            ],
+            "additionalProperties": false
+          },
+          "recommendation": {
+            "type": "object",
+            "properties": {
+              "strategy": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "command": {
+                "type": "string"
+              },
+              "alternatives": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "strategy",
+              "reason"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "url",
+          "final_url",
+          "content_type",
+          "status_code",
+          "bytes",
+          "ms",
+          "quality",
+          "challenge",
+          "js",
+          "islands",
+          "og",
+          "verticals",
+          "recommendation"
+        ],
+        "additionalProperties": false
+      },
+      "ProbeRequest": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "absolute http(s) URL to pre-flight (zero LLM, zero browser)"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "additionalProperties": false
+      },
+      "RecordsPage": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "the effective page size (≤ 1000)"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "records": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string"
+                },
+                "record": {
+                  "type": "object",
+                  "additionalProperties": true
+                },
+                "ts": {
+                  "type": "string"
+                },
+                "dropped": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "url",
+                "record"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "run_id",
+          "offset",
+          "limit",
+          "total",
+          "records"
+        ],
+        "additionalProperties": false
+      },
+      "ResearchRequest": {
+        "type": "object",
+        "properties": {
+          "question": {
+            "type": "string",
+            "description": "the research question (≤ 2000 characters)"
+          },
+          "options": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "judge_provider": {
+                "type": "string"
+              },
+              "judge_model": {
+                "type": "string"
+              },
+              "max_cost_usd": {
+                "type": "number"
+              },
+              "max_tool_calls": {
+                "type": "integer"
+              },
+              "effort": {
+                "type": "string"
+              },
+              "sources": {
+                "type": "object",
+                "properties": {
+                  "allow": {
+                    "type": [
+                      "null",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "deny": {
+                    "type": [
+                      "null",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "prefer": {
+                    "type": [
+                      "null",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "sessions": {
+                    "type": [
+                      "null",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "from": {
+                    "type": "string"
+                  },
+                  "to": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "search": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "provider, model, judge_provider, judge_model, max_cost_usd, max_tool_calls, effort (quick|standard|deep), sources{allow[],deny[],prefer[]}, search[]",
+            "required": [
+              "provider",
+              "model",
+              "max_cost_usd",
+              "max_tool_calls",
+              "effort",
+              "sources"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "question",
+          "options"
+        ],
+        "additionalProperties": false
+      },
+      "ScrapeRequest": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "absolute http(s) URL to scrape (private/loopback hosts are rejected unless MAGPIE_ALLOW_PRIVATE=1; file:// needs MAGPIE_ALLOW_FILE=1)"
+          },
+          "schema": {
+            "description": "inline JSON Schema (draft 2020-12) to extract against; omit for cleaned markdown only. Mutually exclusive with schema_name"
+          },
+          "schema_name": {
+            "type": "string",
+            "description": "a shared schema-library name (magpie schema ls); ignored when schema is set"
+          },
+          "render": {
+            "type": "string",
+            "description": "auto|static|browser (default auto)"
+          },
+          "page_format": {
+            "type": "string",
+            "description": "markdown|llm|text|json|html|raw|screenshot (default markdown; screenshot returns base64 PNG in content)"
+          },
+          "vertical": {
+            "type": "string",
+            "description": "zero-LLM typed extractor: auto or a name (magpie vertical --list); replaces the schema path"
+          },
+          "actions": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "browser action lines, one per element: click \u003csel\u003e | type \u003csel\u003e \u003ctext\u003e | scroll \u003cn|top|bottom\u003e | wait \u003cms\u003e | wait-for \u003csel\u003e | select \u003csel\u003e \u003cvalue\u003e | press \u003ckey\u003e | hover \u003csel\u003e | wait-idle [ms] | eval-js \u003cexpr\u003e | screenshot (forces browser rendering)"
+          },
+          "lang": {
+            "type": "string",
+            "description": "Accept-Language header value, e.g. fr-CA,fr;q=0.9 (no control characters)"
+          },
+          "headers": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "raw request headers \"Name: value\" (no control characters; wins over profile defaults)"
+          },
+          "cookies": {
+            "type": "string",
+            "description": "raw Cookie header value, e.g. \"a=b; c=d\""
+          },
+          "browser": {
+            "type": "string",
+            "description": "TLS-impersonating browser fingerprint: chrome, firefox, safari, edge, ios, chrome_android, random"
+          },
+          "profile": {
+            "type": "string",
+            "description": "request header bundle: default, chrome, firefox, safari, edge, ios, chrome_android"
+          },
+          "capture_xhr": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Go regexps: capture matching XHR/fetch response bodies (browser rendering only)"
+          },
+          "suggest_api": {
+            "type": [
+              "null",
+              "boolean"
+            ],
+            "description": "rank the page's XHR/fetch JSON responses and suggest the API endpoints behind it (browser rendering only)"
+          },
+          "cdp_url": {
+            "type": "string",
+            "description": "remote browser CDP endpoint (ws://, wss://, http(s)://); never launches a local browser"
+          },
+          "proxy": {
+            "type": "string",
+            "description": "per-run egress proxy: http|https|socks5://host:port or host:port:user:pass"
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "description": "per-request fetch budget in ms (0 = 20s default; max 120000)"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "additionalProperties": false
+      },
+      "ScrapeResponse": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "final_url": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "markdown": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string",
+            "description": "the page in page_format (base64 PNG for screenshot); markdown-only runs"
+          },
+          "structured_data": {
+            "description": "JSON-LD / OpenGraph / microdata the cleaner found (markdown-only runs)"
+          },
+          "extracted": {
+            "type": "object",
+            "description": "the record (with a schema)",
+            "additionalProperties": true
+          },
+          "vertical": {
+            "type": "string",
+            "description": "the typed extractor that produced record"
+          },
+          "record": {
+            "type": "object",
+            "description": "the typed record (vertical runs)",
+            "additionalProperties": true
+          },
+          "from_cache": {
+            "type": "boolean",
+            "description": "served from the selector cache with zero LLM calls"
+          },
+          "usage": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "prompt_tokens": {
+                "type": "integer"
+              },
+              "completion_tokens": {
+                "type": "integer"
+              },
+              "usd_estimate": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "provider",
+              "model",
+              "prompt_tokens",
+              "completion_tokens",
+              "usd_estimate"
+            ],
+            "additionalProperties": false
+          },
+          "records": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            },
+            "description": "items of a list schema, one per record, deduplicated"
+          },
+          "pages": {
+            "type": "integer",
+            "description": "snapshots a pagination action took"
+          },
+          "xhr": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "integer"
+                },
+                "mime": {
+                  "type": "string"
+                },
+                "body": {
+                  "type": "string"
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "url",
+                "status"
+              ],
+              "additionalProperties": false
+            },
+            "description": "captured XHR/fetch response bodies (with capture_xhr)"
+          },
+          "suggested_api": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string"
+                },
+                "score": {
+                  "type": "integer"
+                },
+                "items": {
+                  "type": "integer"
+                },
+                "keys": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "reasons": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "url",
+                "score"
+              ],
+              "additionalProperties": false
+            },
+            "description": "ranked API endpoint candidates behind the page (with suggest_api)"
+          }
+        },
+        "required": [
+          "url",
+          "final_url",
+          "title",
+          "from_cache"
+        ],
+        "additionalProperties": false
+      },
+      "SearchRequest": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "search query"
+          },
+          "provider": {
+            "type": "string",
+            "description": "brave, serper, serpapi, searxng, exa or duckduckgo (default duckduckgo; keyed backends need their key, searxng needs MAGPIE_SEARXNG_URL)"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "max hits (default 10)"
+          },
+          "scrape_top": {
+            "type": "integer",
+            "description": "scrape the first N hits through the pipeline; each hit then carries page"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      },
+      "SearchResponse": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "hits": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "position": {
+                  "type": "integer"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "snippet": {
+                  "type": "string"
+                },
+                "page": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "url": {
+                      "type": "string"
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "markdown": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "extracted": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "records": {
+                      "type": [
+                        "null",
+                        "array"
+                      ],
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    }
+                  },
+                  "required": [
+                    "url",
+                    "ok"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "position",
+                "title",
+                "url"
+              ],
+              "additionalProperties": false
+            },
+            "description": "hits in position order; page carries the scraped record when scrape_top reached it"
+          }
+        },
+        "required": [
+          "query",
+          "hits"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "info": {
+    "description": "Local REST API of `magpie serve --api`. Errors: {error:{code, message, exit_code}} with the CLI's exit codes.",
+    "title": "magpie",
+    "version": "test"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/v1/batch": {
+      "post": {
+        "operationId": "post_api_v1_batch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Every non-2xx answer carries the error envelope."
+          }
+        },
+        "summary": "Scrape up to 100 URLs with bounded concurrency (markdown, or records with a schema)"
+      }
+    },
+    "/api/v1/crawl": {
+      "post": {
+        "operationId": "post_api_v1_crawl",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CrawlRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Every non-2xx answer carries the error envelope."
+          }
+        },
+        "summary": "Crawl a site in the background (202: poll status_url, stream events_url, read records_url); wait:true runs it inline and answers 200 with the finished Job"
+      }
+    },
+    "/api/v1/diff": {
+      "post": {
+        "operationId": "post_api_v1_diff",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiffRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiffResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Every non-2xx answer carries the error envelope."
+          }
+        },
+        "summary": "Word-level diff of a URL against a previous markdown snapshot"
+      }
+    },
+    "/api/v1/extract": {
+      "post": {
+        "operationId": "post_api_v1_extract",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExtractRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExtractResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Every non-2xx answer carries the error envelope."
+          }
+        },
+        "summary": "Extract structured data (schema) or answer a prompt over inline HTML/markdown — no fetch"
+      }
+    },
+    "/api/v1/map": {
+      "post": {
+        "operationId": "post_api_v1_map",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MapRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MapResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Every non-2xx answer carries the error envelope."
+          }
+        },
+        "summary": "List sitemap-derived URLs for a site"
+      }
+    },
+    "/api/v1/probe": {
+      "post": {
+        "operationId": "post_api_v1_probe",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProbeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProbeReport"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Every non-2xx answer carries the error envelope."
+          }
+        },
+        "summary": "Pre-flight a URL: quality, challenge vendor, JS score, data islands, robots, sitemap, recommended strategy (zero LLM)"
+      }
+    },
+    "/api/v1/research": {
+      "post": {
+        "operationId": "post_api_v1_research",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Every non-2xx answer carries the error envelope."
+          }
+        },
+        "summary": "Deep research in the background: plan, search, read, verify every quote, write a cited report (capped by max_cost_usd); result is the report"
+      }
+    },
+    "/api/v1/runs/{id}": {
+      "delete": {
+        "operationId": "delete_api_v1_runs__id_",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Every non-2xx answer carries the error envelope."
+          }
+        },
+        "summary": "Cancel a job: 202 with the Job as it stands (cancelled at once when queued; cancel_requested while running); 409 once terminal"
+      },
+      "get": {
+        "operationId": "get_api_v1_runs__id_",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Every non-2xx answer carries the error envelope."
+          }
+        },
+        "summary": "One job: status, cancel flag, live run stats, result or error"
+      }
+    },
+    "/api/v1/runs/{id}/events": {
+      "get": {
+        "operationId": "get_api_v1_runs__id__events",
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": true
+              }
+            },
+            "description": "Server-Sent Events for a job: progress, record, done|error frames; ': ping' every 15 s"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Every non-2xx answer carries the error envelope."
+          }
+        },
+        "summary": "Server-Sent Events for a job: progress, record, done|error frames; ': ping' every 15 s"
+      }
+    },
+    "/api/v1/runs/{id}/records": {
+      "get": {
+        "operationId": "get_api_v1_runs__id__records",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordsPage"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Every non-2xx answer carries the error envelope."
+          }
+        },
+        "summary": "A stable offset/limit page of a crawl job's records (limit ≤ 1000)"
+      }
+    },
+    "/api/v1/scrape": {
+      "post": {
+        "operationId": "post_api_v1_scrape",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScrapeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScrapeResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Every non-2xx answer carries the error envelope."
+          }
+        },
+        "summary": "Fetch, clean and extract one URL"
+      }
+    },
+    "/api/v1/search": {
+      "post": {
+        "operationId": "post_api_v1_search",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Every non-2xx answer carries the error envelope."
+          }
+        },
+        "summary": "Search the web via BYOK/no-key SERP providers, optionally scraping the top hits"
+      }
+    },
+    "/healthz": {
+      "get": {
+        "operationId": "get_healthz",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": true
+              }
+            },
+            "description": "Liveness probe"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Every non-2xx answer carries the error envelope."
+          }
+        },
+        "summary": "Liveness probe"
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "operationId": "get_openapi_json",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": true
+              }
+            },
+            "description": "This document (OpenAPI 3.1)"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Every non-2xx answer carries the error envelope."
+          }
+        },
+        "summary": "This document (OpenAPI 3.1)"
+      }
+    }
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8080"
+    }
+  ]
+}

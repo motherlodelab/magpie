@@ -5,13 +5,9 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/config"
-	"github.com/motherlodelab/magpie/crawl"
-	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/scrape"
-	"github.com/motherlodelab/magpie/vertical"
 
 	"github.com/spf13/cobra"
 )
@@ -104,54 +100,20 @@ func resolveConfig() (config.Config, error) {
 }
 
 // exitCode maps an error to the process exit code — pure, no printing
-// (tests assert the map directly). It is the ONLY place exit codes for
-// typed pipeline errors are decided (validation → 2, missing key → 7,
-// quality → 8, cost ceiling → 6, robots → 5, scope/SSRF/vertical-
-// mismatch → 2); command handlers return the error (with context
-// attached) and never re-map. Command-specific usage errors keep their
-// local fail(code, …) — each is single-site, not a shared mapping.
+// (tests assert the map directly). The pipeline table lives in
+// scrape.ExitCode (the one home every surface shares: CLI, REST, MCP);
+// this adds only the CLI-local arms: command usage failures (*cmdError,
+// each single-site fail(code, …)) and config.ErrInvalid — config never
+// crosses HTTP, so it is not part of the shared table. Handlers return
+// the error (with context attached) and never re-map.
 func exitCode(err error) int {
 	if ce, ok := err.(*cmdError); ok {
 		return ce.code
 	}
-	code := 1
-	var oe *scrape.OptionsError
-	var che *fetch.ChallengeError
-	switch {
-	case errors.As(err, &oe):
-		code = 2
-	case errors.Is(err, scrape.ErrMissingKey),
-		errors.Is(err, extract.ErrOAuthNotConfigured),
-		errors.Is(err, extract.ErrNotSignedIn),
-		errors.Is(err, extract.ErrOAuthReauth):
-		code = 7
-	case errors.As(err, &che):
-		// A surviving bot challenge is a page-usability failure, grouped
-		// with quality blocks (fetch couldn't produce scrapable content).
-		code = 8
-	case errors.Is(err, crawl.ErrCostCeiling):
-		code = 6
-	case errors.Is(err, clean.ErrQuality):
-		code = 8
-	case errors.Is(err, crawl.ErrRobotsBlocked):
-		code = 5
-	case errors.Is(err, crawl.ErrSitemapOnlyEmpty):
-		// All "pages" failed to even enqueue — the no-pages code, not the
-		// default 1 (exit codes are documented contract).
-		code = 3
-	case errors.Is(err, vertical.ErrNoCatalog):
-		// No store catalog to read — nothing was fetched, nothing failed:
-		// the same no-pages code as ErrSitemapOnlyEmpty.
-		code = 3
-	case errors.Is(err, vertical.ErrURLMismatch),
-		errors.Is(err, fetch.ErrPrivateAddress),
-		errors.Is(err, fetch.ErrProxyConfig),
-		errors.Is(err, crawl.ErrBadScope),
-		errors.Is(err, extract.ErrListShape),
-		errors.Is(err, config.ErrInvalid):
-		code = 2
+	if errors.Is(err, config.ErrInvalid) {
+		return 2
 	}
-	return code
+	return scrape.ExitCode(err)
 }
 
 // exitFor prints err the way the process edge does and returns exitCode's

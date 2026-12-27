@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -14,7 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/motherlodelab/magpie/api"
+	"github.com/motherlodelab/magpie/jobs"
 	magpiemcp "github.com/motherlodelab/magpie/mcp"
+	"github.com/motherlodelab/magpie/scrape"
+	"github.com/motherlodelab/magpie/store"
 )
 
 func TestValidateServeBind(t *testing.T) {
@@ -390,5 +395,263 @@ func TestServeHTTP_GracefulShutdown(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("serveHTTP did not shut down after context cancellation")
+	}
+}
+
+// --- serve --api (H1-T09) ---------------------------------------------------
+
+// apiFixture is a scrape target the guard matrix can hit for a real 200:
+// a file:// page (test binaries allow file://), cleaned without a browser.
+func apiFixtureURL(t *testing.T) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "page.html")
+	if err := os.WriteFile(p, []byte(crawlPageHTML()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return "file://" + p
+}
+
+// apiHandler stands up the full --api handler on a real loopback
+// listener (so the Host guard sees a loopback arrival, as in production):
+// real guard, real registry on a temp DB, the api server with the given
+// compat mode.
+func apiHandler(t *testing.T, token string, origins []string, compat string) *httptest.Server {
+	t.Helper()
+	db, err := store.Open(filepath.Join(t.TempDir(), "api.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := jobs.Open(jobs.Options{DB: db, MaxConcurrent: 1, Base: t.Context()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps := scrape.Deps{DB: db}
+	srv := magpiemcp.NewServer(magpiemcp.Deps{DB: db, ScrapeDeps: deps})
+	apiSrv := api.New(api.Deps{DB: db, ScrapeDeps: deps, Jobs: reg, Compat: compat, Version: "test", SchemaDir: t.TempDir()})
+	ts := httptest.NewServer(buildServeHTTPHandler(serveHTTPDeps{mcp: srv, token: token, origins: origins, api: apiSrv}))
+	t.Cleanup(func() {
+		ts.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = reg.Close(ctx) //nolint:errcheck // test teardown
+		_ = db.Close()     //nolint:errcheck // test teardown
+	})
+	return ts
+}
+
+type apiResp struct {
+	status int
+	body   string
+	hdr    http.Header
+}
+
+// apiDo sends a real request to the loopback listener; host overrides the
+// Host header (the DNS-rebinding shape: a loopback arrival naming a
+// foreign Host).
+func apiDo(t *testing.T, ts *httptest.Server, method, path, token, origin, host, body string) apiResp {
+	t.Helper()
+	var rd io.Reader
+	if body != "" {
+		rd = strings.NewReader(body)
+	}
+	req, err := http.NewRequest(method, ts.URL+path, rd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	if host != "" {
+		req.Host = host
+	}
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }() //nolint:errcheck // read-only
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return apiResp{status: resp.StatusCode, body: string(b), hdr: resp.Header}
+}
+
+func TestServe_APIGuardMatrix(t *testing.T) {
+	const tok = "test-serve-token-123"
+	target := apiFixtureURL(t)
+	h := apiHandler(t, tok, []string{"https://app.internal"}, "firecrawl")
+	scrapeBody := `{"url":"` + target + `"}`
+	scrapeV2 := `{"url":"` + target + `","formats":["markdown"]}`
+	// Each guarded path with the request that reaches its handler.
+	guarded := []struct{ path, body string }{
+		{"/api/v1/scrape", scrapeBody},
+		{"/v2/scrape", scrapeV2},
+	}
+	for _, g := range guarded {
+		// Missing / wrong Bearer → 401.
+		if r := apiDo(t, h, http.MethodPost, g.path, "", "", "", g.body); r.status != http.StatusUnauthorized {
+			t.Errorf("POST %s no bearer = %d, want 401", g.path, r.status)
+		}
+		if r := apiDo(t, h, http.MethodPost, g.path, "wrong", "", "", g.body); r.status != http.StatusUnauthorized {
+			t.Errorf("POST %s wrong bearer = %d, want 401", g.path, r.status)
+		}
+		// Empty Bearer with a token configured → 401 (never a tokenless pass).
+		if r := apiDo(t, h, http.MethodPost, g.path, " ", "", "", g.body); r.status != http.StatusUnauthorized {
+			t.Errorf("POST %s empty bearer = %d, want 401", g.path, r.status)
+		}
+		// Valid Bearer → the handler's own 200.
+		if r := apiDo(t, h, http.MethodPost, g.path, tok, "", "", g.body); r.status != http.StatusOK {
+			t.Errorf("POST %s valid bearer = %d, want 200 (body %s)", g.path, r.status, r.body)
+		}
+		// Foreign Origin even with a valid Bearer → 403; loopback / allowed → 200.
+		if r := apiDo(t, h, http.MethodPost, g.path, tok, "https://evil.example", "", g.body); r.status != http.StatusForbidden {
+			t.Errorf("POST %s foreign origin = %d, want 403", g.path, r.status)
+		}
+		for _, origin := range []string{"http://127.0.0.1:3000", "http://localhost:5173", "https://app.internal"} {
+			if r := apiDo(t, h, http.MethodPost, g.path, tok, origin, "", g.body); r.status != http.StatusOK {
+				t.Errorf("POST %s origin %s = %d, want 200", g.path, origin, r.status)
+			}
+		}
+		// DNS rebinding: a non-loopback Host on a loopback arrival → 403, with or without a token.
+		for _, tk := range []string{"", tok} {
+			if r := apiDo(t, h, http.MethodPost, g.path, tk, "", "evil.example:8080", g.body); r.status != http.StatusForbidden {
+				t.Errorf("POST %s Host=evil.example:8080 (token=%t) = %d, want 403", g.path, tk != "", r.status)
+			}
+		}
+		if r := apiDo(t, h, http.MethodPost, g.path, tok, "", "127.0.0.1:8080", g.body); r.status != http.StatusOK {
+			t.Errorf("POST %s loopback Host = %d, want 200", g.path, r.status)
+		}
+	}
+	// The bare, unauthenticated handlers get the same Host check.
+	for _, p := range []string{"/healthz", "/openapi.json"} {
+		if r := apiDo(t, h, http.MethodGet, p, "", "", "evil.example:8080", ""); r.status != http.StatusForbidden {
+			t.Errorf("GET %s Host=evil.example:8080 = %d, want 403", p, r.status)
+		}
+		if r := apiDo(t, h, http.MethodGet, p, tok, "", "evil.example:8080", ""); r.status != http.StatusForbidden {
+			t.Errorf("GET %s Host=evil.example:8080 with token = %d, want 403", p, r.status)
+		}
+		if r := apiDo(t, h, http.MethodGet, p, "", "", "localhost:8080", ""); r.status != http.StatusOK {
+			t.Errorf("GET %s loopback Host = %d, want 200", p, r.status)
+		}
+	}
+	// Tokenless (loopback) bind: the guard passes, Origin still enforced.
+	open := apiHandler(t, "", nil, "")
+	if r := apiDo(t, h, http.MethodPost, "/api/v1/scrape", "", "", "", scrapeBody); r.status != http.StatusUnauthorized {
+		t.Errorf("token-required bind without token = %d, want 401", r.status)
+	}
+	if r := apiDo(t, open, http.MethodPost, "/api/v1/scrape", "", "", "", scrapeBody); r.status != http.StatusOK {
+		t.Errorf("tokenless bind = %d %s, want 200", r.status, r.body)
+	}
+	if r := apiDo(t, open, http.MethodPost, "/api/v1/scrape", "", "https://evil.example", "", scrapeBody); r.status != http.StatusForbidden {
+		t.Errorf("tokenless bind foreign origin = %d, want 403", r.status)
+	}
+	// Without --compat, /v2/* is not mounted: the / MCP alias answers, never the API.
+	if r := apiDo(t, open, http.MethodPost, "/v2/scrape", "", "", "", scrapeV2); r.status < 400 || r.status == 422 || strings.Contains(r.body, `"success"`) {
+		t.Errorf("POST /v2/scrape without --compat = %d %q, want the MCP alias's 4xx", r.status, r.body)
+	}
+	// Unlisted /api/v1 path → the API's own 404 envelope (the /api/v1/ subtree wins over /).
+	if r := apiDo(t, open, http.MethodGet, "/api/v1/nope", "", "", "", ""); r.status != http.StatusNotFound || !strings.Contains(r.body, `"not_found"`) {
+		t.Errorf("GET /api/v1/nope = %d %q, want 404 {not_found}", r.status, r.body)
+	}
+}
+
+func TestServe_OpenAPIAndHealthzUnauthenticated(t *testing.T) {
+	const tok = "test-serve-token-123"
+	h := apiHandler(t, tok, nil, "")
+	for _, p := range []string{"/healthz", "/openapi.json"} {
+		r := apiDo(t, h, http.MethodGet, p, "", "", "", "")
+		if r.status != http.StatusOK {
+			t.Errorf("GET %s without token on a token-required bind = %d, want 200 (accepted, D2)", p, r.status)
+		}
+		if strings.Contains(r.body, tok) {
+			t.Errorf("GET %s leaks the token", p)
+		}
+	}
+	if r := apiDo(t, h, http.MethodGet, "/healthz", "", "", "", ""); r.body != "ok" {
+		t.Errorf("GET /healthz = %q, want ok", r.body)
+	}
+	doc := apiDo(t, h, http.MethodGet, "/openapi.json", "", "", "", "")
+	var v map[string]any
+	if err := json.Unmarshal([]byte(doc.body), &v); err != nil {
+		t.Fatalf("openapi.json: %v", err)
+	}
+	if v["openapi"] != "3.1.0" {
+		t.Errorf("openapi = %v, want 3.1.0", v["openapi"])
+	}
+	if !strings.HasPrefix(doc.hdr.Get("Content-Type"), "application/json") {
+		t.Errorf("openapi.json Content-Type = %q", doc.hdr.Get("Content-Type"))
+	}
+	// Only info.version is disclosed — no keys, no config paths.
+	for _, secret := range []string{tok, "api_key", "/home/"} {
+		if strings.Contains(doc.body, secret) {
+			t.Errorf("openapi.json contains %q", secret)
+		}
+	}
+}
+
+func TestServe_NoAPIFlag_Unmounted(t *testing.T) {
+	srv := magpiemcp.NewServer(magpiemcp.Deps{})
+	ts := httptest.NewServer(newServeHTTPHandler(srv, "", nil))
+	t.Cleanup(ts.Close)
+	h := ts
+	// GET on an API path: the / MCP alias answers 405 — never the API.
+	if r := apiDo(t, h, http.MethodGet, "/api/v1/scrape", "", "", "", ""); r.status != http.StatusMethodNotAllowed || strings.Contains(r.body, `"error"`) {
+		t.Errorf("GET /api/v1/scrape without --api = %d %q, want the MCP alias's 405", r.status, r.body)
+	}
+	if r := apiDo(t, h, http.MethodGet, "/openapi.json", "", "", "", ""); r.status != http.StatusMethodNotAllowed {
+		t.Errorf("GET /openapi.json without --api = %d, want 405 (not mounted)", r.status)
+	}
+	// A non-MCP JSON POST: 415/400 from the alias, no API envelope.
+	for _, p := range []string{"/v2/scrape", "/api/v1/scrape"} {
+		r := apiDo(t, h, http.MethodPost, p, "", "", "", `{"url":"https://x"}`)
+		if r.status != http.StatusUnsupportedMediaType && r.status != http.StatusBadRequest {
+			t.Errorf("POST %s without --api = %d %q, want the MCP alias's 415/400", p, r.status, r.body)
+		}
+		if strings.Contains(r.body, `"error":{"code"`) || strings.Contains(r.body, `"success"`) {
+			t.Errorf("POST %s answered with an API envelope: %q", p, r.body)
+		}
+	}
+	// Flag validation, pre-I/O.
+	t.Run("compat without api", func(t *testing.T) {
+		testEnv(t, "cache.db")
+		t.Cleanup(resetGlobals)
+		resetGlobals()
+		err := runServe(t.Context(), serveOptions{Transport: "http", Compat: "firecrawl"})
+		if codeOf(err) != 2 || !strings.Contains(err.Error(), "--compat requires --api") {
+			t.Errorf("compat without --api = %d %v, want 2 naming the requirement", codeOf(err), err)
+		}
+	})
+	t.Run("compat bogus", func(t *testing.T) {
+		testEnv(t, "cache.db")
+		t.Cleanup(resetGlobals)
+		resetGlobals()
+		err := runServe(t.Context(), serveOptions{Transport: "http", API: true, Compat: "bogus"})
+		if codeOf(err) != 2 || !strings.Contains(err.Error(), "--compat must be firecrawl") {
+			t.Errorf("compat bogus = %d %v, want 2", codeOf(err), err)
+		}
+	})
+	t.Run("api with stdio", func(t *testing.T) {
+		for _, transport := range []string{"", "stdio"} {
+			testEnv(t, "cache.db")
+			t.Cleanup(resetGlobals)
+			resetGlobals()
+			err := runServe(t.Context(), serveOptions{Transport: transport, API: true})
+			if codeOf(err) != 2 || !strings.Contains(err.Error(), "serve: --api requires --transport http") {
+				t.Errorf("--api with transport %q = %d %v, want 2 with the exact message", transport, codeOf(err), err)
+			}
+		}
+	})
+	// The flags exist and --compat completes.
+	cmd := newServeCmd()
+	for _, f := range []string{"api", "compat", "max-jobs"} {
+		if cmd.Flags().Lookup(f) == nil {
+			t.Errorf("serve missing --%s", f)
+		}
 	}
 }

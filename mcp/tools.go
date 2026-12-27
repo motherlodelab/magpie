@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/motherlodelab/magpie/clean"
-	"github.com/motherlodelab/magpie/crawl"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/scrape"
@@ -18,11 +17,6 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
-
-// defaultCrawlSchema is used when crawl_site gets no schema: crawl.Run
-// needs a non-nil *extract.Schema, and records flow to the writer
-// unvalidated, so a permissive object schema is the honest default.
-var defaultCrawlSchema = []byte(`{"type":"object","properties":{"title":{"type":"string"}}}`)
 
 // --- scrape_url ---
 
@@ -165,173 +159,13 @@ func qualityErrorResult(err error, sugg []scrape.EndpointSuggestion) (*sdk.CallT
 	return res, ScrapeOut{SuggestedAPI: sugg}, nil
 }
 
-// --- crawl_site ---
-
-// CrawlIn is the crawl_site input. Set only RunID to poll a previous run
-// (status path: zero extractor calls).
-type CrawlIn struct {
-	URL             string     `json:"url,omitempty" jsonschema:"seed URL for a fresh crawl"`
-	MaxPages        FlexInt    `json:"max_pages,omitempty" jsonschema:"max pages to claim and fetch"`
-	MaxDepth        FlexInt    `json:"max_depth,omitempty" jsonschema:"max link depth from seed"`
-	SameHost        *FlexBool  `json:"same_host,omitempty" jsonschema:"follow only same-host links (default true)"`
-	PathPrefix      string     `json:"path_prefix,omitempty" jsonschema:"only follow links under this path prefix"`
-	Include         StringList `json:"include,omitempty" jsonschema:"URL globs to include, e.g. **/docs/** (** crosses /, * stays in one segment)"`
-	Exclude         StringList `json:"exclude,omitempty" jsonschema:"URL globs to exclude (wins over include)"`
-	AllowSubdomains *FlexBool  `json:"allow_subdomains,omitempty" jsonschema:"follow links into subdomains of the seed host"`
-	NoSitemap       *FlexBool  `json:"no_sitemap,omitempty" jsonschema:"skip sitemap seed expansion"`
-	SitemapOnly     *FlexBool  `json:"sitemap_only,omitempty" jsonschema:"frontier = sitemap URLs only (no seed enqueue, no link-following); contradicts no_sitemap"`
-	AutoThrottle    *FlexBool  `json:"auto_throttle,omitempty" jsonschema:"adaptive per-host pacing: back off on 429/5xx, decay on success"`
-	Browser         string     `json:"browser,omitempty" jsonschema:"TLS-impersonating browser fingerprint: chrome, firefox, safari, edge, ios, chrome_android, or random"`
-	Schema          FlexMap    `json:"schema,omitempty" jsonschema:"JSON Schema object for extraction"`
-	// F-11 parity with the CLI: vertical dispatch and the browser inputs.
-	Vertical string     `json:"vertical,omitempty" jsonschema:"zero-LLM typed extractor for every page: auto or a name; replaces the selector path"`
-	Actions  StringList `json:"actions,omitempty" jsonschema:"browser action lines (rod), one per element: click <sel> | type <sel> <text> | scroll <n|top|bottom> | wait <ms> | wait-for <sel> | select <sel> <value> | press <key> | hover <sel> | wait-idle [ms] | paginate <next-sel> [max] | scroll-until-stable [max] | eval-js <expr>; every page through the browser; screenshot is CLI-only"`
-	Cookies  string     `json:"cookies,omitempty" jsonschema:"raw Cookie header value riding every page fetch"`
-	Header   StringList `json:"header,omitempty" jsonschema:"raw request headers, repeatable: Name: value (no control characters)"`
-	Render   string     `json:"render,omitempty" jsonschema:"auto, static, or browser page fetches"`
-	CDP      string     `json:"cdp_url,omitempty" jsonschema:"remote browser CDP endpoint (ws://, wss://, http(s)://); overrides MAGPIE_CDP_URL"`
-	RunID    string     `json:"run_id,omitempty" jsonschema:"poll a previous run instead of crawling"`
-}
-
-// CrawlOut is the crawl_site output (fresh run and status poll share it).
-type CrawlOut struct {
-	RunID        string `json:"run_id" jsonschema:"run id (pass back as run_id to poll)"`
-	PagesCrawled int    `json:"pages_crawled" jsonschema:"pages done plus errored"`
-	// Records is the ITEM count on a fresh run (pages for a scalar
-	// schema) and the page count on the run_id poll path — the run row
-	// stores no item count. The jsonschema text is the contract.
-	Records    int            `json:"records" jsonschema:"fresh run: records extracted (items for a list schema); run_id poll: pages_ok (the run row stores no item count)"`
-	Duplicates int            `json:"duplicates,omitempty" jsonschema:"list items dropped as repeats at the sink (fresh run; absent when 0)"`
-	Errors     int            `json:"errors,omitempty" jsonschema:"pages errored"`
-	Status     string         `json:"status" jsonschema:"run status"`
-	Usage      map[string]any `json:"usage,omitempty" jsonschema:"accumulated LLM usage"`
-}
-
 // flexBool dereferences an optional bool input with a default
-// (same_host nil→true; the scope bools nil→false).
+// (same_host nil→true; the scope bools nil→false); shared by scrape_url and batch.
 func flexBool(b *FlexBool, def bool) bool {
 	if b == nil {
 		return def
 	}
 	return bool(*b)
-}
-
-func handleCrawl(d Deps) func(context.Context, *sdk.CallToolRequest, CrawlIn) (*sdk.CallToolResult, CrawlOut, error) {
-	return func(ctx context.Context, req *sdk.CallToolRequest, in CrawlIn) (*sdk.CallToolResult, CrawlOut, error) {
-		// Status-only path: stored status, zero extractor involvement.
-		if in.RunID != "" {
-			info, err := d.DB.GetRun(in.RunID)
-			if err != nil {
-				return nil, CrawlOut{}, fmt.Errorf("mcp: crawl_site: %w", err)
-			}
-			_, _, done, errs, serr := d.DB.CrawlStats(in.RunID)
-			if serr != nil {
-				return nil, CrawlOut{}, fmt.Errorf("mcp: crawl_site: %w", serr)
-			}
-			return nil, CrawlOut{
-				RunID: in.RunID, PagesCrawled: done + errs, Records: done,
-				Errors: errs, Status: info.Status, Usage: runUsage(info),
-			}, nil
-		}
-
-		sch, err := crawlSchema(map[string]any(in.Schema))
-		if err != nil {
-			return nil, CrawlOut{}, err
-		}
-		// The screenshot action verb never crosses the MCP boundary (an
-		// action line would hand an agent a server-side file-write).
-		for i, line := range in.Actions {
-			if verb, _, _ := strings.Cut(strings.TrimSpace(string(line)), " "); verb == "screenshot" {
-				return nil, CrawlOut{}, fmt.Errorf("mcp: crawl_site: screenshot action is CLI-only (line %d)", i+1)
-			}
-		}
-		// One pre-I/O validation site (scrape owns the switches), as the CLI.
-		if verr := scrape.ValidateOptions(scrape.Options{Browser: in.Browser, Vertical: in.Vertical, Render: in.Render,
-			Actions: []string(in.Actions), Headers: []string(in.Header), CDP: in.CDP}); verr != nil {
-			return nil, CrawlOut{}, fmt.Errorf("mcp: crawl_site: %w", verr)
-		}
-		sameHost := flexBool(in.SameHost, true)
-		allowSubdomains, noSitemap := flexBool(in.AllowSubdomains, false), flexBool(in.NoSitemap, false)
-		sitemapOnly, autoThrottle := flexBool(in.SitemapOnly, false), flexBool(in.AutoThrottle, false)
-		// Contradiction check rides the crawl-side predicate so CLI and MCP
-		// can never drift (the crawl package owns its option semantics).
-		if err := crawl.ValidateSitemapOnly(sitemapOnly, noSitemap); err != nil {
-			return nil, CrawlOut{}, fmt.Errorf("mcp: crawl_site: %w", err)
-		}
-		key := ""
-		if d.ScrapeDeps.APIKeyFor != nil {
-			key = d.ScrapeDeps.APIKeyFor(d.DefaultProvider)
-		}
-		runID := store.NewRunID()
-		ex, err := d.ScrapeDeps.ExtractorFor(d.DefaultProvider, key, d.DefaultModel, sch, runID)
-		if err != nil {
-			return nil, CrawlOut{}, fmt.Errorf("mcp: crawl_site: %w", err)
-		}
-
-		// Progress: one NotifyProgress per finished page when the client
-		// sent a progress token. Total is omitted — the frontier total is
-		// unknowable upfront.
-		var progress func(done int)
-		if token := req.Params.GetProgressToken(); token != nil {
-			progress = func(done int) {
-				_ = req.Session.NotifyProgress(ctx, &sdk.ProgressNotificationParams{ //nolint:errcheck // progress is best-effort; a failed notify must not fail the crawl
-					ProgressToken: token, Progress: float64(done),
-					Message: fmt.Sprintf("%d pages", done),
-				})
-			}
-		}
-		res, err := crawl.Run(ctx, crawl.Options{
-			SeedURL: in.URL, Schema: sch, MaxPages: int(in.MaxPages), MaxDepth: int(in.MaxDepth),
-			SameHost: sameHost, PathPrefix: in.PathPrefix,
-			Include: []string(in.Include), Exclude: []string(in.Exclude),
-			AllowSubdomains: allowSubdomains, NoSitemap: noSitemap,
-			SitemapOnly: sitemapOnly, AutoThrottle: autoThrottle,
-			Format: "jsonl", Out: os.DevNull, RunID: runID,
-			Browser:  in.Browser,
-			Vertical: in.Vertical, Actions: []string(in.Actions), Cookies: in.Cookies, Headers: []string(in.Header), CDP: in.CDP, Render: in.Render,
-			Provider: d.DefaultProvider, Model: d.DefaultModel, MaxCost: d.MaxCost,
-			DB: d.DB, Extractor: ex, Progress: progress,
-		})
-		if err != nil {
-			return nil, CrawlOut{}, fmt.Errorf("mcp: crawl_site: %w", err)
-		}
-		info, err := d.DB.GetRun(res.RunID)
-		if err != nil {
-			return nil, CrawlOut{}, fmt.Errorf("mcp: crawl_site: %w", err)
-		}
-		return nil, CrawlOut{
-			RunID: res.RunID, PagesCrawled: res.PagesOK + res.PagesErr,
-			Records: res.Records, Duplicates: res.Duplicates, Errors: res.PagesErr,
-			Status: info.Status, Usage: runUsage(info),
-		}, nil
-	}
-}
-
-func crawlSchema(m map[string]any) (*extract.Schema, error) {
-	raw := defaultCrawlSchema
-	if len(m) > 0 {
-		var err error
-		raw, err = json.Marshal(m)
-		if err != nil {
-			return nil, fmt.Errorf("mcp: crawl_site schema: %w", err)
-		}
-	}
-	sch, err := extract.ParseSchema(raw)
-	if err != nil {
-		return nil, fmt.Errorf("mcp: crawl_site schema: %w", err)
-	}
-	return sch, nil
-}
-
-func runUsage(info store.RunInfo) map[string]any {
-	return map[string]any{
-		"prompt_tokens":     info.PromptTokens,
-		"completion_tokens": info.CompletionTokens,
-		"usd_estimate":      info.USDEstimate,
-		"fetch_pages":       info.FetchPages,
-		"fetch_bytes":       info.FetchBytes,
-		"fetch_ms":          info.FetchMs,
-	}
 }
 
 // --- extract_structured ---

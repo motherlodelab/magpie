@@ -57,6 +57,7 @@ func registerCompletions(root *cobra.Command) {
 			registerFlagCompletion(cmd, "client", completeDynamic(initClientNames))
 		case "serve":
 			registerFlagCompletion(cmd, "transport", completeValues("stdio", "http"))
+			registerFlagCompletion(cmd, "compat", completeValues("firecrawl"))
 		}
 	}
 }
