@@ -2,22 +2,23 @@ package fetch
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-rod/rod"
+	"github.com/go-rod/rod/lib/input"
 	"github.com/go-rod/rod/lib/proto"
 )
 
 // Action is one browser-interaction step. Field meaning per verb:
-// click/wait-for → Sel; type → Sel + Text; scroll → Text (arg, and Ms
-// when numeric); wait → Ms; screenshot → Text (path); eval-js → Text.
-// One flat struct — no tagged-union ceremony for seven verbs.
+// click/wait-for/hover → Sel; type/select → Sel + Text; scroll → Text
+// (arg, and Ms when numeric); wait/wait-idle → Ms; screenshot → Text
+// (path); eval-js/press → Text (expression / key name). One flat struct —
+// no tagged-union ceremony for eleven verbs.
 type Action struct {
 	Verb string
 	Sel  string
@@ -33,12 +34,30 @@ const ActionWaitCap = 30000
 // network-idle heuristic; slower UIs use an explicit wait-for line.
 const actionSettle = 500 * time.Millisecond
 
+// actionVerbs is the DSL's vocabulary — the help text and the
+// unknown-verb error list it in this order.
+const actionVerbs = "click|type|scroll|wait|wait-for|screenshot|eval-js|select|press|hover|wait-idle"
+
+// ActionVerbsHelp is the DSL summary the CLI and MCP help texts carry —
+// one spelling of the grammar across every surface.
+const ActionVerbsHelp = "click <sel> | type <sel> <text…> | scroll <n|top|bottom> | wait <ms> | wait-for <sel> | screenshot <path> | eval-js <expr…> | select <sel> <value> | press <key> | hover <sel> | wait-idle [ms]"
+
+// keyNames maps the press verb's key names to rod keys; a single
+// character is itself (press a → the "a" key).
+var keyNames = map[string]input.Key{
+	"Enter": input.Enter, "Tab": input.Tab, "Escape": input.Escape, "Space": input.Space,
+	"Backspace": input.Backspace, "Delete": input.Delete,
+	"ArrowUp": input.ArrowUp, "ArrowDown": input.ArrowDown, "ArrowLeft": input.ArrowLeft, "ArrowRight": input.ArrowRight,
+	"Home": input.Home, "End": input.End, "PageUp": input.PageUp, "PageDown": input.PageDown,
+}
+
 // ParseActions parses the line DSL: one action per input line.
 //
 //	click <sel> | type <sel> <text…> | scroll <n|top|bottom>
 //	wait <ms> | wait-for <sel> | screenshot <path> | eval-js <expr…>
+//	select <sel> <value> | press <key> | hover <sel> | wait-idle [ms]
 //
-// type/screenshot/eval-js take the rest of the line (spaces need no
+// type/select/screenshot/eval-js take the rest of the line (spaces need no
 // quoting); '#' comments and blank lines are skipped. Errors carry the
 // 1-based input line number and the offending verb. Pure: no I/O.
 func ParseActions(lines []string) ([]Action, error) {
@@ -75,13 +94,39 @@ func ParseActions(lines []string) ([]Action, error) {
 				a.Ms = n
 			}
 			a.Verb, a.Text = verb, rest
-		case "wait":
-			ms, err := strconv.Atoi(rest)
-			if err != nil || ms < 0 {
-				return nil, fmt.Errorf("fetch: action line %d: wait wants milliseconds", ln)
+		case "select":
+			sel, text, _ := strings.Cut(rest, " ")
+			if strings.TrimSpace(sel) == "" {
+				return nil, fmt.Errorf("fetch: action line %d: select needs a selector and a value", ln)
+			}
+			if strings.TrimSpace(text) == "" {
+				return nil, fmt.Errorf("fetch: action line %d: select needs a value (option value or label)", ln)
+			}
+			a = Action{Verb: verb, Sel: sel, Text: text}
+		case "press":
+			if rest == "" {
+				return nil, fmt.Errorf("fetch: action line %d: press needs a key", ln)
+			}
+			if _, err := keyFor(rest); err != nil {
+				return nil, fmt.Errorf("fetch: action line %d: %w", ln, err)
+			}
+			a = Action{Verb: verb, Text: rest}
+		case "hover":
+			if rest == "" {
+				return nil, fmt.Errorf("fetch: action line %d: hover needs a selector", ln)
+			}
+			a = Action{Verb: verb, Sel: rest}
+		case "wait", "wait-idle":
+			ms := DefaultIdleWait // wait-idle with no budget: the default cap
+			if rest != "" || verb == "wait" {
+				n, err := strconv.Atoi(rest)
+				if err != nil || n < 0 {
+					return nil, fmt.Errorf("fetch: action line %d: %s wants milliseconds", ln, verb)
+				}
+				ms = n
 			}
 			if ms > ActionWaitCap {
-				return nil, fmt.Errorf("fetch: action line %d: wait %d exceeds the %d ms cap (use repeated wait lines)", ln, ms, ActionWaitCap)
+				return nil, fmt.Errorf("fetch: action line %d: %s %d exceeds the %d ms cap (use repeated %s lines)", ln, verb, ms, ActionWaitCap, verb)
 			}
 			a = Action{Verb: verb, Ms: ms}
 		case "wait-for":
@@ -100,11 +145,28 @@ func ParseActions(lines []string) ([]Action, error) {
 			}
 			a = Action{Verb: verb, Text: rest}
 		default:
-			return nil, fmt.Errorf("fetch: action line %d: unknown verb %q (want click|type|scroll|wait|wait-for|screenshot|eval-js)", ln, verb)
+			return nil, fmt.Errorf("fetch: action line %d: unknown verb %q (want %s)", ln, verb, actionVerbs)
 		}
 		out = append(out, a)
 	}
 	return out, nil
+}
+
+// keyFor resolves a press verb key: a named key (Enter, Tab, ArrowDown…)
+// or a single character.
+func keyFor(name string) (input.Key, error) {
+	if len(name) == 1 {
+		return input.Key(name[0]), nil
+	}
+	if k, ok := keyNames[name]; ok {
+		return k, nil
+	}
+	keys := make([]string, 0, len(keyNames))
+	for k := range keyNames {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return 0, fmt.Errorf("unknown key %q (want a single character or one of %s)", name, strings.Join(keys, " "))
 }
 
 // sleepCtx waits d or fails with the ctx error — the one ctx-bounded
@@ -139,16 +201,17 @@ func (r *RodFetcher) FetchWithActions(ctx context.Context, req FetchRequest, act
 		}
 		caps = &xhrCollector{patterns: patterns, all: req.SuggestAPI}
 	}
-	page, err := r.openLoadedPage(cctx, req, caps, nil)
+	page, idle, err := r.openLoadedPage(cctx, req, caps, nil)
 	if err != nil {
 		return nil, err
 	}
-	if err := runActions(cctx, page, acts); err != nil {
+	if err := runActions(cctx, page, idle, acts, req.FullPage); err != nil {
 		_ = page.Close() //nolint:errcheck // error path; teardown failure unactionable
 		return nil, err
 	}
-	// ponytail: fixed 2s settle, no network-idle heuristic; ceiling = slow hydration, tunable later.
-	if err := sleepCtx(cctx, 2*time.Second); err != nil {
+	// The network-quiet settle (idle.go): one policy for the fetch and
+	// screenshot paths and the wait-idle verb.
+	if err := settle(cctx, idle); err != nil {
 		_ = page.Close() //nolint:errcheck // error path; teardown failure unactionable
 		return nil, fmt.Errorf("fetch: settle: %w", err)
 	}
@@ -167,216 +230,24 @@ func (r *RodFetcher) FetchWithActions(ctx context.Context, req FetchRequest, act
 	return resp, nil
 }
 
-// cookieParams parses a raw Cookie header value ("a=b; c=d") into CDP
-// cookie params scoped to the URL's host with Path "/" — the browser
-// path's counterpart to the static fetch's verbatim Cookie header
-// (M0b: --cookies used to be static-only, so a JS-rendered login wall
-// saw a logged-out page). Malformed pairs (no "=") are skipped: the
-// static path passes garbage through for the origin to judge, and
-// Chromium would drop attribute-less junk anyway. ponytail: no
-// cookie-attribute grammar (Secure/SameSite/…) — the raw header form
-// is name=value only; a cookie jar API is the upgrade path.
-func cookieParams(rawURL, rawCookies string) []*proto.NetworkCookieParam {
-	host := ""
-	if u, err := url.Parse(rawURL); err == nil {
-		host = strings.ToLower(u.Hostname()) // cookie domains are case-insensitive; normalize once
-	}
-	var out []*proto.NetworkCookieParam
-	for _, part := range strings.Split(rawCookies, ";") {
-		name, value, ok := strings.Cut(part, "=")
-		name = strings.TrimSpace(name)
-		if !ok || name == "" {
-			continue
-		}
-		out = append(out, &proto.NetworkCookieParam{
-			Name: name, Value: strings.TrimSpace(value), Domain: host, Path: "/",
-		})
-	}
-	return out
-}
-
-// openPage creates the page, optionally sets the lang header, subscribes
-// XHR capture (between creation and navigation — early responses must be
-// seen), then navigates. One create-then-navigate shape for both lang
-// paths: the blank-page round trip is sub-ms next to the fixed 2s settle.
-// Run cookies are injected pre-navigation (CDP), so the document request
-// itself carries them.
-func (r *RodFetcher) openPage(cctx context.Context, req FetchRequest, caps *xhrCollector) (*rod.Page, error) {
-	// The browser path honours the same pre-dial gate as StaticFetcher.do
-	// (http.go:283): Browser render, actions, XHR capture and screenshots
-	// otherwise reach loopback, link-local and file:// (desktop QA B2).
-	// Checked before the tab exists; guardNavigation covers every later hop.
-	if err := ValidateURL(cctx, req.URL, r.lookup, r.SSRF); err != nil {
-		return nil, err
-	}
-	page, err := r.browser.Context(cctx).Page(proto.TargetCreateTarget{})
-	if err != nil {
-		return nil, fmt.Errorf("fetch: open page: %w", err)
-	}
-	refused, err := r.guardNavigation(page)
-	if err != nil {
-		_ = page.Close() //nolint:errcheck // error path; teardown failure unactionable
-		return nil, err
-	}
-	// Request-header plumbing splits on what Chromium actually honors:
-	// User-Agent and Accept-Language are browser-controlled (rod emulates
-	// a default device at page creation; setExtraHTTPHeaders ignores the
-	// emulated pair), so a user-set UA rides ONE
-	// Network.setUserAgentOverride — the same command rod's device
-	// emulation uses — before navigation. Every other header rides ONE
-	// merged SetExtraHeaders call: rod's setter maps to a single CDP
-	// Network.setExtraHTTPHeaders, so a second call would clobber the
-	// first. Colonless lines are skipped, the same documented skip the
-	// static path applies to this field (fetcher.go) — one behavior per
-	// struct field; ValidateOptions stays the loud boundary on the
-	// scrape path.
-	var uaOverride string
-	others := make([]string, 0, 2*len(req.Headers))
-	for _, h := range req.Headers {
-		name, val, ok := strings.Cut(h, ":")
-		if !ok {
-			continue
-		}
-		name, val = strings.TrimSpace(name), strings.TrimSpace(val)
-		if strings.EqualFold(name, "user-agent") {
-			uaOverride = val
-			continue
-		}
-		others = append(others, name, val)
-	}
-	if uaOverride != "" {
-		if err := page.SetUserAgent(&proto.NetworkSetUserAgentOverride{UserAgent: uaOverride, AcceptLanguage: req.Lang}); err != nil {
-			_ = page.Close() //nolint:errcheck // error path; teardown failure unactionable
-			return nil, fmt.Errorf("fetch: set user agent: %w", err)
-		}
-	} else if req.Lang != "" {
-		// No UA override: the emulated pair stays and lang rides extra
-		// headers (the M0b path — proven to beat the emulated AL).
-		others = append(others, "Accept-Language", req.Lang)
-	}
-	if len(others) > 0 {
-		if _, err := page.SetExtraHeaders(others); err != nil {
-			_ = page.Close() //nolint:errcheck // error path; teardown failure unactionable
-			return nil, fmt.Errorf("fetch: set extra headers: %w", err)
-		}
-	}
-	if params := cookieParams(req.URL, req.Cookies); len(params) > 0 {
-		if err := page.SetCookies(params); err != nil {
-			_ = page.Close() //nolint:errcheck // error path; teardown failure unactionable
-			return nil, fmt.Errorf("fetch: set cookies: %w", err)
-		}
-	}
-	if caps != nil {
-		wait := caps.subscribe(page)
-		go wait() // push-consume network events until the page ctx dies (void callbacks never satisfy the loop)
-	}
-	if err := page.Navigate(req.URL); err != nil {
-		_ = page.Close() //nolint:errcheck // error path; teardown failure unactionable
-		select {
-		case rerr := <-refused: // a redirect hop was refused: the typed error, not ERR_BLOCKED_BY_CLIENT
-			return nil, rerr
-		default:
-		}
-		return nil, fmt.Errorf("fetch: navigate: %w", err)
-	}
-	return page, nil
-}
-
-// guardNavigation re-validates every document request the page makes
-// (redirect hops, meta/JS navigations, frames) with the entry URL's rule
-// and fails a refused one before Chrome dials; everything else continues
-// untouched. The router runs on the page ctx — the fetch budget every
-// caller cancels on return — so its goroutine ends with the fetch. The
-// channel carries the first refusal.
-// ponytail: a refusal after Navigate returns (a JS or click navigation)
-// is blocked but leaves Chrome's error page as the fetch result rather
-// than failing it; and Chrome resolves DNS itself, so a rebind between
-// this lookup and its dial is the ceiling (the static path re-checks the
-// peer post-dial). A guarded proxy is the upgrade path for both.
-func (r *RodFetcher) guardNavigation(page *rod.Page) (<-chan error, error) {
-	refused := make(chan error, 1)
-	router := page.HijackRequests()
-	err := router.Add("*", proto.NetworkResourceTypeDocument, func(h *rod.Hijack) {
-		if verr := ValidateURL(h.Request.Req().Context(), h.Request.URL().String(), r.lookup, r.SSRF); verr != nil {
-			select {
-			case refused <- verr:
-			default:
-			}
-			h.Response.Fail(proto.NetworkErrorReasonBlockedByClient)
-			return
-		}
-		h.ContinueRequest(&proto.FetchContinueRequest{})
-	})
-	if err != nil {
-		return nil, fmt.Errorf("fetch: guard navigation: %w", err)
-	}
-	go router.Run()
-	return refused, nil
-}
-
-// navRetryable reports the WaitLoad navigation race: the page JS-redirected
-// mid-load (consent walls, auth bounces), destroying the execution context
-// rod was waiting on. A fresh navigation usually clears it; budget timeouts
-// and real failures are not retryable.
-func navRetryable(err error) bool {
-	return err != nil && strings.Contains(strings.ToLower(err.Error()), "execution context was destroyed")
-}
-
-// openLoadedPage navigates and waits for load. prepare runs post-open,
-// pre-wait (the viewport override). A retryable WaitLoad race gets exactly
-// one fresh navigation; every other error surfaces as-is. The event
-// consumer starts inside openPage, pre-navigation, on every attempt.
-// openLoadedPage navigates and waits for load. prepare runs post-open,
-// pre-wait (the viewport override). A retryable WaitLoad race gets exactly
-// one fresh navigation; every other error surfaces as-is. When the retry
-// fails, its error joins the original — the race stays the primary wrap.
-// ponytail: with CaptureXHR set, a retry's response can carry partial
-// bodies from the aborted first navigation — acceptable for a race guard.
-func (r *RodFetcher) openLoadedPage(cctx context.Context, req FetchRequest, caps *xhrCollector, prepare func(*rod.Page) error) (*rod.Page, error) {
-	var firstErr error
-	for attempt := 0; attempt < 2; attempt++ {
-		page, err := r.openPage(cctx, req, caps)
-		if err != nil {
-			if firstErr != nil {
-				return nil, fmt.Errorf("fetch: wait load: %w", errors.Join(firstErr, err))
-			}
-			return nil, err
-		}
-		if prepare != nil {
-			if err := prepare(page); err != nil {
-				_ = page.Close() //nolint:errcheck // error path; teardown failure unactionable
-				if firstErr != nil {
-					return nil, fmt.Errorf("fetch: wait load: %w", errors.Join(firstErr, err))
-				}
-				return nil, err
-			}
-		}
-		werr := page.WaitLoad()
-		if werr == nil {
-			return page, nil
-		}
-		_ = page.Close() //nolint:errcheck // error path; teardown failure unactionable
-		if firstErr == nil {
-			firstErr = werr
-		}
-		if !navRetryable(werr) {
-			return nil, fmt.Errorf("fetch: wait load: %w", werr)
-		}
-	}
-	return nil, fmt.Errorf("fetch: wait load: %w", firstErr)
+// settle is the post-load pause: network-quiet for netQuietWindow, capped
+// at DefaultIdleWait (the old fixed 2 s, now the ceiling).
+func settle(ctx context.Context, idle *netIdle) error {
+	return idle.wait(ctx, time.Duration(DefaultIdleWait)*time.Millisecond)
 }
 
 // runActions executes action lines in order under the fetch budget.
-func runActions(ctx context.Context, page *rod.Page, acts []Action) error {
+// fullPage is the screenshot verb's capture mode (FetchRequest.FullPage).
+func runActions(ctx context.Context, page *rod.Page, idle *netIdle, acts []Action, fullPage bool) error {
 	for i, a := range acts {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("fetch: action %d (%s): %w", i+1, a.Verb, err)
 		}
-		if err := runAction(ctx, page, a); err != nil {
+		if err := runAction(ctx, page, idle, a, fullPage); err != nil {
 			return fmt.Errorf("fetch: action %d (%s): %w", i+1, a.Verb, err)
 		}
 		switch a.Verb {
-		case "click", "type", "scroll":
+		case "click", "type", "scroll", "select", "press", "hover":
 			if err := sleepCtx(ctx, actionSettle); err != nil {
 				return fmt.Errorf("fetch: action %d (%s): %w", i+1, a.Verb, err)
 			}
@@ -385,7 +256,7 @@ func runActions(ctx context.Context, page *rod.Page, acts []Action) error {
 	return nil
 }
 
-func runAction(ctx context.Context, page *rod.Page, a Action) error {
+func runAction(ctx context.Context, page *rod.Page, idle *netIdle, a Action, fullPage bool) error {
 	switch a.Verb {
 	case "click":
 		el, err := page.Element(a.Sel)
@@ -404,6 +275,43 @@ func runAction(ctx context.Context, page *rod.Page, a Action) error {
 			return err
 		}
 		return el.Input(a.Text)
+	case "select":
+		el, err := page.Element(a.Sel)
+		if err != nil {
+			return err
+		}
+		// Puppeteer's select contract: match an option by value, then by
+		// visible label, and raise input+change so framework listeners see
+		// it (a bare value assignment would not).
+		res, err := el.Eval(`v => {
+			const opts = Array.from(this.options || []);
+			const hit = opts.find(o => o.value === v) || opts.find(o => o.textContent.trim() === v);
+			if (!hit) return false;
+			this.focus();
+			this.value = hit.value;
+			this.dispatchEvent(new Event('input', {bubbles: true}));
+			this.dispatchEvent(new Event('change', {bubbles: true}));
+			return true;
+		}`, a.Text)
+		if err != nil {
+			return err
+		}
+		if !res.Value.Bool() {
+			return fmt.Errorf("no option %q in %s", a.Text, a.Sel)
+		}
+		return nil
+	case "press":
+		k, err := keyFor(a.Text)
+		if err != nil {
+			return err
+		}
+		return page.Keyboard.Type(k)
+	case "hover":
+		el, err := page.Element(a.Sel)
+		if err != nil {
+			return err
+		}
+		return el.Hover()
 	case "scroll":
 		// rod's Eval wraps the expression as `(expr).apply(this, arguments)`,
 		// so every Eval argument must BE a function expression — a bare
@@ -423,11 +331,15 @@ func runAction(ctx context.Context, page *rod.Page, a Action) error {
 		}
 	case "wait":
 		return sleepCtx(ctx, time.Duration(a.Ms)*time.Millisecond)
+	case "wait-idle":
+		// Network-quiet for netQuietWindow, or the line's budget — the
+		// tracker was subscribed pre-navigation (openPage).
+		return idle.wait(ctx, time.Duration(a.Ms)*time.Millisecond)
 	case "wait-for":
 		_, err := page.Element(a.Sel) // auto-waits under the ctx budget
 		return err
 	case "screenshot":
-		png, err := page.Screenshot(false, nil)
+		png, err := page.Screenshot(fullPage, nil) // viewport unless --full-page; page-format captures are always full-page
 		if err != nil {
 			return err
 		}
@@ -451,7 +363,7 @@ func (r *RodFetcher) screenshot(ctx context.Context, rawURL string, width, heigh
 	}
 	cctx, cancel := context.WithTimeout(ctx, screenshotBudget)
 	defer cancel()
-	page, err := r.openLoadedPage(cctx, FetchRequest{URL: rawURL}, nil, func(p *rod.Page) error {
+	page, idle, err := r.openLoadedPage(cctx, FetchRequest{URL: rawURL}, nil, func(p *rod.Page) error {
 		if width > 0 && height > 0 {
 			return p.SetViewport(&proto.EmulationSetDeviceMetricsOverride{Width: width, Height: height})
 		}
@@ -461,11 +373,11 @@ func (r *RodFetcher) screenshot(ctx context.Context, rawURL string, width, heigh
 		return nil, err
 	}
 	defer func() { _ = page.Close() }() //nolint:errcheck // page teardown; failure unactionable
-	if err := runActions(cctx, page, acts); err != nil {
+	if err := runActions(cctx, page, idle, acts, true); err != nil {
 		return nil, err
 	}
-	// Same fixed settle as Fetch — one policy, no divergence.
-	if err := sleepCtx(cctx, 2*time.Second); err != nil {
+	// Same settle as Fetch — one policy, no divergence.
+	if err := settle(cctx, idle); err != nil {
 		return nil, fmt.Errorf("fetch: settle: %w", err)
 	}
 	png, err := page.Screenshot(true, nil) // full-page, defaults
@@ -475,12 +387,14 @@ func (r *RodFetcher) screenshot(ctx context.Context, rawURL string, width, heigh
 	return png, nil
 }
 
-// ScreenshotActions news a throwaway browser, runs the actions, and
-// captures a full-page PNG — one session for click-then-capture flows
-// (CLI-only at the MCP boundary: an action line would hand an agent a
-// server-side file-write).
+// ScreenshotActions borrows a warm browser from the default pool, runs
+// the actions, and captures a full-page PNG — one session for
+// click-then-capture flows (CLI-only at the MCP boundary: an action line
+// would hand an agent a server-side file-write).
 func ScreenshotActions(ctx context.Context, rawURL string, width, height int, acts []Action) ([]byte, error) {
-	return NewRodFetcher().ScreenshotActions(ctx, rawURL, width, height, acts)
+	r := Session("", "")
+	defer func() { _ = r.Close() }() //nolint:errcheck // browser teardown; failure unactionable
+	return r.screenshot(ctx, rawURL, width, height, acts)
 }
 
 // ScreenshotActions captures through THIS fetcher (the CDP field is

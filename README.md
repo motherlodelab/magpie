@@ -212,6 +212,8 @@ magpie scrape https://example.com/app --suggest-api --page-format json   # list 
 | `--capture-xhr` | Go regexp (repeatable) | Capture XHR/fetch response bodies the page loads into the `xhr` envelope array (caps: 50 × 64 KiB, truncated past cap; browser rendering only) |
 | `--suggest-api` | flag | Rank the XHR/fetch JSON responses the page loads and list the top 5 API endpoint candidates in the `suggested_api` envelope key (same 50 × 64 KiB capture caps — a JSON API response over the 64 KiB capture cap is scored on its parsed prefix and tagged `truncated`; browser rendering only; when the page itself fails the quality gate (exit 8) the suggestions are still printed, to stderr) |
 | `--cdp-url` | `ws://`, `wss://`, `http(s)://` endpoint | Drive a remote/already-running browser over CDP instead of launching one (no local download; overrides `MAGPIE_CDP_URL`; userinfo is redacted from errors) |
+| `--block-assets` | flag | Refuse image/font/media requests on the browser path — faster, lighter renders (browser rendering only; `--render static` rejected) |
+| `--full-page` | flag | The `screenshot` action verb captures the whole scrollable page instead of the viewport (`--page-format screenshot` is always full-page) |
 | `--lang` | e.g. `fr-CA,fr;q=0.9` | Accept-Language header value (overrides the profile bundle; no control characters) |
 | `--provider` / `--model` | see [Providers](#providers) | LLM provider + model for `--schema` extraction |
 | `--format` | `json\|jsonl` (default json) | Envelope format |
@@ -383,9 +385,13 @@ the verb and line number, before any I/O.
 | `type` | `type #search unicode scraper` | Select-all + type text (replace semantics) |
 | `scroll` | `scroll bottom` / `scroll 500` | To top/bottom, or by N pixels |
 | `wait` | `wait 1200` | Fixed pause (≤ 30000 ms) |
+| `wait-idle` | `wait-idle 5000` / `wait-idle` | Wait for network quiet (no request in flight for 500 ms), bounded by the budget — default 2000 ms, cap 30000 |
 | `wait-for` | `wait-for .row:nth-of-type(30)` | Auto-wait until the selector exists (bounded by the fetch budget) |
-| `screenshot` | `screenshot /tmp/shot.png` | Viewport PNG mid-flow (**CLI-only** — rejected on MCP `scrape_url`) |
+| `screenshot` | `screenshot /tmp/shot.png` | PNG mid-flow — viewport, or the whole page with `--full-page` (**CLI-only** — rejected on MCP `scrape_url`) |
 | `eval-js` | `eval-js () => { window.scrollTo(0, document.body.scrollHeight) }` | Run arbitrary JS, result discarded. The text must be a **function expression** — rod calls it via `.apply`, so a bare statement (`window.scrollTo(0, 500)`) fails with a TypeError |
+| `select` | `select #country DE` | Choose an `<option>` by value, then by visible label; raises `input`+`change` (Puppeteer semantics) |
+| `press` | `press Enter` | Press a key on the focused element — a named key (`Enter`, `Tab`, `Escape`, `ArrowDown`…) or a single character |
+| `hover` | `hover .menu-item` | Move the mouse over the element (reveals hover menus) |
 
 ```bash
 magpie scrape https://example.com/list --action 'click .load-more' \
@@ -393,9 +399,15 @@ magpie scrape https://example.com/list --action 'click .load-more' \
 magpie scrape https://example.com/form --actions flow.txt --page-format screenshot --viewport 1280x800
 ```
 
-Slow pages: the fetch keeps a fixed settle — no implicit network-idle
-wait; add explicit `wait`/`wait-for` lines. Actions need the browser
-(rod launches Chrome on first use).
+Slow pages: after load the fetch waits for **network quiet** — no request
+in flight for 500 ms — capped at 2 s (the old fixed settle, now the
+ceiling), so a static page returns in ~0.5 s and a hydrating one gets the
+time it needs; a long-polling page still returns at the cap. Add an
+explicit `wait-idle <ms>` (or `wait`/`wait-for`) line for more. Actions
+need the browser: rod launches Chrome on first use and keeps it **warm**
+for the process — every browser read (scrape, batch, crawl escalation,
+screenshots) runs in a fresh **incognito context** on that pool, so
+cookies and storage never cross requests.
 
 #### `magpie brand <url>` — brand surface as JSON, zero LLM
 
@@ -855,7 +867,10 @@ Every fetch (static, robots, crawl) goes through one guarded transport:
   refused over CDP (the remote browser owns its egress), and the browser
   path refuses a proxy with credentials (`user:pass`) — Chromium's
   `--proxy-server` can't sign in; use an IP-allowlisted proxy for browser
-  renders, or render static.
+  renders, or render static. Against CDP every request still gets its own
+  incognito context, but what the remote browser owns outside a context —
+  its profile, extensions, policies, other clients — is **shared** by all
+  of them.
 
 ### TLS impersonation
 

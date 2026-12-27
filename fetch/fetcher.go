@@ -39,6 +39,14 @@ type FetchRequest struct {
 	// suggestions (CaptureXHR still filters what it keeps). Rod-only like
 	// CaptureXHR; static fetchers ignore it.
 	SuggestAPI bool
+	// BlockAssets refuses image/font/media requests at the browser's
+	// request router (rod-only): faster, lighter renders on asset-heavy
+	// pages. Static fetchers ignore it — they never fetch subresources.
+	BlockAssets bool
+	// FullPage makes the `screenshot <path>` action verb capture the whole
+	// scrollable page instead of the viewport (rod-only; scrape --full-page).
+	// Page-format captures are always full-page regardless.
+	FullPage bool
 }
 
 // FetchResponse is the fetched page.

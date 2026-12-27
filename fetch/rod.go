@@ -11,11 +11,12 @@ import (
 
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/launcher"
-	"github.com/go-rod/rod/lib/launcher/flags"
 )
 
 // RodFetcher renders JS via go-rod. The browser launches on first Fetch,
-// never at import or startup. Pool size 1 in Phase 1.
+// never at import or startup. Standalone it owns ONE browser (pool size 1,
+// closed with the fetcher); borrowed from a Pool it owns a fresh incognito
+// context on a warm browser instead.
 type RodFetcher struct {
 	browser *rod.Browser
 	// launcher is the local launch (nil with CDP): Close removes its temp
@@ -37,6 +38,12 @@ type RodFetcher struct {
 
 	lookup LookupFunc               // test seam: nil = the default resolver
 	launch func(*launcher.Launcher) // test seam: extra launch flags before Launch; nil = none
+	// pool is non-nil for a pooled session: browser is an incognito
+	// context on slot's warm browser, and Close returns the slot instead
+	// of shutting anything down — unless ownPool is set (a per-run pool).
+	pool    *Pool
+	ownPool *Pool
+	slot    *pooledBrowser
 }
 
 // lookPath finds an installed Chrome/Edge (a test seam over rod's list).
@@ -108,57 +115,105 @@ func NewRodFetcher() *RodFetcher { return &RodFetcher{SSRF: resolvedSSRFOptions(
 // CanHandle is true; the caller decides escalation via ScoreJSRequired.
 func (r *RodFetcher) CanHandle(req FetchRequest) bool { return true }
 
-// Fetch navigates, waits for DOMContentLoaded + 2s settle, returns HTML.
-// Thin delegate to FetchWithActions(nil): one code path, so non-action
-// browser behavior cannot drift from the actions path (rod_smoke_test.go
-// is the behavior contract).
+// Fetch navigates, waits for DOMContentLoaded + the network-quiet settle,
+// returns HTML. Thin delegate to FetchWithActions(nil): one code path, so
+// non-action browser behavior cannot drift from the actions path
+// (rod_smoke_test.go is the behavior contract).
 func (r *RodFetcher) Fetch(ctx context.Context, req FetchRequest) (*FetchResponse, error) {
 	return r.FetchWithActions(ctx, req, nil)
 }
 
 // Close shuts the browser down (no zombies) and, for a local launch,
 // removes its temp profile: rod's default $TMPDIR/rod/user-data/<rand>
-// holds the cookie database, which must not outlive the read.
+// holds the cookie database, which must not outlive the read. A pooled
+// session instead disposes its incognito context and returns the warm
+// browser to its pool.
 // ponytail: Launcher.Kill sleeps 1 s first (rod's guard for child
-// processes), so every local browser read pays it; Cleanup alone would
-// wait forever on a browser that ignored Browser.close.
+// processes), so every standalone local read pays it; the pool never
+// does — warm browsers are killed once, at Close.
 func (r *RodFetcher) Close() error {
+	if r.pool != nil {
+		return r.closePooled()
+	}
+	err := shutdownBrowser(r.browser, r.launcher)
+	r.browser, r.launcher = nil, nil
+	return err
+}
+
+// closePooled disposes the session's incognito context (Chrome closes any
+// page still in it), returns the warm browser, and shuts a per-run pool
+// down with it.
+func (r *RodFetcher) closePooled() error {
 	var err error
 	if r.browser != nil {
-		if cerr := r.browser.Close(); cerr != nil {
-			err = fmt.Errorf("fetch: close browser: %w", cerr)
+		if cerr := r.browser.Close(); cerr != nil { // BrowserContextID set: disposes the context, not the browser
+			err = fmt.Errorf("fetch: close incognito context: %w", cerr)
 		}
 		r.browser = nil
 	}
-	if r.launcher != nil {
-		dir := r.launcher.Get(flags.UserDataDir)
-		r.launcher.Kill()
-		r.launcher.Cleanup() // waits for exit, then removes dir — but drops RemoveAll's error
-		r.launcher = nil
-		if rerr := os.RemoveAll(dir); rerr != nil { // no-op when Cleanup removed it; else the failure surfaces
-			err = errors.Join(err, fmt.Errorf("fetch: remove browser profile %s: %w", dir, rerr))
-		}
+	if r.slot != nil {
+		r.pool.release(r.slot)
+		r.slot = nil
+	}
+	if r.ownPool != nil {
+		r.ownPool = nil
+		err = errors.Join(err, r.pool.Close())
 	}
 	return err
 }
 
 // ensureBrowser lazily launches and connects the browser exactly once
-// per RodFetcher (pool size 1). With CDP set, it connects to the remote
-// endpoint instead — the launcher (and its local download) never runs.
+// per standalone RodFetcher (pool size 1); a pooled session borrows.
+// With CDP set, it connects to the remote endpoint instead — the
+// launcher (and its local download) never runs.
 func (r *RodFetcher) ensureBrowser() error {
 	if r.browser != nil {
 		return nil
 	}
-	if r.CDP != "" {
-		if r.Proxy != "" { // S2b N4: the remote browser owns its egress — refuse, never silently drop
-			return fmt.Errorf("%w: a per-run proxy can't apply to a CDP browser — set the proxy on that browser, or drop the per-run proxy", ErrProxyConfig)
+	if r.pool != nil {
+		return r.borrow()
+	}
+	b, l, err := startBrowser(r.CDP, r.Proxy, r.launch)
+	if err != nil {
+		return err
+	}
+	r.browser, r.launcher = b, l
+	return nil
+}
+
+// borrow takes a warm browser from the pool and opens a fresh incognito
+// context on it — the session's isolation: cookies, storage and service
+// workers never cross sessions, the guarantee a throwaway browser gave.
+func (r *RodFetcher) borrow() error {
+	if r.CDP != r.pool.cfg.CDP || r.Proxy != r.pool.cfg.Proxy {
+		return fmt.Errorf("fetch: a pooled session's CDP and proxy are fixed by its pool (use NewRodFetcher for another launch config)")
+	}
+	pb, err := r.pool.acquire()
+	if err != nil {
+		return err
+	}
+	inc, err := pb.b.Incognito()
+	if err != nil {
+		r.pool.release(pb)
+		return fmt.Errorf("fetch: open incognito context: %w", err)
+	}
+	r.browser, r.slot = inc, pb
+	return nil
+}
+
+// startBrowser launches (or, with CDP, connects to) a browser and returns
+// it with its launcher (nil with CDP). prep, when non-nil, adds launch
+// flags before Launch (the test seam).
+func startBrowser(cdp, proxy string, prep func(*launcher.Launcher)) (*rod.Browser, *launcher.Launcher, error) {
+	if cdp != "" {
+		if proxy != "" { // S2b N4: the remote browser owns its egress — refuse, never silently drop
+			return nil, nil, fmt.Errorf("%w: a per-run proxy can't apply to a CDP browser — set the proxy on that browser, or drop the per-run proxy", ErrProxyConfig)
 		}
-		r.browser = rod.New().ControlURL(r.CDP)
-		if err := r.browser.Connect(); err != nil {
-			r.browser = nil // never-connected: Close() must stay a no-op
-			return fmt.Errorf("fetch: connect remote browser %s: %w", RedactCDP(r.CDP), err)
+		b := rod.New().ControlURL(cdp)
+		if err := b.Connect(); err != nil {
+			return nil, nil, fmt.Errorf("fetch: connect remote browser %s: %w", RedactCDP(cdp), err)
 		}
-		return nil
+		return b, nil, nil
 	}
 	l := launcher.New()
 	// QA §4: an installed Chrome/Edge first (Windows always has Edge) — rod's
@@ -172,7 +227,7 @@ func (r *RodFetcher) ensureBrowser() error {
 		b := launcher.NewBrowser()
 		if b.Validate() != nil {
 			AskBeforeDownload()
-			return ErrNoBrowser
+			return nil, nil, ErrNoBrowser
 		}
 		l = l.Bin(b.BinPath()) // validated: Launch needn't validate it again
 	}
@@ -181,10 +236,10 @@ func (r *RodFetcher) ensureBrowser() error {
 	if os.Getenv("MAGPIE_CHROME_NO_SANDBOX") == "1" {
 		l.NoSandbox(true)
 	}
-	if r.Proxy != "" {
-		u, err := ValidateRequestProxy(r.Proxy)
+	if proxy != "" {
+		u, err := ValidateRequestProxy(proxy)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		// QA S8: --proxy-server has no credential grammar, so an auth proxy
 		// would only fail later as a 407 — refuse it before any launch.
@@ -192,7 +247,7 @@ func (r *RodFetcher) ensureBrowser() error {
 		// loop merged with guardNavigation's router (http(s) proxies only —
 		// Chromium can't authenticate SOCKS5 at all).
 		if u.User != nil {
-			return fmt.Errorf("%w: the browser can't sign in to proxy %s (user:pass) — use an IP-allowlisted proxy for browser renders, or render static", ErrProxyConfig, RedactProxy(u))
+			return nil, nil, fmt.Errorf("%w: the browser can't sign in to proxy %s (user:pass) — use an IP-allowlisted proxy for browser renders, or render static", ErrProxyConfig, RedactProxy(u))
 		}
 		scheme := u.Scheme
 		if scheme == "socks5h" {
@@ -200,20 +255,19 @@ func (r *RodFetcher) ensureBrowser() error {
 		}
 		l = l.Proxy(scheme + "://" + u.Host)
 	}
-	if r.launch != nil {
-		r.launch(l)
+	if prep != nil {
+		prep(l)
 	}
-	controlURL, err := l.Launch()
+	controlURL, err := launchBrowser(l)
 	if err != nil {
-		return fmt.Errorf("fetch: launch browser: %w", err)
+		return nil, nil, fmt.Errorf("fetch: launch browser: %w", err)
 	}
-	r.launcher = l // launched: Close kills it and removes the profile, connected or not
-	r.browser = rod.New().ControlURL(controlURL)
-	if err := r.browser.Connect(); err != nil {
-		r.browser = nil // never connected: no browser to close, but Close still kills the launcher and removes its profile
-		return fmt.Errorf("fetch: connect browser: %w", err)
+	b := rod.New().ControlURL(controlURL)
+	if err := b.Connect(); err != nil {
+		_ = shutdownBrowser(nil, l) //nolint:errcheck // launched: kill it and remove its profile
+		return nil, nil, fmt.Errorf("fetch: connect browser: %w", err)
 	}
-	return nil
+	return b, l, nil
 }
 
 // screenshotBudget is the per-capture attempt ceiling — larger than the
@@ -240,12 +294,10 @@ func RedactCDP(raw string) string {
 	return u.Scheme + "://" + u.Host + u.Path
 }
 
-// ScreenshotPage news + closes a throwaway RodFetcher for one capture —
-// the same per-call browser pattern as scrape's fetchBrowser.
-// ponytail: fresh browser per screenshot is the known ceiling; client
-// reuse is the upgrade path if MCP load ever demands it.
+// ScreenshotPage borrows a warm browser from the default pool for one
+// capture — the same session pattern as every other browser read.
 func ScreenshotPage(ctx context.Context, rawURL string, width, height int) ([]byte, error) {
-	r := NewRodFetcher()
+	r := Session("", "")
 	defer func() { _ = r.Close() }() //nolint:errcheck // browser teardown; failure unactionable
 	return r.screenshot(ctx, rawURL, width, height, nil)
 }

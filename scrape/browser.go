@@ -30,8 +30,8 @@ func parseViewport(v string) (int, int, error) {
 	return pw, ph, nil
 }
 
-// screenshotPage captures a full-page PNG through a fresh browser;
-// with actions the capture joins the action session as its final step.
+// screenshotPage captures a full-page PNG through a warm browser; with
+// actions the capture joins the action session as its final step.
 func screenshotPage(ctx context.Context, rawURL string, o Options) ([]byte, error) {
 	w, h, err := parseViewport(o.Viewport)
 	if err != nil {
@@ -41,8 +41,7 @@ func screenshotPage(ctx context.Context, rawURL string, o Options) ([]byte, erro
 	if err != nil {
 		return nil, err
 	}
-	rod := fetch.NewRodFetcher()
-	rod.CDP, rod.Proxy = o.CDP, o.Proxy
+	rod := fetch.Session(o.CDP, o.Proxy)
 	defer func() { _ = rod.Close() }() //nolint:errcheck // browser teardown; failure unactionable
 	if len(acts) == 0 {
 		return rod.Screenshot(ctx, rawURL, w, h)
@@ -78,8 +77,7 @@ func fetchBrowser(ctx context.Context, rawURL string, o Options) (*fetch.FetchRe
 	if err != nil {
 		return nil, err
 	}
-	rod := fetch.NewRodFetcher()
-	rod.CDP, rod.Proxy = o.CDP, o.Proxy
+	rod := fetch.Session(o.CDP, o.Proxy)
 	defer func() { _ = rod.Close() }() //nolint:errcheck // browser teardown; failure unactionable
 	// The browser path rides the SAME request fields as the static path
 	// (scrape.go's one full FetchRequest): Headers (UA override via
@@ -90,11 +88,12 @@ func fetchBrowser(ctx context.Context, rawURL string, o Options) (*fetch.FetchRe
 }
 
 // browserRequest is the browser path's FetchRequest: the static path's
-// fields plus the two capture flags only the rod path honors. One home, so
-// a capture flag cannot be dropped from the request it was made for.
+// fields plus the flags only the rod path honors. One home, so a flag
+// cannot be dropped from the request it was made for.
 func browserRequest(rawURL string, o Options) fetch.FetchRequest {
 	return fetch.FetchRequest{
 		URL: rawURL, Lang: o.Lang, CaptureXHR: o.CaptureXHR, SuggestAPI: o.SuggestAPI,
 		Headers: o.Headers, Cookies: o.Cookies,
+		BlockAssets: o.BlockAssets, FullPage: o.FullPage,
 	}
 }

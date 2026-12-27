@@ -78,6 +78,13 @@ type Options struct {
 	// run options). Validated here pre-I/O (OptionsError, ErrProxyConfig
 	// family).
 	Proxy string
+	// BlockAssets refuses image/font/media requests on the browser path
+	// (rod-only; render=static rejected here like CaptureXHR).
+	BlockAssets bool
+	// FullPage makes the `screenshot <path>` action verb capture the whole
+	// page instead of the viewport. --page-format screenshot is always
+	// full-page regardless.
+	FullPage bool
 }
 
 // Result is one scraped page.
@@ -155,6 +162,9 @@ func ValidateOptions(o Options) error {
 	}
 	if o.SuggestAPI && render == "static" {
 		return &OptionsError{"scrape: suggest-api requires browser rendering (render auto|browser, not static)"}
+	}
+	if o.BlockAssets && render == "static" {
+		return &OptionsError{"scrape: block-assets requires browser rendering (render auto|browser, not static)"}
 	}
 	if cdp := resolveCDP(o); cdp != "" {
 		u, err := url.Parse(cdp)

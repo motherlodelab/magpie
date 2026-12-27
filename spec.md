@@ -791,16 +791,30 @@ magpie cache inspect --domain amazon.fr
   MCP `scrape_url` `actions` run rod interactions before capture: `click
   <sel>` · `type <sel> <text…>` · `scroll <n|top|bottom>` · `wait <ms>`
   (cap 30000) · `wait-for <sel>` · `screenshot <path>` · `eval-js
-  <expr…>`. One action per line; `type`/`screenshot`/`eval-js` take the
-  rest of the line (no quoting); `#` comments skipped; errors name the
-  verb + 1-based line and exit 2 pre-I/O. Actions force browser
-  rendering (`render=static` rejected); `RodFetcher.Fetch` is a nil-
-  actions delegate of the same code path, so non-action behavior cannot
-  drift. `screenshot` is CLI-only — `handleScrape` rejects the verb at
-  the MCP boundary (an action line must never become an agent's
-  server-side file-write); `page_format screenshot` stays base64-through-
-  envelope. The fetch keeps a fixed settle: no implicit network-idle —
-  slow pages get explicit `wait`/`wait-for` lines.
+  <expr…>` · `select <sel> <value>` · `press <key>` · `hover <sel>` ·
+  `wait-idle [ms]` (default 2000, cap 30000). One action per line;
+  `type`/`select`/`screenshot`/`eval-js` take the rest of the line (no
+  quoting); `#` comments skipped; errors name the verb + 1-based line and
+  exit 2 pre-I/O. Actions force browser rendering (`render=static`
+  rejected); `RodFetcher.Fetch` is a nil-actions delegate of the same code
+  path, so non-action behavior cannot drift. `screenshot` is CLI-only —
+  `handleScrape` rejects the verb at the MCP boundary (an action line must
+  never become an agent's server-side file-write); `page_format
+  screenshot` stays base64-through-envelope and is always full-page,
+  while the verb captures the viewport unless `--full-page`.
+- **Settle and browser pool (F-12):** the post-load settle is **network
+  quiet** (`fetch/idle.go`): no request in flight for 500 ms, capped at
+  2 s — the old fixed pause, now the ceiling. The same policy backs the
+  `wait-idle` verb. Browsers come from a bounded **warm pool**
+  (`fetch.Pool`, default 2, launching only under contention) shared by
+  every browser read; each session runs in a fresh **incognito context**
+  disposed at `Close`, so cookies, storage and service workers never cross
+  requests (the throwaway browser's isolation without its launch + 1 s
+  kill — measured 4.4× on a 10-URL browser batch). `--block-assets`
+  refuses image/font/media requests at the router (browser-only, static
+  rejected); the SSRF document guard is untouched. Against CDP the remote
+  browser's profile is shared by every request (contexts still isolate).
+  `cli.Execute` closes the pool at exit; an embedder calls `fetch.ClosePool`.
 - **Watch:** `magpie watch <url> --every <d> [--once] [--webhook URL]`
   stores a markdown snapshot per check (snapshots table, `checked_at`
   RFC3339Nano under PK `(url_hash, checked_at)` — append-only, no

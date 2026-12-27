@@ -31,6 +31,7 @@ func newScrapeCmd() *cobra.Command {
 	var cdpURL string
 	var headers []string
 	var asProfile string
+	var blockAssets, fullPage bool
 	cmd := &cobra.Command{
 		Use:   "scrape <url>",
 		Short: "Fetch → clean → extract a single URL",
@@ -60,7 +61,8 @@ func newScrapeCmd() *cobra.Command {
 				Actions: actions, Lang: lang,
 				Headers:    headers,
 				CaptureXHR: captureXHR, CDP: cdpURL,
-				SuggestAPI: suggestAPI,
+				SuggestAPI:  suggestAPI,
+				BlockAssets: blockAssets, FullPage: fullPage,
 			})
 		},
 	}
@@ -80,7 +82,7 @@ func newScrapeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&browser, "browser", "", "TLS-impersonating browser fingerprint: "+fetch.BrowserHelp)
 	cmd.Flags().StringVar(&viewport, "viewport", "", "screenshot viewport WxH, e.g. 1280x800 (page-format screenshot only)")
 	cmd.Flags().StringVar(&verticalName, "vertical", "", "zero-LLM typed extractor: auto or a name (default off; `magpie vertical --list` in Phase C)")
-	cmd.Flags().StringSliceVar(&actionLines, "action", nil, "browser action line, repeatable: click <sel> | type <sel> <text…> | scroll <n|top|bottom> | wait <ms> | wait-for <sel> | screenshot <path> | eval-js <expr…>")
+	cmd.Flags().StringSliceVar(&actionLines, "action", nil, "browser action line, repeatable: "+fetch.ActionVerbsHelp)
 	cmd.Flags().StringVar(&actionsFile, "actions", "", "action file: one action per line, # comments, rest-of-line args need no quoting")
 	cmd.Flags().StringVar(&lang, "lang", "", "Accept-Language header value, e.g. fr-CA,fr;q=0.9 (no control characters)")
 	cmd.Flags().StringSliceVar(&headers, "header", nil, "raw request header, repeatable: \"Name: value\" (no control characters; wins over profile defaults)")
@@ -88,6 +90,8 @@ func newScrapeCmd() *cobra.Command {
 	cmd.Flags().StringSliceVar(&captureXHR, "capture-xhr", nil, "Go regexp: capture matching XHR/fetch response bodies (repeatable; browser rendering only)")
 	cmd.Flags().BoolVar(&suggestAPI, "suggest-api", false, "rank XHR/fetch responses and suggest the JSON API endpoints behind the page (browser rendering only)")
 	cmd.Flags().StringVar(&cdpURL, "cdp-url", "", "remote browser CDP endpoint (ws://, wss://, http(s)://); overrides MAGPIE_CDP_URL — never launches a local browser")
+	cmd.Flags().BoolVar(&blockAssets, "block-assets", false, "refuse image/font/media requests on the browser path (faster, lighter renders; browser rendering only)")
+	cmd.Flags().BoolVar(&fullPage, "full-page", false, "the screenshot action verb captures the whole scrollable page, not the viewport (--page-format screenshot is always full-page)")
 	return cmd
 }
 
@@ -137,6 +141,10 @@ type scrapeOptions struct {
 	// Headers are raw "Name: value" request headers (--header,
 	// repeatable); validated pre-I/O by scrape.ValidateOptions.
 	Headers []string
+	// BlockAssets and FullPage ride the browser path (scrape.ValidateOptions
+	// rejects block-assets under render=static).
+	BlockAssets bool
+	FullPage    bool
 }
 
 func runScrape(ctx context.Context, rawURL string, o scrapeOptions) error {
@@ -164,7 +172,7 @@ func runScrape(ctx context.Context, rawURL string, o scrapeOptions) error {
 		Actions: o.Actions, Lang: o.Lang,
 		Headers:    o.Headers,
 		CaptureXHR: o.CaptureXHR, CDP: o.CDP,
-		SuggestAPI: o.SuggestAPI,
+		SuggestAPI: o.SuggestAPI, BlockAssets: o.BlockAssets,
 	}); err != nil {
 		return err
 	}
@@ -202,7 +210,8 @@ func runScrape(ctx context.Context, rawURL string, o scrapeOptions) error {
 		Actions: o.Actions, Lang: o.Lang,
 		Headers:    o.Headers,
 		CaptureXHR: o.CaptureXHR, CDP: o.CDP,
-		SuggestAPI: o.SuggestAPI,
+		SuggestAPI:  o.SuggestAPI,
+		BlockAssets: o.BlockAssets, FullPage: o.FullPage,
 	})
 	if err != nil {
 		printSuggestHints(res, err)
