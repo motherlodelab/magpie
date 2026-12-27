@@ -753,6 +753,8 @@ func TestIn_RoundTrip(t *testing.T) {
 			URLs: []string{"https://example.com/a"}, Concurrency: 8, Render: "static",
 			Profile: "chrome", Cookies: "a=b", Include: []string{"article"}, Exclude: []string{"nav"},
 			OnlyMainContent: flexTrue(),
+			Schema:          magpiemcp.FlexMap{"type": "object"}, Vertical: "auto", Browser: "chrome", Lang: "fr",
+			Header: []string{"X-Probe: 1"}, CDP: "ws://127.0.0.1:9/x",
 		}
 		raw, err := json.Marshal(want)
 		if err != nil {
@@ -821,6 +823,8 @@ func TestIn_RoundTrip(t *testing.T) {
 		want := magpiemcp.CrawlIn{
 			URL: "https://example.com", MaxPages: 5, MaxDepth: 2,
 			SameHost: flexTrue(), Schema: magpiemcp.FlexMap{"type": "object"}, RunID: "r1",
+			Vertical: "auto", Actions: []string{"click #consent", "paginate .next"}, Cookies: "a=b",
+			Header: []string{"X-Probe: 1"}, Render: "browser", CDP: "ws://127.0.0.1:9/x",
 		}
 		raw, err := json.Marshal(want)
 		if err != nil {

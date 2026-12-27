@@ -8,6 +8,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -34,6 +35,13 @@ type BatchIn struct {
 	Include         StringList `json:"include,omitempty" jsonschema:"CSS selectors: scrape only matching subtrees"`
 	Exclude         StringList `json:"exclude,omitempty" jsonschema:"CSS selectors: drop matching nodes"`
 	OnlyMainContent *FlexBool  `json:"only_main_content,omitempty" jsonschema:"main-content only"`
+	// F-11 parity with the CLI: extraction and the browser inputs.
+	Schema   FlexMap    `json:"schema,omitempty" jsonschema:"JSON Schema object; omit for markdown only"`
+	Vertical string     `json:"vertical,omitempty" jsonschema:"zero-LLM typed extractor: auto or a name"`
+	Browser  string     `json:"browser,omitempty" jsonschema:"TLS-impersonating browser fingerprint: chrome, firefox, safari, edge, ios, chrome_android, or random"`
+	Lang     string     `json:"lang,omitempty" jsonschema:"Accept-Language header value, e.g. fr-CA,fr;q=0.9 (no control characters)"`
+	Header   StringList `json:"header,omitempty" jsonschema:"raw request headers, repeatable: Name: value (no control characters)"`
+	CDP      string     `json:"cdp_url,omitempty" jsonschema:"remote browser CDP endpoint (ws://, wss://, http(s)://); overrides MAGPIE_CDP_URL"`
 }
 
 // BatchItemOut is one per-URL record.
@@ -43,6 +51,10 @@ type BatchItemOut struct {
 	Title    string `json:"title,omitempty" jsonschema:"page title"`
 	Markdown string `json:"markdown,omitempty" jsonschema:"cleaned markdown"`
 	Error    string `json:"error,omitempty" jsonschema:"error string when ok is false"`
+	// Extracted (schema / vertical) and Records (a list schema's items)
+	// ride extraction runs; absent on markdown-only ones.
+	Extracted map[string]any   `json:"extracted,omitempty" jsonschema:"extracted record (with schema or vertical)"`
+	Records   []map[string]any `json:"records,omitempty" jsonschema:"items of a list schema, one per record"`
 }
 
 // BatchOut is the batch output: one record per input URL, input order.
@@ -60,9 +72,25 @@ func handleBatch(d Deps) func(context.Context, *sdk.CallToolRequest, BatchIn) (*
 		if in.OnlyMainContent != nil {
 			onlyMain = bool(*in.OnlyMainContent)
 		}
+		var sch *extract.Schema
+		if len(in.Schema) > 0 {
+			raw, merr := json.Marshal(in.Schema)
+			if merr != nil {
+				return nil, BatchOut{}, fmt.Errorf("mcp: batch schema: %w", merr)
+			}
+			var perr error
+			if sch, perr = extract.ParseSchema(raw); perr != nil {
+				return nil, BatchOut{}, fmt.Errorf("mcp: batch schema: %w", perr)
+			}
+		}
+		if verr := scrape.ValidateOptions(scrape.Options{Browser: in.Browser, Lang: in.Lang, Vertical: in.Vertical, Render: in.Render, Headers: []string(in.Header), CDP: in.CDP}); verr != nil {
+			return nil, BatchOut{}, fmt.Errorf("mcp: batch: %w", verr)
+		}
 		items, err := scrape.Batch(ctx, d.ScrapeDeps, []string(in.URLs), scrape.BatchOptions{
 			Concurrency: conc, Render: in.Render, Profile: in.Profile, Cookies: in.Cookies,
-			Scope: clean.Scope{Include: []string(in.Include), Exclude: []string(in.Exclude), OnlyMainContent: onlyMain},
+			Scope:  clean.Scope{Include: []string(in.Include), Exclude: []string(in.Exclude), OnlyMainContent: onlyMain},
+			Schema: sch, Vertical: in.Vertical, Browser: in.Browser, Lang: in.Lang, Headers: []string(in.Header), CDP: in.CDP,
+			Provider: d.DefaultProvider, Model: d.DefaultModel, MaxCost: d.MaxCost,
 		})
 		if err != nil {
 			return nil, BatchOut{}, fmt.Errorf("mcp: batch: %w", err)
@@ -71,6 +99,7 @@ func handleBatch(d Deps) func(context.Context, *sdk.CallToolRequest, BatchIn) (*
 		for _, it := range items {
 			out.Results = append(out.Results, BatchItemOut{
 				URL: it.URL, OK: it.OK, Title: it.Title, Markdown: it.Markdown, Error: it.Error,
+				Extracted: it.Extracted, Records: it.Records,
 			})
 		}
 		return nil, out, nil

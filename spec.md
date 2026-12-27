@@ -686,6 +686,8 @@ magpie
 │     --schema <file>  (required unless --corpus)  --concurrency N  --rate <per-host-rps>
 │     --corpus                 Schema-less corpus mode: {url,title,depth,markdown} JSONL per page,
 │                              zero LLM calls (jsonl only; mutually exclusive with --schema)
+│     --vertical auto|<name> [--render auto|static|browser] [--cookies ..] [--header ..] [--as p] [--cdp-url ..]
+│     --action <line> [--actions file]   F-11 parity with scrape: vertical dispatch, browser inputs
 │     --chunk [--chunk-tokens N=512] [--chunk-overlap N=0]   Corpus → RAG chunks (§10.1)
 │     --resume <run_id>       Resume a checkpointed crawl
 │     --format jsonl|json|csv|sqlite|xlsx|parquet

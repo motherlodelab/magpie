@@ -183,7 +183,14 @@ type CrawlIn struct {
 	AutoThrottle    *FlexBool  `json:"auto_throttle,omitempty" jsonschema:"adaptive per-host pacing: back off on 429/5xx, decay on success"`
 	Browser         string     `json:"browser,omitempty" jsonschema:"TLS-impersonating browser fingerprint: chrome, firefox, safari, edge, ios, chrome_android, or random"`
 	Schema          FlexMap    `json:"schema,omitempty" jsonschema:"JSON Schema object for extraction"`
-	RunID           string     `json:"run_id,omitempty" jsonschema:"poll a previous run instead of crawling"`
+	// F-11 parity with the CLI: vertical dispatch and the browser inputs.
+	Vertical string     `json:"vertical,omitempty" jsonschema:"zero-LLM typed extractor for every page: auto or a name; replaces the selector path"`
+	Actions  StringList `json:"actions,omitempty" jsonschema:"browser action lines (rod), one per element: click <sel> | type <sel> <text> | scroll <n|top|bottom> | wait <ms> | wait-for <sel> | select <sel> <value> | press <key> | hover <sel> | wait-idle [ms] | paginate <next-sel> [max] | scroll-until-stable [max] | eval-js <expr>; every page through the browser; screenshot is CLI-only"`
+	Cookies  string     `json:"cookies,omitempty" jsonschema:"raw Cookie header value riding every page fetch"`
+	Header   StringList `json:"header,omitempty" jsonschema:"raw request headers, repeatable: Name: value (no control characters)"`
+	Render   string     `json:"render,omitempty" jsonschema:"auto, static, or browser page fetches"`
+	CDP      string     `json:"cdp_url,omitempty" jsonschema:"remote browser CDP endpoint (ws://, wss://, http(s)://); overrides MAGPIE_CDP_URL"`
+	RunID    string     `json:"run_id,omitempty" jsonschema:"poll a previous run instead of crawling"`
 }
 
 // CrawlOut is the crawl_site output (fresh run and status poll share it).
@@ -231,6 +238,18 @@ func handleCrawl(d Deps) func(context.Context, *sdk.CallToolRequest, CrawlIn) (*
 		if err != nil {
 			return nil, CrawlOut{}, err
 		}
+		// The screenshot action verb never crosses the MCP boundary (an
+		// action line would hand an agent a server-side file-write).
+		for i, line := range in.Actions {
+			if verb, _, _ := strings.Cut(strings.TrimSpace(string(line)), " "); verb == "screenshot" {
+				return nil, CrawlOut{}, fmt.Errorf("mcp: crawl_site: screenshot action is CLI-only (line %d)", i+1)
+			}
+		}
+		// One pre-I/O validation site (scrape owns the switches), as the CLI.
+		if verr := scrape.ValidateOptions(scrape.Options{Browser: in.Browser, Vertical: in.Vertical, Render: in.Render,
+			Actions: []string(in.Actions), Headers: []string(in.Header), CDP: in.CDP}); verr != nil {
+			return nil, CrawlOut{}, fmt.Errorf("mcp: crawl_site: %w", verr)
+		}
 		sameHost := flexBool(in.SameHost, true)
 		allowSubdomains, noSitemap := flexBool(in.AllowSubdomains, false), flexBool(in.NoSitemap, false)
 		sitemapOnly, autoThrottle := flexBool(in.SitemapOnly, false), flexBool(in.AutoThrottle, false)
@@ -269,6 +288,7 @@ func handleCrawl(d Deps) func(context.Context, *sdk.CallToolRequest, CrawlIn) (*
 			SitemapOnly: sitemapOnly, AutoThrottle: autoThrottle,
 			Format: "jsonl", Out: os.DevNull, RunID: runID,
 			Browser:  in.Browser,
+			Vertical: in.Vertical, Actions: []string(in.Actions), Cookies: in.Cookies, Headers: []string(in.Header), CDP: in.CDP, Render: in.Render,
 			Provider: d.DefaultProvider, Model: d.DefaultModel, MaxCost: d.MaxCost,
 			DB: d.DB, Extractor: ex, Progress: progress,
 		})

@@ -70,6 +70,8 @@ type crawlContext struct {
 	// it dropped. Sink-owned: one goroutine, no lock by design.
 	dedup      *dedup
 	duplicates int
+	// actions is opts.Actions parsed once (nil = none).
+	actions []fetch.Action
 }
 
 // seedList is the run's seed set — the one home for "which seeds":
@@ -132,7 +134,10 @@ func newCrawlContext(opts Options) (*crawlContext, error) {
 	if opts.Schema == nil && !opts.Corpus {
 		return nil, fmt.Errorf("crawl: nil schema")
 	}
-	if opts.Extractor == nil && !opts.Corpus {
+	// An explicit vertical never calls the LLM (every page is the typed
+	// extractor's), so — like corpus mode — it needs no extractor.
+	explicitVertical := opts.Vertical != "" && opts.Vertical != "auto"
+	if opts.Extractor == nil && !opts.Corpus && !explicitVertical {
 		return nil, fmt.Errorf("crawl: nil extractor")
 	}
 	// The list-shape rejection BEFORE begin(): no run row, 0 fetches, 0
@@ -158,7 +163,25 @@ func newCrawlContext(opts Options) (*crawlContext, error) {
 		}
 		proxy = u
 	}
-	cc := &crawlContext{db: opts.DB, opts: opts, proxy: proxy}
+	// The browser path's inputs, validated pre-I/O for library callers too
+	// (the CLI/MCP edges already ran scrape.ValidateOptions, which crawl
+	// cannot import): the action lines must parse, render must be a mode.
+	acts, err := fetch.ParseActions(opts.Actions)
+	if err != nil {
+		return nil, err
+	}
+	switch opts.Render {
+	case "", "auto", "static", "browser":
+	default:
+		return nil, fmt.Errorf("crawl: render %q must be auto|static|browser", opts.Render)
+	}
+	if verr := validateVerticalSeed(opts); verr != nil {
+		return nil, verr
+	}
+	if opts.Render == "static" && len(acts) > 0 {
+		return nil, fmt.Errorf("crawl: actions require browser rendering (render auto|browser, not static)")
+	}
+	cc := &crawlContext{db: opts.DB, opts: opts, proxy: proxy, actions: acts}
 	cc.dedup = newDedup(dedupKeyFor(opts.DedupKey, opts.Schema))
 	cc.maxPages = opts.MaxPages
 	if cc.maxPages <= 0 {

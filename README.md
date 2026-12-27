@@ -284,28 +284,43 @@ existing file loads from disk exactly as before; anything else is a
 library name. A name that is neither a file nor a library entry is a
 usage error (exit 2) that names the library.
 
-#### `magpie batch [urls...]` — scrape ≤100 URLs, zero LLM
+#### `magpie batch [urls...]` — scrape many URLs, streaming
 
-One ok/error record per URL; a bad URL yields
-`{"ok":false,"error":…}` — never a whole-batch failure.
-Markdown only.
+One record per URL as it finishes (completion order), with **no URL cap**
+on the CLI — the MCP `batch` tool stays bounded at 100. Two modes:
+
+- **Markdown** (no `--schema`/`--vertical`, zero LLM): each record is
+  `{url,ok,title,markdown}`; a bad URL yields `{"ok":false,"error":…}` —
+  never a whole-batch failure. `--format jsonl|json`.
+- **Records** (`--schema` or `--vertical`): every page's extracted records
+  stream as `{url, extracted}` in crawl's formats — `jsonl|json|csv|sqlite`
+  — through the same writer (csv defuses formulas; `--out` is created on
+  the first record). Per-URL errors go to stderr with a tally line.
 
 ```bash
 magpie batch https://a.com https://b.com --format jsonl --out pages.jsonl
 magpie batch --file urls.txt --concurrency 4
 cat urls.txt | magpie batch --file - --render static
+magpie batch --file urls.txt --schema product --vertical auto --format csv --out data.csv
 ```
 
 | Flag | Values / default | Action |
 | :-- | :-- | :-- |
-| `--file` | path (`-` = stdin) | URL list file, one per line |
+| `--file` | path (`-` = stdin) | URL list file, one per line; no line-count cap |
 | `--concurrency` | int (default 8) | Max parallel scrapes |
-| `--format` | `jsonl\|json` (default jsonl) | Output shape |
+| `--out` | path (default stdout) | Output path |
+| `--format` | `jsonl\|json` (default jsonl), or `jsonl\|json\|csv\|sqlite` with `--schema`/`--vertical` | Output shape (csv/sqlite need records) |
+| `--schema` | file path or library name | Extract records instead of markdown (see `magpie schema`) |
+| `--vertical` | `auto` or a name | Zero-LLM typed extractor instead of the LLM (explicit ignores `--schema`) |
 | `--render` | `auto\|static\|browser` | Fetch mode for all URLs |
-| `--browser` | `chrome\|firefox\|random` | TLS-impersonating fingerprint |
-| `--profile` | `default\|chrome\|firefox` | Request header bundle |
+| `--browser` | fingerprint (see scrape) | TLS-impersonating fingerprint |
+| `--profile` | `default\|chrome\|firefox\|safari\|edge\|ios\|chrome_android` | Request header bundle (same set as scrape's `--header-profile`) |
 | `--cookies` | `"a=b; c=d"` | Raw Cookie header value |
+| `--header` | `"Name: value"` (repeatable) | Raw request header; wins over profile defaults |
+| `--as` | profile name | Saved credential profile; explicit `--cookies`/`--header` win field-by-field |
 | `--lang` | e.g. `fr-CA,fr;q=0.9` | Accept-Language header value |
+| `--cdp-url` | `ws://`, `wss://`, `http(s)://` endpoint | Remote browser over CDP |
+| `--provider` / `--model` | see [Providers](#providers) | LLM provider + model for `--schema` |
 | `--include` / `--exclude` | CSS selectors | Scope every page the same way |
 | `--only-main-content` | flag | Main-content only |
 
@@ -607,6 +622,11 @@ cat stores.txt | magpie crawl --seeds-file - --corpus --max-pages 20000
 | `--ignore-robots` | flag | Fetch despite robots.txt (prints a warning) |
 | `--browser` | fingerprint (see scrape) | TLS impersonation for all fetches |
 | `--lang` | e.g. `fr-CA,fr;q=0.9` | Accept-Language header value for all fetches |
+| `--vertical` | `auto` or a name | Zero-LLM typed extractor for every page (replaces the selector path; an explicit vertical that does not match the seed exits 2 before any fetch; keyless) |
+| `--render` | `auto\|static\|browser` | Page fetch mode: `browser` forces the browser for every page, `static` forbids escalation |
+| `--cookies` / `--header` / `--as` | see scrape | Credentials riding every page fetch (static and browser), with the saved-profile precedence |
+| `--cdp-url` | `ws://`, `wss://`, `http(s)://` endpoint | Remote browser for the browser path |
+| `--action` / `--actions` | DSL line / file (see [Actions DSL](#actions-dsl--drive-the-browser-before-capture)) | Browser actions for every page — forces the browser path; `paginate`/`scroll-until-stable` snapshots feed the list extraction |
 | `--status` | `run_id` | Print a run's status row + `pending/inflight/done/errors` counts instead of crawling (unknown id exits 4) |
 | `--provider` / `--model` | see [Providers](#providers) | LLM provider + model |
 | `--exporter-cmd` | program | Pipe each record as JSONL to its stdin, in addition to `--out` |

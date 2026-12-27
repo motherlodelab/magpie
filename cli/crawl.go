@@ -34,6 +34,10 @@ func newCrawlCmd() *cobra.Command {
 	var include, exclude []string
 	var allowSubdomains, noSitemap, sitemapOnly, autoThrottle bool
 	var browser, lang string
+	var verticalName, cookies, asProfile, cdpURL, render string
+	var headers []string
+	var actionLines []string
+	var actionsFile string
 	var corpus bool
 	var chunk bool
 	var chunkTokens, chunkOverlap int
@@ -82,6 +86,8 @@ func newCrawlCmd() *cobra.Command {
 				AllowSubdomains: allowSubdomains, NoSitemap: noSitemap, Browser: browser,
 				Lang: lang, Corpus: corpus, SitemapOnly: sitemapOnly, AutoThrottle: autoThrottle,
 				Chunk: chunk, ChunkTokens: chunkTokens, ChunkOverlap: chunkOverlap,
+				Vertical: verticalName, Cookies: cookies, Headers: headers, AsProfile: asProfile, CDP: cdpURL, Render: render,
+				Actions: actionLines, ActionsFile: actionsFile,
 			})
 		},
 	}
@@ -106,6 +112,14 @@ func newCrawlCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&autoThrottle, "auto-throttle", false, "adaptive per-host pacing: back off ×2 on 429/5xx, decay on success (static path only)")
 	cmd.Flags().StringVar(&browser, "browser", "", "TLS-impersonating browser fingerprint: "+fetch.BrowserHelp)
 	cmd.Flags().StringVar(&lang, "lang", "", "Accept-Language header value, e.g. fr-CA,fr;q=0.9 (no control characters)")
+	cmd.Flags().StringVar(&verticalName, "vertical", "", "zero-LLM typed extractor for every page: auto or a name (`magpie vertical --list`); replaces the selector path")
+	cmd.Flags().StringVar(&render, "render", "", "auto|static|browser page fetches: browser forces the browser path for every page; static forbids escalation; any --action implies browser")
+	cmd.Flags().StringVar(&cookies, "cookies", "", "raw Cookie header value, e.g. \"a=b; c=d\"")
+	cmd.Flags().StringSliceVar(&headers, "header", nil, "raw request header, repeatable: \"Name: value\" (no control characters; wins over profile defaults)")
+	cmd.Flags().StringVar(&asProfile, "as", "", "use a saved credential profile (magpie profile save); explicit --cookies/--header win field-by-field")
+	cmd.Flags().StringVar(&cdpURL, "cdp-url", "", "remote browser CDP endpoint (ws://, wss://, http(s)://); overrides MAGPIE_CDP_URL — never launches a local browser")
+	cmd.Flags().StringSliceVar(&actionLines, "action", nil, "browser action line, repeatable: "+fetch.ActionVerbsHelp)
+	cmd.Flags().StringVar(&actionsFile, "actions", "", "action file: one action per line, # comments, rest-of-line args need no quoting")
 	cmd.Flags().StringVar(&status, "status", "", "print a run's status row + pending/inflight/done/errors counts instead of crawling")
 	cmd.Flags().StringVar(&seedsFile, "seeds-file", "", "store URL list file: one absolute http(s) URL per line, '-' = stdin; replaces the <url> argument (mutually exclusive); no line-count cap (--max-pages is the global budget across seeds); on --resume, read only so the multi-seed budget warning stays active (seeds are never re-fetched)")
 	cmd.Flags().Float64Var(&rate, "rate", 1, "per-host requests/sec")
@@ -148,6 +162,15 @@ type crawlCLIOptions struct {
 	Chunk        bool
 	ChunkTokens  int
 	ChunkOverlap int
+	// F-11 parity: vertical dispatch, credential profile, browser inputs.
+	Vertical    string
+	Cookies     string
+	Headers     []string
+	AsProfile   string
+	CDP         string
+	Render      string
+	Actions     []string
+	ActionsFile string
 }
 
 // runCrawlStatus is the CLI twin of the MCP crawl_site run_id poll: the
@@ -309,27 +332,50 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 	if o.Model != "" {
 		model = o.Model
 	}
-	// Corpus mode is keyless: no schema load, no provider/API-key resolution,
-	// no extractor wiring — Run gets Extractor/Propose nil and never calls them.
+	// Action file lines run first, then inline --action lines in flag
+	// order (scrape's proxy-file precedent for the file format).
+	var actions []string
+	if o.ActionsFile != "" {
+		lines, err := readActionLines(o.ActionsFile)
+		if err != nil {
+			return err
+		}
+		actions = append(actions, lines...)
+	}
+	actions = append(actions, o.Actions...)
+	// The saved-profile override: explicit --cookies/--header win field-by-field.
+	cookies, headers, perr := resolveProfile(o.AsProfile, o.Cookies, o.Headers)
+	if perr != nil {
+		return fail(2, "%v", perr)
+	}
+	// Pre-I/O, ONE validation site (scrape owns the switches): fingerprint,
+	// lang, vertical, actions, headers, CDP, render — exit 2, never a fetch.
+	if err := scrape.ValidateOptions(scrape.Options{Browser: o.Browser, Lang: o.Lang, Vertical: o.Vertical, Render: o.Render,
+		Actions: actions, Headers: headers, CDP: o.CDP}); err != nil {
+		return err
+	}
+	// Corpus mode and an explicit --vertical are keyless: no provider/API-key
+	// resolution, no extractor wiring — Run never calls the extractor (a
+	// typed extractor replaces the LLM for every page). "auto" still needs
+	// the key: a page no vertical claims falls back to the LLM.
+	keyless := o.Corpus || (o.Vertical != "" && o.Vertical != "auto")
 	var key string
 	var sch *extract.Schema
 	if !o.Corpus {
-		key = cfg.APIKey(provider)
-		if err := preflightProviderAuth(provider, key); err != nil {
-			return err
-		}
 		var lerr error
 		sch, lerr = loadSchemaRef(cfg.Schema)
 		if lerr != nil {
 			return lerr
 		}
 	}
+	if !keyless {
+		key = cfg.APIKey(provider)
+		if err := preflightProviderAuth(provider, key); err != nil {
+			return err
+		}
+	}
 	if o.ExporterCmd != "" {
 		cfg.ExporterCmd = o.ExporterCmd
-	}
-	// Pre-I/O: an unknown fingerprint or bad lang must exit 2, never burn a fetch.
-	if err := scrape.ValidateOptions(scrape.Options{Browser: o.Browser, Lang: o.Lang}); err != nil {
-		return err
 	}
 	if o.IgnoreRobots {
 		fmt.Fprintln(os.Stderr, "WARNING: --ignore-robots set; fetching despite robots.txt")
@@ -348,7 +394,7 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 	}
 	var ex extract.Extractor
 	var propose selector.ProposeFunc
-	if !o.Corpus {
+	if !keyless {
 		ex, propose, err = wireExtractor(provider, key, model, sch, db, runID, cfg.MaxCost)
 		if err != nil {
 			return err
@@ -385,6 +431,7 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 		Resume: resuming, ResumeID: o.Resume, IgnoreRobots: o.IgnoreRobots,
 		Browser: o.Browser, Lang: o.Lang, Corpus: o.Corpus,
 		Chunk: o.Chunk, ChunkTokens: o.ChunkTokens, ChunkOverlap: o.ChunkOverlap,
+		Vertical: o.Vertical, Cookies: cookies, Headers: headers, CDP: o.CDP, Render: o.Render, Actions: actions,
 		Provider: provider, Model: model, MaxCost: cfg.MaxCost,
 		DB: db, Extractor: ex, Propose: propose, OnRecord: onRecord,
 	})

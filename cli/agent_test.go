@@ -25,18 +25,20 @@ func TestBatch_MixedExit0(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("jsonl lines = %d, want 2:\n%s", len(lines), stdout)
 	}
-	var r0, r1 map[string]any
-	if err := json.Unmarshal([]byte(lines[0]), &r0); err != nil {
-		t.Fatalf("line 0 not JSON: %v", err)
+	// Streaming prints in completion order (H1-T05) — find records by URL.
+	byURL := map[string]map[string]any{}
+	for i, ln := range lines {
+		var r map[string]any
+		if err := json.Unmarshal([]byte(ln), &r); err != nil {
+			t.Fatalf("line %d not JSON: %v", i, err)
+		}
+		byURL[r["url"].(string)] = r //nolint:forcetypeassert // every item carries its url
 	}
-	if r0["ok"] != true || r0["markdown"] == nil {
-		t.Errorf("record 0 = %v, want ok:true + markdown", r0)
+	if r := byURL["file://"+abs]; r["ok"] != true || r["markdown"] == nil {
+		t.Errorf("article record = %v, want ok:true + markdown", r)
 	}
-	if err := json.Unmarshal([]byte(lines[1]), &r1); err != nil {
-		t.Fatalf("line 1 not JSON: %v", err)
-	}
-	if r1["ok"] != false || r1["error"] == nil {
-		t.Errorf("record 1 = %v, want ok:false + error", r1)
+	if r := byURL["file:///nonexistent-batch-probe.html"]; r["ok"] != false || r["error"] == nil {
+		t.Errorf("missing-file record = %v, want ok:false + error", r)
 	}
 }
 
@@ -62,12 +64,18 @@ func TestBatch_FileAndLimits(t *testing.T) {
 		t.Errorf("results = %d, want 2 (blank line skipped)", len(doc.Results))
 	}
 
+	// H1-T05: the CLI streams — no URL cap (the MCP path keeps 100).
 	var urls []string
 	for i := 0; i < 101; i++ {
 		urls = append(urls, "file:///x.html")
 	}
-	if err := runBatch(t.Context(), urls, batchOptions{Format: "jsonl", Concurrency: 2}); codeOf(err) != 2 {
-		t.Errorf("101 URLs exit = %d, want 2 (err=%v)", codeOf(err), err)
+	stdout101, _ := captureOutput(t, func() {
+		if err := runBatch(t.Context(), urls, batchOptions{Format: "jsonl", Concurrency: 2}); codeOf(err) != 0 {
+			t.Errorf("101 URLs exit = %d, want 0 (streaming, no cap; err=%v)", codeOf(err), err)
+		}
+	})
+	if n := len(strings.Split(strings.TrimSpace(stdout101), "\n")); n != 101 {
+		t.Errorf("101 URLs printed %d lines, want 101", n)
 	}
 	if err := runBatch(t.Context(), []string{"file:///x.html"}, batchOptions{Format: "jsonl", Concurrency: 0}); codeOf(err) != 2 {
 		t.Errorf("concurrency 0 exit = %d, want 2 (err=%v)", codeOf(err), err)

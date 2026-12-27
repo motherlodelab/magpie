@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/motherlodelab/magpie/clean"
+	"github.com/motherlodelab/magpie/extract"
 
 	"golang.org/x/sync/errgroup"
 )
@@ -16,8 +17,8 @@ const MaxBatchURLs = 100
 // DefaultBatchConcurrency matches crawl's --concurrency default.
 const DefaultBatchConcurrency = 8
 
-// BatchOptions configures a batch scrape: markdown-only runs sharing one
-// scope/profile, bounded by Concurrency.
+// BatchOptions configures a batch scrape: every run shares one
+// scope/profile/extraction config, bounded by Concurrency.
 type BatchOptions struct {
 	Concurrency int
 	Render      string
@@ -26,6 +27,17 @@ type BatchOptions struct {
 	Cookies     string
 	Lang        string // verbatim Accept-Language override
 	Scope       clean.Scope
+	// Schema extracts records instead of markdown-only (nil = off);
+	// Vertical selects a zero-LLM extractor (explicit ignores Schema).
+	Schema   *extract.Schema
+	Vertical string
+	Headers  []string
+	CDP      string
+	// Provider/Model/MaxCost ride extraction runs (markdown-only ones
+	// never build an extractor, so "" is fine there).
+	Provider string
+	Model    string
+	MaxCost  float64
 }
 
 // BatchItem is one per-URL record: errors are data (ok:false + error
@@ -36,6 +48,10 @@ type BatchItem struct {
 	Title    string `json:"title,omitempty"`
 	Markdown string `json:"markdown,omitempty"`
 	Error    string `json:"error,omitempty"`
+	// Extracted (scalar schema / vertical) and Records (list schema) ride
+	// extraction runs; absent on markdown-only ones.
+	Extracted map[string]any   `json:"extracted,omitempty"`
+	Records   []map[string]any `json:"records,omitempty"`
 }
 
 // Batch scrapes every URL with a bounded errgroup fan-out over Run (nil
@@ -53,17 +69,45 @@ func Batch(ctx context.Context, d Deps, urls []string, o BatchOptions) ([]BatchI
 	g.SetLimit(o.Concurrency)
 	for i, u := range urls {
 		g.Go(func() error {
-			res, err := Run(ctx, d, u, Options{
-				Render: o.Render, Profile: o.Profile, Browser: o.Browser, Cookies: o.Cookies, Lang: o.Lang, Scope: o.Scope,
-			})
-			if err != nil {
-				out[i] = BatchItem{URL: u, Error: err.Error()}
-				return nil
-			}
-			out[i] = BatchItem{URL: u, OK: true, Title: res.Title, Markdown: res.Markdown}
+			item := runOne(ctx, d, u, o)
+			out[i] = item
 			return nil
 		})
 	}
 	_ = g.Wait() //nolint:errcheck // item errors are data in out[i]; Wait only reports group misuse
 	return out, nil
+}
+
+// BatchStream is Batch without the cap or the collect step: every finished
+// URL reaches sink at once (completion order, from the worker goroutines —
+// sink must be safe for concurrent use), so a 10k-URL file never holds
+// its results in RAM. The CLI streams through it; the MCP tool stays on
+// the capped, input-ordered Batch.
+func BatchStream(ctx context.Context, d Deps, urls []string, o BatchOptions, sink func(BatchItem)) error {
+	if o.Concurrency <= 0 {
+		return fmt.Errorf("scrape: batch concurrency %d must be positive", o.Concurrency)
+	}
+	var g errgroup.Group
+	g.SetLimit(o.Concurrency)
+	for _, u := range urls {
+		g.Go(func() error {
+			sink(runOne(ctx, d, u, o))
+			return nil // item errors are data
+		})
+	}
+	return g.Wait()
+}
+
+// runOne is one batch item: Run under the shared options, the outcome
+// mapped to the item shape.
+func runOne(ctx context.Context, d Deps, u string, o BatchOptions) BatchItem {
+	res, err := Run(ctx, d, u, Options{
+		Render: o.Render, Profile: o.Profile, Browser: o.Browser, Cookies: o.Cookies, Lang: o.Lang, Scope: o.Scope,
+		Schema: o.Schema, Vertical: o.Vertical, Headers: o.Headers, CDP: o.CDP,
+		Provider: o.Provider, Model: o.Model, MaxCost: o.MaxCost,
+	})
+	if err != nil {
+		return BatchItem{URL: u, Error: err.Error()}
+	}
+	return BatchItem{URL: u, OK: true, Title: res.Title, Markdown: res.Markdown, Extracted: res.Record, Records: res.Records}
 }

@@ -235,11 +235,14 @@ func TestScrapeBadFormat(t *testing.T) {
 	testEnv(t, "cache.db")
 	abs := mustAbs(t, "../testdata/clean/article.html")
 	err := runScrape(t.Context(), "file://"+abs, scrapeOptions{Format: "csv", Render: "static"})
-	if codeOf(err) == 0 {
-		t.Fatal("expected non-zero exit for csv")
+	if codeOf(err) != 2 {
+		t.Fatalf("exit = %d (err=%v), want 2 for csv", codeOf(err), err)
 	}
-	if !strings.Contains(err.Error(), "not supported") {
-		t.Errorf("error = %v, want 'not supported'", err)
+	// The format set is unchanged (json|jsonl); only the stale "Phase 1"
+	// wording is gone (H1-T05).
+	const want = `format "csv" must be json|jsonl`
+	if !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "Phase 1") {
+		t.Errorf("error = %v, want %q", err, want)
 	}
 }
 
