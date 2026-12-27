@@ -6,11 +6,15 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/jobs"
+	"github.com/motherlodelab/magpie/research"
+	"github.com/motherlodelab/magpie/scrape"
 	"github.com/motherlodelab/magpie/store"
 )
 
@@ -345,5 +349,171 @@ func TestJobs_Validation(t *testing.T) {
 	var j Job
 	if err := json.Unmarshal([]byte(body), &j); err != nil || j.Status != "completed" || f.blocked.Load() == 0 {
 		t.Errorf("seeds + ignore_robots = %s (blocked fetched %d)", body, f.blocked.Load())
+	}
+}
+
+// --- research (API.8) -------------------------------------------------------
+
+// researchLLM is every model in a research run: a one-angle plan for the
+// plan/replan tasks, a short markdown for the writer, {} for the rest —
+// enough for the loop to complete against an empty SERP.
+type researchLLM struct{}
+
+func (researchLLM) Name() string { return "research-fake" }
+func (researchLLM) Extract(_ context.Context, in extract.ExtractInput) (extract.ExtractResult, error) {
+	task, _, _ := strings.Cut(in.PromptExtra, "\n")
+	var raw = `{}`
+	if strings.HasPrefix(task, "TASK: plan") || strings.HasPrefix(task, "TASK: replan") {
+		raw = `{"brief":"b","angles":[{"question":"What is it?","queries":["widget"]}]}`
+	}
+	return extract.ExtractResult{Raw: json.RawMessage(raw), Record: map[string]any{}, Provider: "fake", Model: "fake-1", Attempts: 1}, nil
+}
+func (researchLLM) PromptText(_ context.Context, system, _ string) (string, extract.TokenUsage, error) {
+	if strings.HasPrefix(system, "TASK: write") {
+		return "# Report\n\nNothing found.\n", extract.TokenUsage{USDEstimate: 0.001}, nil
+	}
+	return "{}", extract.TokenUsage{}, nil
+}
+
+// researchServer: a Server whose pipeline uses researchLLM, with a searxng
+// fixture that returns nothing — after `gate` is released, so a test can
+// attach its event stream while the run is in flight.
+func researchServer(t *testing.T) (*Server, *httptest.Server, chan struct{}) {
+	t.Helper()
+	db, err := store.Open(filepath.Join(t.TempDir(), "api.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := make(chan struct{})
+	release := func() {
+		select {
+		case <-gate:
+		default:
+			close(gate)
+		}
+	}
+	t.Cleanup(release)
+	searx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		<-gate
+		_, _ = w.Write([]byte(`{"results":[]}`)) //nolint:errcheck // fixture
+	}))
+	t.Cleanup(searx.Close)
+	t.Setenv("MAGPIE_SEARXNG_URL", searx.URL)
+	reg := mustRegistry(t, db, 1)
+	deps := scrape.Deps{DB: db, ExtractorFor: func(_, _, _ string, _ *extract.Schema, _ string) (extract.Extractor, error) {
+		return researchLLM{}, nil
+	}, APIKeyFor: func(string) string { return "k" }}
+	s := New(Deps{DB: db, ScrapeDeps: deps, Jobs: reg, DefaultProvider: "openai", Version: "test"})
+	mux := http.NewServeMux()
+	s.Mount(mux, passGuard)
+	ts := httptest.NewServer(mux)
+	t.Cleanup(func() {
+		ts.Close()
+		if err := db.Close(); err != nil {
+			t.Errorf("close db: %v", err)
+		}
+	})
+	return s, ts, gate
+}
+
+const researchReq = `{"question":"What is a widget?","options":{"provider":"openai","model":"fake-1","max_cost_usd":1,"effort":"quick","search":["searxng"]}}`
+
+func TestJobs_Research(t *testing.T) {
+	s, ts, gate := researchServer(t)
+	code, body, hdr := post(t, ts, "/api/v1/research", researchReq)
+	if code != http.StatusAccepted {
+		t.Fatalf("status = %d %s", code, body)
+	}
+	assertResponse(t, s, http.MethodPost, "/api/v1/research", code, []byte(body))
+	var acc JobAccepted
+	if err := json.Unmarshal([]byte(body), &acc); err != nil {
+		t.Fatal(body)
+	}
+	if acc.ID == "" || acc.Status != "queued" || hdr.Get("Location") != acc.StatusURL {
+		t.Errorf("accepted = %s Location=%q", body, hdr.Get("Location"))
+	}
+	// Attach while the run is held at its first search: the plan frame is
+	// already in the ring, the rest arrives live.
+	rd, _ := openSSE(t, ts.URL, acc.EventsURL)
+	close(gate)
+	j := pollJob(t, ts, acc.ID, "completed")
+	if j.Kind != "research" || j.RunID == "" || j.Error != "" || j.ExitCode != 0 {
+		t.Errorf("completed research job = %+v", j)
+	}
+	rep, ok := j.Result.(map[string]any)
+	if !ok || rep["Status"] != "done" || rep["RunID"] != j.RunID || rep["Markdown"] == "" {
+		t.Errorf("result = %s, want the research.Report (Status done, RunID, Markdown)", body)
+	}
+	// The research loop's activity lines ride research_event frames.
+	frames := readSSE(t, rd, true, 100)
+	var stages []string
+	for _, fr := range frames {
+		if fr.event == evResearch {
+			st := fr.data["stage"].(string) //nolint:forcetypeassert // the frame's shape is under test
+			stages = append(stages, st)
+			if _, ok := fr.data["spent_usd"].(float64); !ok {
+				t.Errorf("research_event %s lacks spent_usd: %v", st, fr.data)
+			}
+		}
+	}
+	if len(stages) < 3 || stages[0] != "plan" || stages[len(stages)-1] != "done" {
+		t.Errorf("research_event stages = %v, want plan … done", stages)
+	}
+	if names := sseNames(frames); names[len(names)-1] != evDone {
+		t.Errorf("stream ended with %v, want done", names[len(names)-1:])
+	}
+}
+
+func TestJobs_Research_Validation(t *testing.T) {
+	s, ts, _ := researchServer(t)
+	for _, tc := range []struct{ name, body, text string }{
+		{"negative cap", strings.Replace(researchReq, `"max_cost_usd":1`, `"max_cost_usd":-1`, 1), "max_cost_usd"},
+		{"no question", `{"question":"  ","options":{"provider":"openai","model":"m","max_cost_usd":1}}`, "question"},
+		{"bad effort", strings.Replace(researchReq, `"effort":"quick"`, `"effort":"huge"`, 1), "effort"},
+		{"unknown provider", strings.Replace(researchReq, `"provider":"openai"`, `"provider":"nope"`, 1), "provider"},
+	} {
+		code, body, _ := post(t, ts, "/api/v1/research", tc.body)
+		if code != http.StatusBadRequest || !strings.Contains(body, `"validation"`) || !strings.Contains(body, tc.text) {
+			t.Errorf("%s = %d %s, want 400 validation naming %q", tc.name, code, body, tc.text)
+		}
+		assertResponse(t, s, http.MethodPost, "/api/v1/research", code, []byte(body))
+	}
+	// Nothing was inserted for the rejected requests.
+	if all, err := s.deps.Jobs.List(0, ""); err != nil || len(all) != 0 {
+		t.Errorf("rejected research requests left %d rows (%v)", len(all), err)
+	}
+	// Defaults: an absent cap takes the server's; provider/model default to the server's.
+	s2, ts2, gate := researchServer(t)
+	code, body, _ := post(t, ts2, "/api/v1/research", `{"question":"q","options":{"effort":"quick","search":["searxng"]}}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("defaults = %d %s", code, body)
+	}
+	var acc JobAccepted
+	if err := json.Unmarshal([]byte(body), &acc); err != nil {
+		t.Fatal(body)
+	}
+	close(gate)
+	if j := pollJob(t, ts2, acc.ID, "completed"); j.Error != "" {
+		t.Errorf("defaulted research = %+v", j)
+	}
+	_ = s2
+}
+
+// A report over the 4 MiB result cap is not stored whole — the job keeps
+// its run_id so the report stays reachable through the research tables.
+func TestJobs_Research_ResultCap(t *testing.T) {
+	t.Parallel()
+	small := research.Report{RunID: "r", Status: "done", Markdown: "ok"}
+	if _, err := researchResult(small); err != nil {
+		t.Fatalf("a small report must be stored whole: %v", err)
+	}
+	big := research.Report{RunID: "r", Status: "done", Markdown: strings.Repeat("a", MaxBodyBytes+1)}
+	got, err := researchResult(big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(got) //nolint:errcheck // a flat struct
+	if len(b) > 200 || !strings.Contains(string(b), `"run_id":"r"`) {
+		t.Errorf("oversized report stored as %d bytes: %s", len(b), b)
 	}
 }

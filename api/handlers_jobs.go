@@ -15,12 +15,14 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/motherlodelab/magpie/crawl"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/jobs"
+	"github.com/motherlodelab/magpie/research"
 	"github.com/motherlodelab/magpie/scrape"
 	"github.com/motherlodelab/magpie/store"
 )
@@ -337,4 +339,83 @@ func (s *Server) handleRunRecords(w http.ResponseWriter, r *http.Request) {
 		page.Records = append(page.Records, RecordOut{URL: row.URL, Record: rec, TS: row.TS})
 	}
 	writeJSON(w, r, http.StatusOK, page)
+}
+
+// handleResearch is POST /api/v1/research: validate (Normalized is the
+// one research validator), default the operator context from the server,
+// submit. The plan always runs — nothing prompts over HTTP.
+func (s *Server) handleResearch(w http.ResponseWriter, r *http.Request) {
+	var req ResearchRequest
+	if err := readJSON(w, r, true, &req); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	if strings.TrimSpace(req.Question) == "" {
+		writeError(w, r, validation(errors.New("research: question: required")))
+		return
+	}
+	opts := req.Options
+	if opts.Provider == "" {
+		opts.Provider = s.deps.DefaultProvider
+	}
+	if opts.Model == "" {
+		opts.Model = s.deps.DefaultModel
+	}
+	if opts.MaxCostUSD == 0 {
+		opts.MaxCostUSD = s.deps.MaxCost
+		if opts.MaxCostUSD == 0 {
+			opts.MaxCostUSD = research.DefaultMaxCostUSD
+		}
+	}
+	norm, err := opts.Normalized()
+	if err != nil {
+		writeError(w, r, validation(err))
+		return
+	}
+	job, err := s.submit(r, "research", req, func(ctx context.Context, j store.Job) (any, error) {
+		return s.runResearchJob(ctx, j, req.Question, norm)
+	})
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	acc := acceptedFor(job)
+	w.Header().Set("Location", acc.StatusURL)
+	writeJSON(w, r, http.StatusAccepted, acc)
+}
+
+// runResearchJob runs one research job; the loop's activity lines feed the
+// bus as research_event frames. A stopped run on a cancelled context is
+// the registry's call (cancelled/interrupted), not a completed report.
+func (s *Server) runResearchJob(ctx context.Context, job store.Job, question string, opts research.Options) (any, error) {
+	rep, err := research.Run(ctx, s.deps.ScrapeDeps, research.Job{
+		RunID: job.RunID, Question: question, Options: opts, // Approve nil: run the draft
+		OnEvent: func(ev research.Event) {
+			s.bus.publish(job.ID, event{evResearch, ResearchEvent{Stage: ev.Stage, Detail: ev.Detail, URL: ev.URL, Issue: ev.Issue,
+				Session: ev.Session, SpentUSD: ev.SpentUSD, CapUSD: ev.CapUSD, Facts: ev.Facts, Usable: ev.Usable}})
+		},
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return failureResult{ExitCode: scrape.ExitCode(err)}, err
+	}
+	return researchResult(rep)
+}
+
+// researchResult is what a completed research job persists: the report
+// whole when it fits the result cap, otherwise a run_id summary — the
+// report stays reachable through the research tables.
+// ponytail: a result-by-reference (a file under the cache dir) is the
+// next step if reports routinely exceed 4 MiB.
+func researchResult(rep research.Report) (any, error) {
+	raw, err := json.Marshal(rep)
+	if err != nil {
+		return nil, fmt.Errorf("api: research report: %w", err)
+	}
+	if len(raw) <= MaxBodyBytes {
+		return rep, nil
+	}
+	return researchSummary{RunID: rep.RunID, Status: rep.Status, SpentUSD: rep.SpentUSD}, nil
 }

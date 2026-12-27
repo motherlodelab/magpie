@@ -8,6 +8,7 @@ package api
 import (
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
+	"github.com/motherlodelab/magpie/research"
 	"github.com/motherlodelab/magpie/scrape"
 )
 
@@ -294,4 +295,22 @@ type RecordsPage struct {
 	Limit   int         `json:"limit" jsonschema:"the effective page size (≤ 1000)"`
 	Total   int         `json:"total"`
 	Records []RecordOut `json:"records"`
+}
+
+// --- research (async) ---
+
+// ResearchRequest is POST /api/v1/research. Options.provider, model and
+// max_cost_usd default to the server's when empty; a negative cap is a
+// validation error. The plan always runs (nothing prompts).
+type ResearchRequest struct {
+	Question string           `json:"question" jsonschema:"the research question (≤ 2000 characters)"`
+	Options  research.Options `json:"options" jsonschema:"provider, model, judge_provider, judge_model, max_cost_usd, max_tool_calls, effort (quick|standard|deep), sources{allow[],deny[],prefer[]}, search[]"`
+}
+
+// researchSummary is what an oversized report leaves on the job: the
+// report stays reachable through its run_id.
+type researchSummary struct {
+	RunID    string  `json:"run_id"`
+	Status   string  `json:"status"`
+	SpentUSD float64 `json:"spent_usd"`
 }

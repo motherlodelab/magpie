@@ -180,6 +180,7 @@ func (s *Server) routes() []Route {
 		typedRoute[NoBody, Job](Route{Method: http.MethodGet, Path: "/api/v1/runs/{id}", Summary: "One job: status, cancel flag, live run stats, result or error", Handle: s.handleRunGet}),
 		{Method: http.MethodGet, Path: "/api/v1/runs/{id}/events", ContentType: "text/event-stream", Summary: "Server-Sent Events for a job: progress, record, done|error frames; ': ping' every 15 s", Handle: s.handleRunEvents},
 		responds[RecordsPage](Route{Method: http.MethodGet, Path: "/api/v1/runs/{id}/records", Summary: "A stable offset/limit page of a crawl job's records (limit ≤ 1000)", ContentType: "application/json", Handle: s.handleRunRecords}, http.StatusOK),
+		primaryStatus(typedRoute[ResearchRequest, JobAccepted](Route{Method: http.MethodPost, Path: "/api/v1/research", Summary: "Deep research in the background: plan, search, read, verify every quote, write a cited report (capped by max_cost_usd); result is the report", Handle: s.handleResearch}), http.StatusAccepted),
 	}
 }
 
