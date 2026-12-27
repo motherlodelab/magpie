@@ -706,6 +706,84 @@ run"; once the run is under way, **Ctrl-C once** writes from what's
 verified and **twice** stops (exit 1, facts kept in the run). Exit codes:
 2 bad flags, 6 the write itself would pass the cap, 7 missing key.
 
+#### `magpie run <recipe.yaml>` — recipes: a saved run, replayable
+
+A **recipe** is a small, versioned YAML file that names one of the five
+commands (`kind:`) and one value per flag, so the run you already know can
+live in a repo and run identically in CI. Keys are the flag names in
+snake_case (`max_pages` is `--max-pages`; the repeatable `--action` and
+`--header` lines become the `actions` and `headers` lists). `magpie run`
+calls the very command the flags would — nothing downstream is re-mapped,
+so output is byte-identical and every exit code is the command's own.
+
+```yaml
+# .magpie.yaml
+version: 1
+kind: crawl
+name: docs-corpus
+description: ${SITE} docs as RAG chunks
+url: ${SITE:-https://example.com}
+corpus: true
+chunk: true
+max_pages: ${PAGES:-50}
+format: jsonl
+out: docs.jsonl
+```
+
+```bash
+magpie run .magpie.yaml                       # same bytes as the equivalent flags
+magpie run .magpie.yaml --var SITE=https://other.test --var PAGES=200
+magpie run .magpie.yaml --dry-run            # {"kind","vars","options"} — no fetch, no cache DB
+```
+
+**Variables.** A scalar value may reference `${NAME}` or `${NAME:-default}`.
+Overrides come from `--var NAME=value` (repeatable); a `vars:` block declares
+defaults (`vars: {PAGES: "50"}` — defaults are literal values, not templates).
+An undefined name and an `--var` the recipe neither references nor declares
+are both refused (`recipe: undefined variable "PAGES" …`, `recipe: --var
+PAGS is not used by this recipe`) — a typo in either direction stops the run.
+Substitution happens on scalar values only, after the document is parsed, so a
+variable can never add keys. A value is re-read as if written plain:
+`max_pages: "${N}"` is an integer.
+
+**Paths.** Input files resolve against the recipe file's directory — a
+path-like `schema` (`../schemas/p.yaml`) and `seeds_file` — so the recipe
+works from any cwd, like a Makefile; `out` resolves against the cwd you run
+from, like a compiler's output. A library-name `schema` (`schema: product`,
+see [`magpie schema`](#magpie-schema)) is never joined onto anything.
+
+**Validation.** Everything the command checks before any fetch or file is
+created runs first, with the command's own message and exit code: an unknown
+key is `recipe: <kind>: unknown field "max_pages"` (exit 2), `version: 2` is
+`recipe: unsupported version 2 (this binary supports 1)`, and a bad `format`
+or a `watch` `every` below 30 s prints exactly what the flags would. Pipeline
+failures keep their codes (robots 5, cost 6, key 7, quality 8). `--dry-run`
+runs the same checks and prints the mapped options as one JSON object.
+
+**Common keys** (every kind): `version` (**1**, required), `kind`
+(`scrape`|`crawl`|`batch`|`watch`|`research`, required), `name`,
+`description`, `vars`. The root globals stay global — `--config`,
+`--cache-db`, `--max-cost`, `--api-key`, `--proxy-file` are flags, never recipe
+keys (keys and machine-local paths don't belong in a committed file).
+
+| Kind | Keys (· = required) |
+| :-- | :-- |
+| `scrape` | `url`·, `schema`, `vertical`, `render`, `page_format`, `format` (`json`\|`jsonl`), `out`, `no_cache`, `include[]`, `exclude[]`, `only_main_content`, `header_profile`, `as`, `cookies`, `browser`, `viewport`, `lang`, `actions[]`, `capture_xhr[]`, `suggest_api`, `cdp_url`, `headers[]`, `block_assets`, `full_page`, `provider`, `model` |
+| `crawl` | `url` or `seeds_file` (exactly one), `schema` or `corpus`, `chunk`, `chunk_tokens`, `chunk_overlap`, `format` (`jsonl`\|`json`\|`csv`\|`sqlite`\|`xlsx`\|`parquet`), `out`, `max_pages`, `max_depth`, `concurrency`, `same_host`, `rate`, `ignore_robots`, `exporter_cmd`, `path_prefix`, `include[]`, `exclude[]`, `allow_subdomains`, `no_sitemap`, `sitemap_only`, `auto_throttle`, `browser`, `lang`, `vertical`, `cookies`, `headers[]`, `as`, `cdp_url`, `render`, `actions[]`, `provider`, `model` |
+| `batch` | `urls[]`·, `format` (`jsonl`\|`json`\|`csv`\|`sqlite`), `concurrency`, `out`, `render`, `profile`, `browser`, `cookies`, `lang`, `include[]`, `exclude[]`, `only_main_content`, `schema`, `vertical`, `headers[]`, `as`, `cdp_url`, `provider`, `model` |
+| `watch` | `url`·, `every`· (a duration ≥ 30 s), `webhook`, `once`, `render`, `lang` |
+| `research` | `question`·, `effort` (`quick`\|`standard`\|`deep`), `provider`, `model`, `judge_provider`, `judge_model`, `allow_domain[]`, `deny_domain[]`, `prefer_domain[]`, `search_provider[]`, `from`, `to`, `json` |
+
+A key the kind does not own is an error, never a silent ignore. Deliberately
+**not** recipe keys: scrape/crawl `--actions` (file) — a recipe inlines
+`actions`; crawl `--resume` and `--status` (operational, not a description of
+the run); batch `--file` (the recipe *is* the URL list); research `--yes`
+(implied — a recipe never prompts for its plan). Without `once`, a `watch`
+recipe loops until Ctrl-C like the CLI; scheduling is cron/systemd/GitHub
+Actions driving `once: true` (`every` is the loop interval, not a cron
+expression). `header_profile` and `as` are different flags (request header
+bundle vs saved credential profile) and keep their own names.
+
 #### `magpie serve` — serve the pipeline over MCP
 
 ```bash
