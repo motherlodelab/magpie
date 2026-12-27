@@ -147,10 +147,14 @@ type scrapeOptions struct {
 	FullPage    bool
 }
 
-func runScrape(ctx context.Context, rawURL string, o scrapeOptions) error {
+// validateScrape is scrape's pre-I/O gate: the resolved config (format
+// included), then scrape.ValidateOptions. Shared by runScrape and `magpie
+// run` (whose --dry-run stops here); it returns the config the run
+// proceeds with, so nothing is resolved twice.
+func validateScrape(o scrapeOptions) (config.Config, error) {
 	cfg, err := resolveConfig()
 	if err != nil {
-		return err
+		return config.Config{}, err
 	}
 	applyScrapeFlags(&cfg, o)
 
@@ -158,7 +162,7 @@ func runScrape(ctx context.Context, rawURL string, o scrapeOptions) error {
 		cfg.Format = "json"
 	}
 	if cfg.Format != "json" && cfg.Format != "jsonl" {
-		return fail(2, "format %q must be json|jsonl", cfg.Format)
+		return config.Config{}, fail(2, "format %q must be json|jsonl", cfg.Format)
 	}
 	// One validation site (scrape owns the switches): render, page format,
 	// browser fingerprint, vertical name, actions, lang — all pre-I/O,
@@ -171,6 +175,14 @@ func runScrape(ctx context.Context, rawURL string, o scrapeOptions) error {
 		CaptureXHR: o.CaptureXHR, CDP: o.CDP,
 		SuggestAPI: o.SuggestAPI, BlockAssets: o.BlockAssets,
 	}); err != nil {
+		return config.Config{}, err
+	}
+	return cfg, nil
+}
+
+func runScrape(ctx context.Context, rawURL string, o scrapeOptions) error {
+	cfg, err := validateScrape(o)
+	if err != nil {
 		return err
 	}
 

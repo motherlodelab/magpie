@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"time"
 
+	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/scrape"
 
 	"github.com/spf13/cobra"
@@ -52,21 +53,33 @@ type watchOptions struct {
 	Lang    string
 }
 
-func runWatch(ctx context.Context, rawURL string, o watchOptions) error {
+// validateWatch is watch's pre-I/O gate: --every (present, a duration, at
+// the floor), scrape.ValidateOptions, then the resolved config. Shared by
+// runWatch and `magpie run`; it returns the config the loop proceeds with
+// and the parsed interval, so nothing is resolved twice.
+func validateWatch(o watchOptions) (cfg config.Config, interval time.Duration, err error) {
 	if o.Every == "" {
-		return fail(2, "watch: --every is required (e.g. --every 5m)")
+		return cfg, 0, fail(2, "watch: --every is required (e.g. --every 5m)")
 	}
-	interval, err := time.ParseDuration(o.Every)
+	interval, err = time.ParseDuration(o.Every)
 	if err != nil {
-		return fail(2, "watch: --every %q is not a duration (e.g. 5m, 1h)", o.Every)
+		return cfg, 0, fail(2, "watch: --every %q is not a duration (e.g. 5m, 1h)", o.Every)
 	}
 	if interval < watchEveryFloor {
-		return fail(2, "watch: --every %s is below the %s floor", o.Every, watchEveryFloor)
+		return cfg, 0, fail(2, "watch: --every %s is below the %s floor", o.Every, watchEveryFloor)
 	}
 	if err := scrape.ValidateOptions(scrape.Options{Render: o.Render, Lang: o.Lang}); err != nil {
-		return err
+		return cfg, 0, err
 	}
-	cfg, err := resolveConfig()
+	cfg, err = resolveConfig()
+	if err != nil {
+		return cfg, 0, err
+	}
+	return cfg, interval, nil
+}
+
+func runWatch(ctx context.Context, rawURL string, o watchOptions) error {
+	cfg, interval, err := validateWatch(o)
 	if err != nil {
 		return err
 	}

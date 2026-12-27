@@ -62,6 +62,7 @@ preference:
 | `magpie vertical [--list] [<url> --name]` | Zero-LLM typed extraction |
 | `magpie shopify <store>` | Stream a Shopify store's catalog (`/products.json`, 250 per page) as product records, zero LLM; `--max-pages` caps the walk (default 50 pages, i.e. 12,500 products) |
 | `magpie schema [<vertical> \| ls \| new \| validate \| draft]` | Print a vertical's JSON Schema; manage the schema library that `--schema <name>` resolves |
+| `magpie run <recipe.yaml> [--var NAME=value] [--dry-run]` | Replay a saved run from a `.magpie.yaml` file (`kind: scrape\|crawl\|batch\|watch\|research`, one snake_case key per flag, `${VAR}` overrides); `--dry-run` validates and prints the options without fetching |
 
 Run `magpie <verb> --help` for flags (output format, selectors, schema,
 browser escalation, proxy, cookies, …).

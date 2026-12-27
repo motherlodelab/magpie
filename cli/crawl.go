@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/motherlodelab/magpie/clean"
+	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/crawl"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
@@ -276,10 +277,31 @@ func parseHTTPURL(raw string) (*url.URL, bool) {
 	return u, true
 }
 
-func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
+// crawlInputs are what runCrawl's pre-I/O gate produced — the resolved
+// config, the seeds, the merged action lines, the profile-resolved
+// cookies/headers, the provider/model/key, the loaded schema and whether
+// the run is keyless — so nothing is read or resolved twice.
+type crawlInputs struct {
+	cfg                  config.Config
+	seeds                []string
+	actions              []string
+	cookies              string
+	headers              []string
+	provider, model, key string
+	sch                  *extract.Schema
+	keyless              bool
+}
+
+// validateCrawl is crawl's pre-I/O gate, everything before the cache DB
+// opens: the corpus/schema/chunk/format/sitemap rules, the seeds file, the
+// action lines, the saved profile, scrape.ValidateOptions, the schema and
+// the provider credentials. Shared by runCrawl and `magpie run` (whose
+// --dry-run stops here — every step is local: files, env, the keyring).
+func validateCrawl(o crawlCLIOptions) (crawlInputs, error) {
+	var in crawlInputs
 	cfg, err := resolveConfig()
 	if err != nil {
-		return err
+		return in, err
 	}
 	if o.Schema != "" {
 		cfg.Schema = o.Schema
@@ -292,26 +314,26 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 	}
 	if o.Corpus {
 		if cfg.Schema != "" {
-			return fail(2, "crawl: --corpus and --schema are mutually exclusive")
+			return in, fail(2, "crawl: --corpus and --schema are mutually exclusive")
 		}
 		if err := crawl.ValidateCorpus(true, cfg.Format); err != nil {
-			return fail(2, "%v", err)
+			return in, fail(2, "%v", err)
 		}
 		cfg.Format = "jsonl"
 	} else if cfg.Schema == "" {
-		return fail(2, "crawl: --schema is required")
+		return in, fail(2, "crawl: --schema is required")
 	}
 	if err := crawl.ValidateChunk(o.Corpus, o.Chunk, o.ChunkTokens, o.ChunkOverlap); err != nil {
-		return fail(2, "%v", err)
+		return in, fail(2, "%v", err)
 	}
 	switch cfg.Format {
 	case "jsonl", "json", "csv", "sqlite", "xlsx", "parquet":
 	default:
-		return fail(2, "crawl: --format must be jsonl|json|csv|sqlite|xlsx|parquet")
+		return in, fail(2, "crawl: --format must be jsonl|json|csv|sqlite|xlsx|parquet")
 	}
 	// Pure option contradiction: fails before credential resolution.
 	if err := crawl.ValidateSitemapOnly(o.SitemapOnly, o.NoSitemap); err != nil {
-		return fail(2, "%v", err)
+		return in, fail(2, "%v", err)
 	}
 	// Multi-seed mode: the file replaces the <url> argument (Args enforces
 	// the either/or). Read and validated here, pre-I/O, like every other
@@ -321,7 +343,7 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 	if o.SeedsFile != "" {
 		var serr error
 		if seeds, serr = readSeedsFile(o.SeedsFile); serr != nil {
-			return serr
+			return in, serr
 		}
 	}
 	provider := cfg.ExtractProvider
@@ -338,7 +360,7 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 	if o.ActionsFile != "" {
 		lines, err := readActionLines(o.ActionsFile)
 		if err != nil {
-			return err
+			return in, err
 		}
 		actions = append(actions, lines...)
 	}
@@ -346,13 +368,13 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 	// The saved-profile override: explicit --cookies/--header win field-by-field.
 	cookies, headers, perr := resolveProfile(o.AsProfile, o.Cookies, o.Headers)
 	if perr != nil {
-		return fail(2, "%v", perr)
+		return in, fail(2, "%v", perr)
 	}
 	// Pre-I/O, ONE validation site (scrape owns the switches): fingerprint,
 	// lang, vertical, actions, headers, CDP, render — exit 2, never a fetch.
 	if err := scrape.ValidateOptions(scrape.Options{Browser: o.Browser, Lang: o.Lang, Vertical: o.Vertical, Render: o.Render,
 		Actions: actions, Headers: headers, CDP: o.CDP}); err != nil {
-		return err
+		return in, err
 	}
 	// Corpus mode and an explicit --vertical are keyless: no provider/API-key
 	// resolution, no extractor wiring — Run never calls the extractor (a
@@ -365,18 +387,30 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 		var lerr error
 		sch, lerr = loadSchemaRef(cfg.Schema)
 		if lerr != nil {
-			return lerr
+			return in, lerr
 		}
 	}
 	if !keyless {
 		key = cfg.APIKey(provider)
 		if err := preflightProviderAuth(provider, key); err != nil {
-			return err
+			return in, err
 		}
 	}
 	if o.ExporterCmd != "" {
 		cfg.ExporterCmd = o.ExporterCmd
 	}
+	return crawlInputs{cfg: cfg, seeds: seeds, actions: actions, cookies: cookies, headers: headers,
+		provider: provider, model: model, key: key, sch: sch, keyless: keyless}, nil
+}
+
+func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
+	in, err := validateCrawl(o)
+	if err != nil {
+		return err
+	}
+	cfg, seeds, actions, cookies, headers, provider, model, key, sch, keyless :=
+		in.cfg, in.seeds, in.actions, in.cookies, in.headers, in.provider, in.model, in.key, in.sch, in.keyless
+
 	if o.IgnoreRobots {
 		fmt.Fprintln(os.Stderr, "WARNING: --ignore-robots set; fetching despite robots.txt")
 	}

@@ -67,18 +67,33 @@ when MAGPIE_SEARXNG_URL is set); name keyed ones with --search-provider.`,
 // errDeclined is the operator's "no" at the plan prompt: exit 0, not run.
 var errDeclined = errors.New("research: plan declined")
 
-func runResearch(ctx context.Context, question string, o researchOptions) error {
+// researchInputs are what runResearch's pre-I/O gate produced — the resolved
+// config, the normalized options, the effective model and the cost cap —
+// so nothing is resolved twice.
+type researchInputs struct {
+	cfg    config.Config
+	opts   research.Options
+	model  string
+	capUSD float64
+}
+
+// validateResearch is research's pre-I/O gate: the question, the date
+// range, provider/model/judge resolution, Normalized (effort, providers,
+// the cap) and the plan-approval requirement. Shared by runResearch and
+// `magpie run` (whose --dry-run stops here; a recipe implies --yes).
+func validateResearch(question string, o researchOptions) (researchInputs, error) {
+	var in researchInputs
 	if strings.TrimSpace(question) == "" {
-		return fail(2, "research: question: required")
+		return in, fail(2, "research: question: required")
 	}
 	cfg, err := resolveConfig()
 	if err != nil {
-		return err
+		return in, err
 	}
 	from, ferr := parseDay("from", o.From)
 	to, terr := parseDay("to", o.To)
 	if err := errors.Join(ferr, terr); err != nil {
-		return fail(2, "%v", err)
+		return in, fail(2, "%v", err)
 	}
 	// Empty models take the provider's default — never another provider's
 	// configured model (summarize's --provider-without---model trap).
@@ -106,11 +121,20 @@ func runResearch(ctx context.Context, question string, o researchOptions) error 
 		Sources: research.SourcePolicy{Allow: o.Allow, Deny: o.Deny, Prefer: o.Prefer, From: from, To: to},
 	}.Normalized()
 	if err != nil {
-		return fail(2, "%v", err)
+		return in, fail(2, "%v", err)
 	}
 	if !o.Yes && !stdinIsTerminal() {
-		return fail(2, "research: --yes is required when stdin is not a terminal (the plan needs approval)")
+		return in, fail(2, "research: --yes is required when stdin is not a terminal (the plan needs approval)")
 	}
+	return researchInputs{cfg: cfg, opts: opts, model: model, capUSD: capUSD}, nil
+}
+
+func runResearch(ctx context.Context, question string, o researchOptions) error {
+	in, err := validateResearch(question, o)
+	if err != nil {
+		return err
+	}
+	cfg, opts, model, capUSD := in.cfg, in.opts, in.model, in.capUSD
 
 	est := research.EstimateRun(opts)
 	price := fmt.Sprintf("≈ $%.2f", est.USD)

@@ -697,6 +697,8 @@ magpie
 │     --transport stdio|http  (default stdio)  --addr :8080
 ├── build                     xcaddy-style custom-binary compiler
 │     --with <module@version> (repeatable)  --output <file>
+├── run <recipe.yaml>         Replay a saved run: a versioned YAML file naming one command
+│     --var NAME=value (repeatable)  --dry-run   (kind: scrape|crawl|batch|watch|research)
 ├── tui                       Interactive run form → live progress → record / markdown browser+editor
 │     --mouse=true|false       mouse click-select + wheel scroll (default true on TTY;
 │                              keyboard-first: every action has a keybinding; see plan/phase-4-tui.md)
@@ -708,6 +710,21 @@ magpie
       ├── set-key <provider>   Prompt + store in OS keyring
       └── show                 Print resolved config (keys redacted)
 ```
+
+**Recipes (F-17).** `magpie run <recipe.yaml>` replays one of `scrape`, `crawl`,
+`batch`, `watch` or `research` from a versioned, flat YAML file (`.magpie.yaml`):
+`version: 1`, `kind:`, the common `name`/`description`/`vars` keys, and one
+snake_case key per flag (`max_pages` = `--max-pages`). The leaf package
+`recipe/` parses it (unknown keys rejected per kind), substitutes
+`${NAME}` / `${NAME:-default}` on scalar values only — after parsing, before the
+typed decode, so a variable can never inject structure — and validates the
+recipe-side shape; `cli/run.go` resolves input paths against the recipe's
+directory and output against the cwd, maps the spec onto the command's own
+options, and calls the existing `run*`, so every pre-I/O rule lives once in the
+shared `validateXxx` gate and every exit code is the command's. `--dry-run`
+prints the mapped options without fetching or creating the cache DB; a research
+recipe implies `--yes`. Root globals (`--max-cost`, `--api-key`, `--proxy-file`)
+stay flags, never keys.
 
 ### 10.1 Output formats
 - **JSONL** (default for crawl): one record per line, streamable.
