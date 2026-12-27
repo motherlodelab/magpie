@@ -147,10 +147,8 @@ func newWriterTo(out io.Writer, format string, sch *extract.Schema, db *store.DB
 		w.cols = csvColumns(sch)
 		w.csvW = csv.NewWriter(w.out)
 	case "sqlite":
-		if err := db.ExecRaw(`CREATE TABLE IF NOT EXISTS records(run_id TEXT NOT NULL, url TEXT NOT NULL, record_json TEXT NOT NULL, ts TEXT NOT NULL)`); err != nil {
-			w.closeQuiet()
-			return nil, err
-		}
+		// The records table exists from store.Open (the DDL moved there with
+		// ListRecords/CountRecords); rows go in through db.InsertRecord.
 	case "xlsx":
 		w.cols = csvColumns(sch)
 		xw, err := xlsx.New(w.out, w.cols)

@@ -130,6 +130,34 @@ CREATE TABLE IF NOT EXISTS run_snapshots (
     checked_at TEXT NOT NULL,
     PRIMARY KEY (run_id, url_hash, checked_at)
 );
+
+-- jobs is the async Job Registry (serve --api, async MCP crawl_site).
+-- Additive: a store shared with an older binary never had it, and the
+-- status CHECK is the schema-level guarantee that only the six states
+-- below are ever persisted. request_json is the verbatim request (no keys
+-- ever ride a request); result_json the run's product; run_id the
+-- run_history / research_runs row the job drove, for stats and --resume.
+CREATE TABLE IF NOT EXISTS jobs (
+    id              TEXT PRIMARY KEY,
+    kind            TEXT NOT NULL,
+    status          TEXT NOT NULL CHECK(status IN ('queued','running','completed','failed','cancelled','interrupted')),
+    request_json    TEXT NOT NULL,
+    run_id          TEXT NOT NULL DEFAULT '',
+    result_json     TEXT,
+    error           TEXT,
+    cancel_requested INTEGER NOT NULL DEFAULT 0,
+    created_at      TEXT NOT NULL,
+    started_at      TEXT,
+    finished_at     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
+
+-- records holds every item an async crawl extracted ({url, record_json}),
+-- the read side of GET /runs/{id}/records. It used to be created on
+-- demand by crawl's sqlite-format writer; the statement is the same, now
+-- applied at Open so ListRecords/CountRecords have a table to read.
+CREATE TABLE IF NOT EXISTS records(run_id TEXT NOT NULL, url TEXT NOT NULL, record_json TEXT NOT NULL, ts TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_records_run ON records(run_id, ts, url);
 `
 
 // schemaVersion is bumped only by a NON-additive change (a dropped or
@@ -746,20 +774,12 @@ func (d *DB) LoadHashes(runID string) ([]string, error) {
 	return out, nil
 }
 
-// ExecRaw runs one DDL/DML statement (used for the on-demand records table).
+// ExecRaw runs one DDL/DML statement. Test and maintenance helper
+// (the desktop's suite seeds rows through it); production code uses the
+// typed methods below.
 func (d *DB) ExecRaw(stmt string) error {
 	if _, err := d.db.Exec(stmt); err != nil {
 		return fmt.Errorf("store: exec: %w", err)
-	}
-	return nil
-}
-
-// InsertRecord appends one crawl record to the on-demand records table.
-func (d *DB) InsertRecord(runID, url, recordJSON string) error {
-	_, err := d.db.Exec(`INSERT INTO records(run_id, url, record_json, ts) VALUES(?,?,?,?)`,
-		runID, url, recordJSON, time.Now().UTC().Format(time.RFC3339))
-	if err != nil {
-		return fmt.Errorf("store: insert record: %w", err)
 	}
 	return nil
 }
@@ -852,7 +872,8 @@ var tables = map[string]bool{
 	"research_runs":  true,
 	"facts":          true,
 	"run_snapshots":  true,
-	"records":        true, // created on demand by sqlite-format crawls
+	"jobs":           true, // async Job Registry (serve --api)
+	"records":        true, // crawl records behind GET /runs/{id}/records
 }
 
 // TableCount counts rows in a table (test helper).
