@@ -368,6 +368,8 @@ A6. **The `records` DDL move is the only `crawl/` touch** (`crawl/writer.go:150`
 A7. **Desktop reuse is documented, not wired**: the `loopback` package doc + one README "REST API" sentence; the desktop mux wrap is H1-T20 item (1) after the `v0.3.0` pin.
 
 A8. **Budget check at lane end**: `time go test -count=1 ./...` stays ≤ 120 s (baseline 46.9 s at `795c6c8`); the `-race` run on `api/ jobs/ store/ cli/ mcp/ scrape/ loopback/` is reported in the PR with its number.
+
+A9. **`GET /v2/crawl/{id}` carries `success:true`** (operator SDK smoke, criterion 9 — found at PR time): both official SDKs refuse the status body without it (`firecrawl-py` 4.63.0 `_parse_crawl_status_response`: `if not response_data.get("success"): raise FirecrawlError`; `@mendable/firecrawl-js` 4.61.0 `getCrawlStatus`: `!res.data?.success → throwForBadResponse`). The published `CrawlStatusResponseObj` at `fc04a1c` lists no `success` and no `additionalProperties: false`, so D8's status row gains the key additively; the response still validates against the transcribed shape; pinned by `TestCompat_CrawlStartStatusCancel` and recorded in `api/testdata/README.md`. The SDKs are the contract.
 12. **`--api` with `--transport stdio` → exit 2** (`--api` requires the HTTP transport) — operator decision (review note 17).
 13. **Tokenless `/openapi.json` on a token-required bind is accepted** — surface-only disclosure, stated in D2 — operator decision.
 14. **Scheduling recorded**: T09 stays behind T05 and T07 as the roadmap has it; only T05's `crawl.Options.Actions` is a hard dependency (T07 is latency-only) — operator decision.

@@ -372,6 +372,13 @@ func TestCompat_CrawlStartStatusCancel(t *testing.T) {
 	if st["status"] != "scraping" {
 		t.Errorf("status while running = %v", st["status"])
 	}
+	// Both official SDKs (firecrawl-py 4.63.0 `_parse_crawl_status_response`,
+	// @mendable/firecrawl-js 4.61.0 `getCrawlStatus`) refuse a status body
+	// without success:true, although the published schema omits the key —
+	// found by the operator smoke. Additive: the schema permits extra keys.
+	if ok, _ := st["success"].(bool); !ok {
+		t.Errorf("crawl status must carry success:true — both official SDKs reject the body without it: %s", body)
+	}
 	if tot, _ := st["total"].(float64); tot < 1 {
 		t.Errorf("total = %v, want ≥ 1 page", st["total"])
 	}

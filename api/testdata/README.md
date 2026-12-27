@@ -48,6 +48,18 @@ commit:
   object); its 404 and 500 carry `{error}` alone.
 - `POST /map` returns `links` at the top level (not under `data`).
 
+One fact the published schema does **not** carry, found by the operator
+SDK smoke (criterion 9): **both official SDKs refuse `GET /crawl/{id}`
+without `success:true`** — `firecrawl-py` 4.63.0
+`v2/methods/crawl.py::_parse_crawl_status_response` does
+`if not response_data.get("success"): raise FirecrawlError(...)`, and
+`@mendable/firecrawl-js` 4.61.0 `getCrawlStatus` does
+`if (res.status !== 200 || !res.data?.success) throwForBadResponse(...)`.
+`CrawlStatusResponseObj` at `fc04a1c` lists no `success` and no
+`additionalProperties: false`, so magpie emits `success:true` beside the
+documented keys (additive; the response still validates). The SDKs are the
+contract this mount exists for.
+
 One drift recorded against the plan's "confirm" markers: at this commit
 `ScrapeOptions.formats` lists only typed objects
 (`{"type":"markdown", …}`, 22 variants) — the plain-string branch the

@@ -128,6 +128,11 @@ func boolPtr(b bool) *bool { return &b }
 
 // fireCrawlStatus is CrawlStatusResponseObj's shape.
 type fireCrawlStatus struct {
+	// Success is not in the published CrawlStatusResponseObj, but both
+	// official SDKs refuse the body without it (firecrawl-py 4.63.0
+	// `_parse_crawl_status_response`, firecrawl-js 4.61.0 `getCrawlStatus`).
+	// The SDKs are the contract; the schema permits additional keys.
+	Success     bool             `json:"success"`
 	Status      string           `json:"status"`
 	Total       int              `json:"total"`
 	Completed   int              `json:"completed"`
@@ -146,7 +151,7 @@ func (s *Server) handleCompatCrawlStatus(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	out := fireCrawlStatus{
-		Status: fireCrawlStatusOf(j), CreditsUsed: 0, CreatedAt: j.CreatedAt,
+		Success: true, Status: fireCrawlStatusOf(j), CreditsUsed: 0, CreatedAt: j.CreatedAt,
 		ExpiresAt: time.Now().UTC().AddDate(100, 0, 0).Format(time.RFC3339), Data: []map[string]any{},
 	}
 	if j.RunID != "" {
