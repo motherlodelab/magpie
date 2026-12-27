@@ -84,13 +84,19 @@ func assertResponse(t *testing.T, s *Server, method, path string, status int, bo
 	t.Helper()
 	r := routeFor(t, s, method, path)
 	if status >= 200 && status < 300 {
-		if r.resp == nil {
+		for _, rd := range r.responses {
+			if rd.status == status {
+				validateJSON(t, compileComponent(t, s, rd.name), fmt.Sprintf("%s %s %d → %s", method, path, status, rd.name), body)
+				return
+			}
+		}
+		if len(r.responses) == 0 {
 			if strings.HasPrefix(contentType(r.ContentType), "application/json") {
-				t.Fatalf("%s %s answered JSON but declares no response schema", method, path)
+				t.Fatalf("%s %s answered %d JSON but declares no response schema", method, path, status)
 			}
 			return
 		}
-		validateJSON(t, compileComponent(t, s, r.respName), fmt.Sprintf("%s %s → %s", method, path, r.respName), body)
+		t.Fatalf("%s %s answered %d, which the route does not declare (declared: %v)", method, path, status, r.responses)
 		return
 	}
 	validateJSON(t, compileComponent(t, s, "Error"), fmt.Sprintf("%s %s %d → Error", method, path, status), body)

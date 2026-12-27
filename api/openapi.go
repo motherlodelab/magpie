@@ -69,33 +69,25 @@ func buildOpenAPI(routes []Route, version string) ([]byte, error) {
 			if err != nil {
 				return nil, fmt.Errorf("api: openapi: %s %s request: %w", r.Method, r.Path, err)
 			}
-			if r.reqName != "" {
-				schemas[r.reqName] = sch
-				op["requestBody"] = map[string]any{
-					"required": true,
-					"content":  map[string]any{"application/json": map[string]any{"schema": ref(r.reqName)}},
-				}
+			schemas[r.reqName] = sch
+			op["requestBody"] = map[string]any{
+				"required": true,
+				"content":  map[string]any{"application/json": map[string]any{"schema": ref(r.reqName)}},
 			}
 		}
-		ok := map[string]any{"description": "OK"}
-		if r.resp != nil {
-			sch, err := r.resp()
+		for _, rd := range r.responses {
+			sch, err := rd.schema()
 			if err != nil {
-				return nil, fmt.Errorf("api: openapi: %s %s response: %w", r.Method, r.Path, err)
+				return nil, fmt.Errorf("api: openapi: %s %s response %s: %w", r.Method, r.Path, rd.name, err)
 			}
-			schemas[r.respName] = sch
-			ok["content"] = map[string]any{contentType(r.ContentType): map[string]any{"schema": ref(r.respName)}}
-		} else {
-			ok["description"] = r.Summary
-			ok["content"] = map[string]any{contentType(r.ContentType): map[string]any{"schema": true}}
+			schemas[rd.name] = sch
+			responses[fmt.Sprint(rd.status)] = map[string]any{
+				"description": "OK",
+				"content":     map[string]any{contentType(r.ContentType): map[string]any{"schema": ref(rd.name)}},
+			}
 		}
-		responses["200"] = ok
-		if r.Accepted {
-			accepted := map[string]any{"description": "Accepted: the job runs in the background; poll status_url."}
-			if r.resp != nil {
-				accepted["content"] = map[string]any{"application/json": map[string]any{"schema": ref(r.respName)}}
-			}
-			responses["202"] = accepted
+		if len(r.responses) == 0 {
+			responses["200"] = map[string]any{"description": r.Summary, "content": map[string]any{contentType(r.ContentType): map[string]any{"schema": true}}}
 		}
 		if paths[r.Path] == nil {
 			paths[r.Path] = map[string]any{}

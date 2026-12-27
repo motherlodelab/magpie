@@ -38,6 +38,13 @@ const (
 // subtree fallback); store.ErrNoJob maps the same way.
 var errNotFound = errors.New("api: not found")
 
+// Body errors: both are 400 bad_request, exit 2 (D4's first row groups
+// decode failures with the usage errors).
+var (
+	ErrBadBody      = errors.New("api: bad request body")
+	ErrBodyTooLarge = errors.New("api: request body exceeds 4 MiB")
+)
+
 // ErrorDetail is the envelope's payload.
 type ErrorDetail struct {
 	Code     string `json:"code"`
@@ -66,6 +73,8 @@ func httpFor(err error) (status int, slug string) {
 		return http.StatusConflict, SlugConflict
 	case errors.Is(err, ErrBadBody), errors.Is(err, ErrBodyTooLarge):
 		return http.StatusBadRequest, SlugBadRequest
+	case errors.As(err, new(validationError)):
+		return http.StatusBadRequest, SlugValidation
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
 		return http.StatusGatewayTimeout, SlugTimeout
 	}
@@ -90,11 +99,35 @@ func httpFor(err error) (status int, slug string) {
 	return http.StatusInternalServerError, SlugInternal
 }
 
+// exitCodeFor is the envelope's exit_code: scrape's table, except the
+// API's own usage errors (bad body, validation) which are exit 2 like the
+// CLI's fail(2, …).
+func exitCodeFor(err error) int {
+	var ve validationError
+	switch {
+	case errors.Is(err, ErrBadBody), errors.Is(err, ErrBodyTooLarge), errors.As(err, &ve), errors.Is(err, errNotFound):
+		return 2
+	case errors.Is(err, jobs.ErrFinished):
+		return 1
+	}
+	return scrape.ExitCode(err)
+}
+
 // writeError sends the native envelope for err.
 func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	status, slug := httpFor(err)
-	writeJSON(w, r, status, ErrorBody{Error: ErrorDetail{Code: slug, Message: err.Error(), ExitCode: scrape.ExitCode(err)}})
+	writeJSON(w, r, status, ErrorBody{Error: ErrorDetail{Code: slug, Message: err.Error(), ExitCode: exitCodeFor(err)}})
 }
+
+// validationError marks a usage error from a package whose errors are
+// plain (crawl's sitemap pair): 400 validation, exit 2 — the CLI wraps
+// the same errors with fail(2, …).
+type validationError struct{ err error }
+
+func (e validationError) Error() string { return e.err.Error() }
+func (e validationError) Unwrap() error { return e.err }
+
+func validation(err error) error { return validationError{err} }
 
 // compatError is Firecrawl's failure object.
 type compatError struct {

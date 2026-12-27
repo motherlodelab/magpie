@@ -82,15 +82,17 @@ func get(t *testing.T, ts *httptest.Server, path string) (int, string, http.Head
 	return resp.StatusCode, string(b), resp.Header
 }
 
-// Every route in the table is mounted: a request to it is never the
-// mux's 404 (an empty body gets the handler's own 400, a GET its 200).
-func TestMount_EveryRouteNon404(t *testing.T) {
+// Every route in the table is mounted: a request to it never gets the
+// mux's own "404 page not found" (a bogus {id} on a run route gets the
+// API's 404 envelope instead, an empty POST body the handler's 400).
+func TestMount_EveryRouteMounted(t *testing.T) {
 	s, _, _, ts := newTestServer(t, CompatFirecrawl)
 	for _, r := range s.routes() {
 		if r.Compat {
 			continue // compat routes land with API.10
 		}
-		req, err := http.NewRequest(r.Method, ts.URL+r.Path, nil)
+		path := strings.ReplaceAll(r.Path, "{id}", "no-such-job")
+		req, err := http.NewRequest(r.Method, ts.URL+path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -101,9 +103,10 @@ func TestMount_EveryRouteNon404(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s %s: %v", r.Method, r.Path, err)
 		}
-		_ = resp.Body.Close() //nolint:errcheck // read-only
-		if resp.StatusCode == http.StatusNotFound {
-			t.Errorf("%s %s is in the table but answered 404 — not mounted?", r.Method, r.Path)
+		body, _ := io.ReadAll(resp.Body) //nolint:errcheck // read-only
+		_ = resp.Body.Close()            //nolint:errcheck // read-only
+		if resp.StatusCode == http.StatusNotFound && !strings.Contains(string(body), `"not_found"`) {
+			t.Errorf("%s %s is in the table but answered the mux's own 404 — not mounted?", r.Method, r.Path)
 		}
 	}
 }
@@ -111,8 +114,8 @@ func TestMount_EveryRouteNon404(t *testing.T) {
 func TestMount_UnknownAPIPathIsAPINotFound(t *testing.T) {
 	_, _, _, ts := newTestServer(t, "")
 	code, body, _ := get(t, ts, "/api/v1/nope")
-	if code != http.StatusNotFound || !strings.Contains(body, `"not_found"`) || !strings.Contains(body, `"exit_code":1`) {
-		t.Errorf("GET /api/v1/nope = %d %s, want 404 {not_found}", code, body)
+	if code != http.StatusNotFound || !strings.Contains(body, `"not_found"`) || !strings.Contains(body, `"exit_code":2`) {
+		t.Errorf("GET /api/v1/nope = %d %s, want 404 {not_found} exit 2", code, body)
 	}
 	// The wrong method on a mounted path is the mux's 405, with Allow.
 	code, _, hdr := get(t, ts, "/api/v1/scrape")
@@ -213,8 +216,9 @@ func TestErrors_Table(t *testing.T) {
 		{"url mismatch", fmt.Errorf("scrape: %w", vertical.ErrURLMismatch), 400, SlugValidation, 2},
 		{"private address", fmt.Errorf("fetch: %w", fetch.ErrPrivateAddress), 400, SlugValidation, 2},
 		{"list shape", fmt.Errorf("crawl: %w", extract.ErrListShape), 400, SlugValidation, 2},
-		{"bad body", fmt.Errorf("%w: unknown field \"nope\"", ErrBadBody), 400, SlugBadRequest, 1},
-		{"body too large", ErrBodyTooLarge, 400, SlugBadRequest, 1},
+		{"bad body", fmt.Errorf("%w: unknown field \"nope\"", ErrBadBody), 400, SlugBadRequest, 2},
+		{"body too large", ErrBodyTooLarge, 400, SlugBadRequest, 2},
+		{"sitemap contradiction", validation(errors.New("crawl: contradictory")), 400, SlugValidation, 2},
 		{"robots", fmt.Errorf("crawl: %w", crawl.ErrRobotsBlocked), 403, SlugRobotsBlocked, 5},
 		{"cost ceiling", fmt.Errorf("scrape: %w", crawl.ErrCostCeiling), 402, SlugCostCeiling, 6},
 		{"missing key", fmt.Errorf("scrape: %w", scrape.ErrMissingKey), 412, SlugMissingKey, 7},
@@ -232,8 +236,8 @@ func TestErrors_Table(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			status, slug := httpFor(tc.err)
-			if status != tc.wantStatus || slug != tc.wantSlug || scrape.ExitCode(tc.err) != tc.wantExit {
-				t.Errorf("httpFor(%v) = %d %s exit %d, want %d %s exit %d", tc.err, status, slug, scrape.ExitCode(tc.err), tc.wantStatus, tc.wantSlug, tc.wantExit)
+			if status != tc.wantStatus || slug != tc.wantSlug || exitCodeFor(tc.err) != tc.wantExit {
+				t.Errorf("httpFor(%v) = %d %s exit %d, want %d %s exit %d", tc.err, status, slug, exitCodeFor(tc.err), tc.wantStatus, tc.wantSlug, tc.wantExit)
 			}
 		})
 		seen[tc.wantSlug] = true

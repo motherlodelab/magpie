@@ -146,9 +146,9 @@ func TestSync_Scrape_Errors(t *testing.T) {
 		// gets one real-browser escalation (fetchURL's G.2 rule), which would
 		// launch Chrome where it is installed and differ on CI.
 		{"challenge", `{"url":"` + f.URL + `/challenge","render":"static"}`, 422, SlugChallenge, 8, "cloudflare"},
-		{"unknown field", `{"url":"` + f.URL + `/","nope":1}`, 400, SlugBadRequest, 1, "nope"},
-		{"bad json", `{`, 400, SlugBadRequest, 1, ""},
-		{"bad schema", `{"url":"` + f.URL + `/","schema":{"type":"nope"}}`, 400, SlugBadRequest, 1, "schema"},
+		{"unknown field", `{"url":"` + f.URL + `/","nope":1}`, 400, SlugBadRequest, 2, "nope"},
+		{"bad json", `{`, 400, SlugBadRequest, 2, ""},
+		{"bad schema", `{"url":"` + f.URL + `/","schema":{"type":"nope"}}`, 400, SlugBadRequest, 2, "schema"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

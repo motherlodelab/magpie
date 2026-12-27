@@ -17,6 +17,9 @@ type fixture struct {
 	*httptest.Server
 	hits    atomic.Int32
 	blocked atomic.Int32
+	// gate holds /crawl/p2 until released (close it): the 202-before-page-2
+	// and status-walk proofs. nil = never gated.
+	gate chan struct{}
 }
 
 func pageHTML(title string) string {
@@ -31,7 +34,17 @@ func pageHTML(title string) string {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
+	return newGatedFixture(t, false)
+}
+
+// newGatedFixture gates /crawl/p2 until f.gate is closed (via f.release).
+func newGatedFixture(t *testing.T, gated bool) *fixture {
+	t.Helper()
 	f := &fixture{}
+	if gated {
+		f.gate = make(chan struct{})
+		t.Cleanup(f.release)
+	}
 	mux := http.NewServeMux()
 	serve := func(body string) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {
@@ -57,6 +70,22 @@ func newFixture(t *testing.T) *fixture {
 	})
 	mux.HandleFunc("/item/a", serve(pageHTML("Item A")))
 	mux.HandleFunc("/item/b", serve(pageHTML("Item B")))
+	// A crawl tree: /crawl links to p1..p3; p2 can be held back.
+	mux.HandleFunc("/crawl", func(w http.ResponseWriter, _ *http.Request) {
+		f.hits.Add(1)
+		tree := `<!doctype html><html><head><title>Crawl</title></head><body>` +
+			`<a href="/crawl/p1">1</a> <a href="/crawl/p2">2</a> <a href="/crawl/p3">3</a><p>` + prose + `</p></body></html>`
+		_, _ = w.Write([]byte(tree)) //nolint:errcheck // fixture
+	})
+	for _, n := range []string{"p1", "p2", "p3"} {
+		mux.HandleFunc("/crawl/"+n, func(w http.ResponseWriter, r *http.Request) {
+			f.hits.Add(1)
+			if r.URL.Path == "/crawl/p2" && f.gate != nil {
+				<-f.gate
+			}
+			_, _ = w.Write([]byte(pageHTML("Crawl " + n))) //nolint:errcheck // fixture
+		})
+	}
 	mux.HandleFunc("/robots.txt", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = w.Write([]byte("User-agent: *\nDisallow: /blocked\nAllow: /\nSitemap: " + f.URL + "/sitemap.xml\n")) //nolint:errcheck // fixture
@@ -85,6 +114,17 @@ func newFixture(t *testing.T) *fixture {
 	f.Server = httptest.NewServer(mux)
 	t.Cleanup(f.Close)
 	return f
+}
+
+// release lets a gated /crawl/p2 through (idempotent).
+func (f *fixture) release() {
+	if f.gate != nil {
+		select {
+		case <-f.gate:
+		default:
+			close(f.gate)
+		}
+	}
 }
 
 const prose = `Plenty of honest descriptive prose keeps the static renderer in charge without any browser escalation at all, and a second paragraph of harmless filler text pushes visible length safely past the two-hundred character threshold.`

@@ -195,3 +195,101 @@ type ProbeRequest struct {
 // ProbeResponse is the report itself — the CLI's --json and the MCP
 // tool's shape, one definition.
 type ProbeResponse = scrape.ProbeReport
+
+// --- crawl (async) + runs ---
+
+// CrawlRequest is POST /api/v1/crawl. Without a schema (and without a
+// vertical) the crawl is a corpus crawl: one {url,title,depth,markdown}
+// record per page, zero LLM calls.
+type CrawlRequest struct {
+	URL             string   `json:"url,omitempty" jsonschema:"seed URL (exactly one of url or seeds)"`
+	Seeds           []string `json:"seeds,omitempty" jsonschema:"seed URLs for one multi-seed crawl (exactly one of url or seeds)"`
+	MaxPages        int      `json:"max_pages,omitempty" jsonschema:"max pages to fetch (default 50)"`
+	MaxDepth        int      `json:"max_depth,omitempty" jsonschema:"max link depth from the seed (default 3)"`
+	SameHost        *bool    `json:"same_host,omitempty" jsonschema:"follow only same-host links (default true)"`
+	PathPrefix      string   `json:"path_prefix,omitempty" jsonschema:"only follow links under this path prefix"`
+	Include         []string `json:"include,omitempty" jsonschema:"URL globs to include (** crosses /, * stays in one segment)"`
+	Exclude         []string `json:"exclude,omitempty" jsonschema:"URL globs to exclude (wins over include)"`
+	AllowSubdomains *bool    `json:"allow_subdomains,omitempty" jsonschema:"follow links into subdomains of the seed host"`
+	NoSitemap       *bool    `json:"no_sitemap,omitempty" jsonschema:"skip sitemap seed expansion"`
+	SitemapOnly     *bool    `json:"sitemap_only,omitempty" jsonschema:"frontier = sitemap URLs only; contradicts no_sitemap"`
+	AutoThrottle    *bool    `json:"auto_throttle,omitempty" jsonschema:"adaptive per-host pacing: back off on 429/5xx"`
+	Browser         string   `json:"browser,omitempty" jsonschema:"TLS-impersonating browser fingerprint: chrome, firefox, safari, edge, ios, chrome_android, random"`
+	Schema          any      `json:"schema,omitempty" jsonschema:"inline JSON Schema to extract against; omit for a corpus crawl. Mutually exclusive with schema_name"`
+	SchemaName      string   `json:"schema_name,omitempty" jsonschema:"a shared schema-library name; ignored when schema is set"`
+	Actions         []string `json:"actions,omitempty" jsonschema:"browser action lines (forces the browser path for every page)"`
+	Wait            *bool    `json:"wait,omitempty" jsonschema:"run inline: respond 200 with the finished Job instead of 202"`
+	// D-B parity with the CLI crawl flags.
+	Vertical     string   `json:"vertical,omitempty" jsonschema:"zero-LLM typed extractor for every page: auto or a name"`
+	Render       string   `json:"render,omitempty" jsonschema:"auto|static|browser page fetches"`
+	Cookies      string   `json:"cookies,omitempty" jsonschema:"raw Cookie header value riding every page fetch"`
+	Headers      []string `json:"headers,omitempty" jsonschema:"raw request headers \"Name: value\""`
+	CDP          string   `json:"cdp_url,omitempty" jsonschema:"remote browser CDP endpoint (ws://, wss://, http(s)://)"`
+	Lang         string   `json:"lang,omitempty" jsonschema:"Accept-Language header value (no control characters)"`
+	Rate         float64  `json:"rate,omitempty" jsonschema:"per-host requests/sec (default 1)"`
+	Concurrency  int      `json:"concurrency,omitempty" jsonschema:"fetch workers (default 8)"`
+	IgnoreRobots *bool    `json:"ignore_robots,omitempty" jsonschema:"fetch despite robots.txt"`
+}
+
+// JobAccepted is the 202 body of an async route.
+type JobAccepted struct {
+	ID         string `json:"id"`
+	RunID      string `json:"run_id" jsonschema:"empty until the job starts; then the run_history row it drives"`
+	Status     string `json:"status"`
+	StatusURL  string `json:"status_url"`
+	EventsURL  string `json:"events_url" jsonschema:"SSE progress stream"`
+	RecordsURL string `json:"records_url" jsonschema:"the extracted records, paged (crawl jobs)"`
+}
+
+// RunStats is a crawl job's live run_history/frontier picture.
+type RunStats struct {
+	PagesOK  int       `json:"pages_ok"`
+	PagesErr int       `json:"pages_err"`
+	Pending  int       `json:"pending"`
+	Inflight int       `json:"inflight"`
+	Records  int       `json:"records" jsonschema:"items extracted so far (records, not pages)"`
+	Status   string    `json:"status" jsonschema:"run_history status"`
+	Usage    *RunUsage `json:"usage,omitempty"`
+}
+
+// RunUsage mirrors the run_history cost columns.
+type RunUsage struct {
+	PromptTokens     int     `json:"prompt_tokens"`
+	CompletionTokens int     `json:"completion_tokens"`
+	USDEstimate      float64 `json:"usd_estimate"`
+	FetchPages       int64   `json:"fetch_pages"`
+	FetchBytes       int64   `json:"fetch_bytes"`
+	FetchMs          int64   `json:"fetch_ms"`
+}
+
+// Job is one registry row as the API shows it: never the stored request.
+type Job struct {
+	ID              string    `json:"id"`
+	Kind            string    `json:"kind"`
+	Status          string    `json:"status"`
+	CancelRequested bool      `json:"cancel_requested"`
+	CreatedAt       string    `json:"created_at"`
+	StartedAt       string    `json:"started_at,omitempty"`
+	FinishedAt      string    `json:"finished_at,omitempty"`
+	RunID           string    `json:"run_id"`
+	Run             *RunStats `json:"run,omitempty" jsonschema:"live stats once the job has a run_id"`
+	Result          any       `json:"result,omitempty"`
+	Error           string    `json:"error,omitempty" jsonschema:"the pipeline error verbatim (failed jobs)"`
+	ExitCode        int       `json:"exit_code,omitempty" jsonschema:"the CLI exit code a failed job would have (0 otherwise)"`
+}
+
+// RecordOut is one extracted record of a crawl job.
+type RecordOut struct {
+	URL    string         `json:"url"`
+	Record map[string]any `json:"record"`
+	TS     string         `json:"ts"`
+}
+
+// RecordsPage is GET /runs/{id}/records: a stable offset/limit page.
+type RecordsPage struct {
+	RunID   string      `json:"run_id"`
+	Offset  int         `json:"offset"`
+	Limit   int         `json:"limit" jsonschema:"the effective page size (≤ 1000)"`
+	Total   int         `json:"total"`
+	Records []RecordOut `json:"records"`
+}

@@ -72,20 +72,44 @@ type Route struct {
 	// ContentType is the response type when it is not application/json
 	// (text/plain, text/event-stream).
 	ContentType string
-	// Accepted: the route also answers 202 with the response schema (async
-	// crawl and research).
-	Accepted bool
-	Handle   func(http.ResponseWriter, *http.Request)
-
-	// Typed schemas for the document; nil = untyped (described as `true`).
-	req, resp         func() (*jsonschema.Schema, error)
-	reqName, respName string
+	// responses are the declared success answers, one per status; the
+	// first is the primary (what the operation summary describes).
+	responses []respDecl
+	// req is the request body schema; nil = none (GET/DELETE).
+	req     func() (*jsonschema.Schema, error)
+	reqName string
+	Handle  func(http.ResponseWriter, *http.Request)
 }
 
-// typedRoute attaches the request/response schemas inferred from Req and Resp.
+// respDecl is one declared success response.
+type respDecl struct {
+	status int
+	name   string
+	schema func() (*jsonschema.Schema, error)
+}
+
+// typedRoute declares the request schema and the primary success response
+// (200 unless the Route's caller says otherwise through primaryStatus).
 func typedRoute[Req, Resp any](r Route) Route {
-	r.req, r.reqName = func() (*jsonschema.Schema, error) { return jsonschema.For[Req](nil) }, reflect.TypeFor[Req]().Name()
-	r.resp, r.respName = func() (*jsonschema.Schema, error) { return jsonschema.For[Resp](nil) }, reflect.TypeFor[Resp]().Name()
+	if rt := reflect.TypeFor[Req](); rt != reflect.TypeFor[NoBody]() {
+		r.req, r.reqName = func() (*jsonschema.Schema, error) { return jsonschema.For[Req](nil) }, rt.Name()
+	}
+	return responds[Resp](r, http.StatusOK)
+}
+
+// responds adds a success response of type Alt for status.
+func responds[Alt any](r Route, status int) Route {
+	name := reflect.TypeFor[Alt]().Name()
+	r.responses = append(r.responses, respDecl{status: status, name: name, schema: func() (*jsonschema.Schema, error) { return jsonschema.For[Alt](nil) }})
+	return r
+}
+
+// primaryStatus moves the primary response to status (202 for async
+// routes), keeping any secondary (the wait:true 200).
+func primaryStatus(r Route, status int) Route {
+	if len(r.responses) > 0 {
+		r.responses[0].status = status
+	}
 	return r
 }
 
@@ -95,16 +119,43 @@ func typedRoute[Req, Resp any](r Route) Route {
 type Server struct {
 	deps    Deps
 	openapi []byte
+	bus     *bus
 }
 
 func New(d Deps) *Server {
-	s := &Server{deps: d}
+	s := &Server{deps: d, bus: newBus()}
 	doc, err := buildOpenAPI(s.routes(), d.Version)
 	if err != nil {
 		panic(fmt.Sprintf("api: build openapi: %v", err))
 	}
 	s.openapi = doc
+	if d.Jobs != nil {
+		// The terminal frame is published from the row, after the store has
+		// it: a client that sees done/error and polls reads the same status.
+		d.Jobs.SetOnFinished(s.jobFinished)
+	}
 	return s
+}
+
+// jobFinished publishes the terminal frame for a stored row: `done` with
+// the crawl's counts (or a research report's summary), `error` with the
+// verbatim message and exit code.
+func (s *Server) jobFinished(j store.Job) {
+	if j.Status == store.JobFailed {
+		ev := ErrorEvent{Message: j.Error, ExitCode: 1}
+		var f failureResult
+		if json.Unmarshal(j.Result, &f) == nil {
+			ev.ExitCode = f.ExitCode
+		}
+		s.bus.publish(j.ID, event{evError, ev})
+		return
+	}
+	ev := DoneEvent{RunID: j.RunID}
+	var cr crawlJobResult
+	if json.Unmarshal(j.Result, &cr) == nil {
+		ev.PagesOK, ev.PagesErr, ev.Records = cr.PagesOK, cr.PagesErr, cr.Records
+	}
+	s.bus.publish(j.ID, event{evDone, ev})
 }
 
 // Routes is the table, in document order. Handlers are bound to s here.
@@ -119,6 +170,10 @@ func (s *Server) routes() []Route {
 		typedRoute[DiffRequest, DiffResponse](Route{Method: http.MethodPost, Path: "/api/v1/diff", Summary: "Word-level diff of a URL against a previous markdown snapshot", Handle: s.handleDiff}),
 		typedRoute[SearchRequest, SearchResponse](Route{Method: http.MethodPost, Path: "/api/v1/search", Summary: "Search the web via BYOK/no-key SERP providers, optionally scraping the top hits", Handle: s.handleSearch}),
 		typedRoute[ProbeRequest, ProbeResponse](Route{Method: http.MethodPost, Path: "/api/v1/probe", Summary: "Pre-flight a URL: quality, challenge vendor, JS score, data islands, robots, sitemap, recommended strategy (zero LLM)", Handle: s.handleProbe}),
+		responds[Job](primaryStatus(typedRoute[CrawlRequest, JobAccepted](Route{Method: http.MethodPost, Path: "/api/v1/crawl", Summary: "Crawl a site in the background (202: poll status_url, stream events_url, read records_url); wait:true runs it inline and answers 200 with the finished Job", Handle: s.handleCrawl}), http.StatusAccepted), http.StatusOK),
+		primaryStatus(typedRoute[NoBody, Job](Route{Method: http.MethodDelete, Path: "/api/v1/runs/{id}", Summary: "Cancel a job: 202 with the Job as it stands (cancelled at once when queued; cancel_requested while running); 409 once terminal", Handle: s.handleRunCancel}), http.StatusAccepted),
+		typedRoute[NoBody, Job](Route{Method: http.MethodGet, Path: "/api/v1/runs/{id}", Summary: "One job: status, cancel flag, live run stats, result or error", Handle: s.handleRunGet}),
+		responds[RecordsPage](Route{Method: http.MethodGet, Path: "/api/v1/runs/{id}/records", Summary: "A stable offset/limit page of a crawl job's records (limit ≤ 1000)", ContentType: "application/json", Handle: s.handleRunRecords}, http.StatusOK),
 	}
 }
 
@@ -191,12 +246,6 @@ func (s *Server) methodsFor(path string) []string {
 func (s *Server) compatNotFound(w http.ResponseWriter, r *http.Request) {
 	writeCompatError(w, r, fmt.Errorf("no Firecrawl v2 route for %s %s (magpie serves /scrape, /crawl, /crawl/{id}, /map, /search under /v2)", r.Method, r.URL.Path), http.StatusNotFound)
 }
-
-// Body errors: both are 400 bad_request (D4).
-var (
-	ErrBadBody      = errors.New("api: bad request body")
-	ErrBodyTooLarge = errors.New("api: request body exceeds 4 MiB")
-)
 
 // readJSON decodes the whole body (capped at MaxBodyBytes) into dst. With
 // strict, an unknown field is an error naming it — /api/v1 is strict, /v2
