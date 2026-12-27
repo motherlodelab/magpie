@@ -199,6 +199,7 @@ func runServe(ctx context.Context, o serveOptions) error {
 				},
 				DefaultProvider: provider, DefaultModel: model, MaxCost: cfg.MaxCost,
 				Compat: o.Compat, Version: Version, SchemaDir: config.SchemaDir(),
+				ResolveProfile: resolveProfile,
 			})
 		}
 		ln, err := net.Listen("tcp", addr)

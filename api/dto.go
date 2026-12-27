@@ -31,6 +31,7 @@ type ScrapeRequest struct {
 	SuggestAPI *bool    `json:"suggest_api,omitempty" jsonschema:"rank the page's XHR/fetch JSON responses and suggest the API endpoints behind it (browser rendering only)"`
 	CDP        string   `json:"cdp_url,omitempty" jsonschema:"remote browser CDP endpoint (ws://, wss://, http(s)://); never launches a local browser"`
 	Proxy      string   `json:"proxy,omitempty" jsonschema:"per-run egress proxy: http|https|socks5://host:port or host:port:user:pass"`
+	TimeoutMS  int      `json:"timeout_ms,omitempty" jsonschema:"per-request fetch budget in ms (0 = 20s default; max 120000)"`
 }
 
 // UsageOut is the LLM spend of an extraction (present exactly when the
@@ -86,3 +87,111 @@ func newScrapeResponse(res scrape.Result, sch *extract.Schema) ScrapeResponse {
 	}
 	return out
 }
+
+// --- batch ---
+
+// BatchRequest is POST /api/v1/batch.
+type BatchRequest struct {
+	URLs            []string `json:"urls" jsonschema:"up to 100 absolute http(s) URLs (the cap is the memory bound); results come back in input order"`
+	Concurrency     int      `json:"concurrency,omitempty" jsonschema:"max parallel scrapes (default 8)"`
+	Render          string   `json:"render,omitempty" jsonschema:"auto|static|browser (default auto)"`
+	Profile         string   `json:"profile,omitempty" jsonschema:"request header bundle: default, chrome, firefox, safari, edge, ios, chrome_android"`
+	Browser         string   `json:"browser,omitempty" jsonschema:"TLS-impersonating browser fingerprint: chrome, firefox, safari, edge, ios, chrome_android, random"`
+	Cookies         string   `json:"cookies,omitempty" jsonschema:"raw Cookie header value"`
+	Lang            string   `json:"lang,omitempty" jsonschema:"Accept-Language header value (no control characters)"`
+	Include         []string `json:"include,omitempty" jsonschema:"CSS selectors: scrape only matching subtrees"`
+	Exclude         []string `json:"exclude,omitempty" jsonschema:"CSS selectors: drop matching nodes"`
+	OnlyMainContent *bool    `json:"only_main_content,omitempty" jsonschema:"main-content only (default true; the cleaner is main-content-only anyway)"`
+	Schema          any      `json:"schema,omitempty" jsonschema:"inline JSON Schema; with it (or vertical) every page's extracted records ride extracted/records. Mutually exclusive with schema_name"`
+	SchemaName      string   `json:"schema_name,omitempty" jsonschema:"a shared schema-library name; ignored when schema is set"`
+	Vertical        string   `json:"vertical,omitempty" jsonschema:"zero-LLM typed extractor: auto or a name (magpie vertical --list)"`
+	As              string   `json:"as,omitempty" jsonschema:"a saved credential profile (magpie profile save); explicit cookies/headers win field-by-field"`
+	Headers         []string `json:"headers,omitempty" jsonschema:"raw request headers \"Name: value\" (no control characters)"`
+	CDP             string   `json:"cdp_url,omitempty" jsonschema:"remote browser CDP endpoint (ws://, wss://, http(s)://)"`
+	Provider        string   `json:"provider,omitempty" jsonschema:"LLM provider for extraction runs (default: the server's)"`
+	Model           string   `json:"model,omitempty" jsonschema:"model name (default: the server's)"`
+}
+
+// BatchResponse is every input URL's record, in input order; a bad URL is
+// ok:false + error, never a whole-batch failure.
+type BatchResponse struct {
+	Results []scrape.BatchItem `json:"results"`
+}
+
+// --- map ---
+
+// MapRequest is POST /api/v1/map.
+type MapRequest struct {
+	Site string `json:"site" jsonschema:"site origin to list sitemap URLs for"`
+}
+
+// MapResponse is the sitemap-derived URL list.
+type MapResponse struct {
+	Site      string   `json:"site"`
+	URLs      []string `json:"urls"`
+	Truncated bool     `json:"truncated" jsonschema:"true when the sitemap caps cut the listing"`
+}
+
+// --- extract ---
+
+// ExtractRequest is POST /api/v1/extract (no fetch).
+type ExtractRequest struct {
+	Content     string `json:"content" jsonschema:"HTML or markdown to extract from (the whole body is capped at 4 MiB)"`
+	ContentType string `json:"content_type,omitempty" jsonschema:"html or markdown (default html)"`
+	Schema      any    `json:"schema,omitempty" jsonschema:"inline JSON Schema; required unless prompt is set. Mutually exclusive with prompt and schema_name"`
+	SchemaName  string `json:"schema_name,omitempty" jsonschema:"a shared schema-library name; ignored when schema is set"`
+	Prompt      string `json:"prompt,omitempty" jsonschema:"free-text instruction; returns plain text with no validator. Mutually exclusive with schema"`
+	Provider    string `json:"provider,omitempty" jsonschema:"LLM provider (default: the server's)"`
+	Model       string `json:"model,omitempty" jsonschema:"model name (default: the server's)"`
+}
+
+// ExtractResponse carries the record (schema) or the answer (prompt).
+type ExtractResponse struct {
+	Extracted map[string]any `json:"extracted,omitempty"`
+	Answer    string         `json:"answer,omitempty"`
+	Usage     *UsageOut      `json:"usage,omitempty"`
+	Provider  string         `json:"provider"`
+	Model     string         `json:"model"`
+}
+
+// --- diff ---
+
+// DiffRequest is POST /api/v1/diff: the live page vs an inline snapshot.
+type DiffRequest struct {
+	URL              string `json:"url" jsonschema:"absolute http(s) URL to diff"`
+	PreviousSnapshot string `json:"previous_snapshot" jsonschema:"previous markdown snapshot to diff against (empty = everything is new)"`
+}
+
+// DiffResponse is the word-level diff; an empty diff means identical.
+type DiffResponse struct {
+	URL     string `json:"url"`
+	Diff    string `json:"diff" jsonschema:"word-level -old +new stream (empty when identical)"`
+	Changed bool   `json:"changed"`
+}
+
+// --- search ---
+
+// SearchRequest is POST /api/v1/search.
+type SearchRequest struct {
+	Query     string `json:"query" jsonschema:"search query"`
+	Provider  string `json:"provider,omitempty" jsonschema:"brave, serper, serpapi, searxng, exa or duckduckgo (default duckduckgo; keyed backends need their key, searxng needs MAGPIE_SEARXNG_URL)"`
+	Limit     int    `json:"limit,omitempty" jsonschema:"max hits (default 10)"`
+	ScrapeTop int    `json:"scrape_top,omitempty" jsonschema:"scrape the first N hits through the pipeline; each hit then carries page"`
+}
+
+// SearchResponse is the hits in position order.
+type SearchResponse struct {
+	Query string                `json:"query"`
+	Hits  []scrape.SearchRecord `json:"hits" jsonschema:"hits in position order; page carries the scraped record when scrape_top reached it"`
+}
+
+// --- probe ---
+
+// ProbeRequest is POST /api/v1/probe.
+type ProbeRequest struct {
+	URL string `json:"url" jsonschema:"absolute http(s) URL to pre-flight (zero LLM, zero browser)"`
+}
+
+// ProbeResponse is the report itself — the CLI's --json and the MCP
+// tool's shape, one definition.
+type ProbeResponse = scrape.ProbeReport

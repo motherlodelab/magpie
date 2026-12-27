@@ -50,6 +50,10 @@ type Deps struct {
 	Version string
 	// SchemaDir resolves schema_name through the shared schema library.
 	SchemaDir string
+	// ResolveProfile applies a request's `as` (a saved credential
+	// profile) to its cookies/headers — cli's resolver, injected so api
+	// never imports cli. nil = `as` is refused with 400.
+	ResolveProfile func(name, cookies string, headers []string) (string, []string, error)
 }
 
 // Route is one row of the table. The mux registers Method+Path and the
@@ -109,6 +113,12 @@ func (s *Server) routes() []Route {
 		{Method: http.MethodGet, Path: "/healthz", Bare: true, ContentType: "text/plain", Summary: "Liveness probe", Handle: serveHealthz},
 		{Method: http.MethodGet, Path: "/openapi.json", Bare: true, Summary: "This document (OpenAPI 3.1)", Handle: s.serveOpenAPI},
 		typedRoute[ScrapeRequest, ScrapeResponse](Route{Method: http.MethodPost, Path: "/api/v1/scrape", Summary: "Fetch, clean and extract one URL", Handle: s.handleScrape}),
+		typedRoute[BatchRequest, BatchResponse](Route{Method: http.MethodPost, Path: "/api/v1/batch", Summary: "Scrape up to 100 URLs with bounded concurrency (markdown, or records with a schema)", Handle: s.handleBatch}),
+		typedRoute[MapRequest, MapResponse](Route{Method: http.MethodPost, Path: "/api/v1/map", Summary: "List sitemap-derived URLs for a site", Handle: s.handleMap}),
+		typedRoute[ExtractRequest, ExtractResponse](Route{Method: http.MethodPost, Path: "/api/v1/extract", Summary: "Extract structured data (schema) or answer a prompt over inline HTML/markdown — no fetch", Handle: s.handleExtract}),
+		typedRoute[DiffRequest, DiffResponse](Route{Method: http.MethodPost, Path: "/api/v1/diff", Summary: "Word-level diff of a URL against a previous markdown snapshot", Handle: s.handleDiff}),
+		typedRoute[SearchRequest, SearchResponse](Route{Method: http.MethodPost, Path: "/api/v1/search", Summary: "Search the web via BYOK/no-key SERP providers, optionally scraping the top hits", Handle: s.handleSearch}),
+		typedRoute[ProbeRequest, ProbeResponse](Route{Method: http.MethodPost, Path: "/api/v1/probe", Summary: "Pre-flight a URL: quality, challenge vendor, JS score, data islands, robots, sitemap, recommended strategy (zero LLM)", Handle: s.handleProbe}),
 	}
 }
 
