@@ -35,6 +35,13 @@ type Options struct {
 	// never a request's (a returned 202 must not cancel the job). nil =
 	// context.Background().
 	Base context.Context
+	// OnFinished, when set, is called once per job after its row is
+	// terminal (completed, failed, cancelled or interrupted) with the
+	// stored row — from the job's own goroutine, or the Cancel caller for
+	// a job cancelled while queued. The hook a surface uses to publish the
+	// terminal frame; it must not block and must not call back into the
+	// registry.
+	OnFinished func(job store.Job)
 }
 
 // handle is a running job's live cancel, registered under mu from
@@ -47,14 +54,15 @@ type handle struct {
 
 // Registry is safe for concurrent use.
 type Registry struct {
-	db      *store.DB
-	sem     chan struct{}
-	mu      sync.Mutex
-	handles map[string]*handle
-	g       *errgroup.Group
-	jobCtx  context.Context
-	cancel  context.CancelFunc
-	closed  bool
+	db         *store.DB
+	sem        chan struct{}
+	mu         sync.Mutex
+	handles    map[string]*handle
+	g          *errgroup.Group
+	jobCtx     context.Context
+	cancel     context.CancelFunc
+	closed     bool
+	onFinished func(store.Job)
 }
 
 // Open prepares the registry: stale queued|running rows from a dead
@@ -83,6 +91,7 @@ func Open(o Options) (*Registry, error) {
 	return &Registry{
 		db: o.DB, sem: make(chan struct{}, max),
 		handles: map[string]*handle{}, g: g, jobCtx: jobCtx, cancel: cancel,
+		onFinished: o.OnFinished,
 	}, nil
 }
 
@@ -133,7 +142,10 @@ func (r *Registry) execute(id string, run RunFunc) {
 	case <-r.jobCtx.Done():
 		// Shut down while queued. Conditional: a cancel that won the race
 		// first stays cancelled.
-		r.finish(id, store.JobInterrupted, nil, "")
+		if _, err := r.db.SetJobFinished(id, store.JobInterrupted, nil, ""); err != nil {
+			r.warn(id, "finish interrupted", err)
+		}
+		r.notifyFinished(id)
 		return
 	}
 	defer func() { <-r.sem }()
@@ -164,29 +176,58 @@ func (r *Registry) execute(id string, run RunFunc) {
 	r.finish(id, status, res, msg)
 	r.mu.Unlock()
 	cancel()
+	r.notifyFinished(id)
+}
+
+// notifyFinished hands the terminal row to OnFinished (if set). A row
+// that somehow is not terminal yet is reported, not hidden.
+func (r *Registry) notifyFinished(id string) {
+	if r.onFinished == nil {
+		return
+	}
+	j, err := r.db.GetJob(id)
+	if err != nil {
+		r.warn(id, "notify finished", err)
+		return
+	}
+	switch j.Status {
+	case store.JobCompleted, store.JobFailed, store.JobCancelled, store.JobInterrupted:
+		r.onFinished(j)
+	default:
+		r.warn(id, "notify finished", fmt.Errorf("row is %q, not terminal", j.Status))
+	}
 }
 
 // outcome decides the terminal row. A job whose context ended did not
 // finish on its own terms: cancelled when the user asked, interrupted when
 // the registry shut down; any other error is a failure, verbatim.
 func outcome(result any, runErr error, ctxErr error, cancelRequested bool) (status string, res []byte, msg string) {
+	res, resErr := marshalResult(result)
 	switch {
 	case runErr == nil:
-		if result == nil {
-			return store.JobCompleted, nil, ""
+		if resErr != nil {
+			return store.JobFailed, nil, fmt.Sprintf("jobs: marshal result: %v", resErr)
 		}
-		b, err := json.Marshal(result)
-		if err != nil {
-			return store.JobFailed, nil, fmt.Sprintf("jobs: marshal result: %v", err)
-		}
-		return store.JobCompleted, b, ""
+		return store.JobCompleted, res, ""
 	case ctxErr != nil && cancelRequested:
 		return store.JobCancelled, nil, ""
 	case ctxErr != nil:
 		return store.JobInterrupted, nil, ""
 	default:
-		return store.JobFailed, nil, runErr.Error()
+		// A run may hand back a product with its error (the API's failure
+		// record carrying the exit code): both are persisted.
+		if resErr != nil {
+			return store.JobFailed, nil, runErr.Error() + fmt.Sprintf(" (jobs: result not stored: %v)", resErr)
+		}
+		return store.JobFailed, res, runErr.Error()
 	}
+}
+
+func marshalResult(result any) ([]byte, error) {
+	if result == nil {
+		return nil, nil
+	}
+	return json.Marshal(result)
 }
 
 // finish persists a terminal status; a refused transition (already
@@ -215,32 +256,42 @@ func (r *Registry) List(limit int, status string) ([]store.Job, error) {
 // unknown → store.ErrNoJob.
 func (r *Registry) Cancel(id string) error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	job, err := r.db.GetJob(id)
 	if err != nil {
+		r.mu.Unlock()
 		return err
 	}
+	var notify bool
 	switch job.Status {
 	case store.JobQueued:
 		if _, err := r.db.RequestJobCancel(id); err != nil {
+			r.mu.Unlock()
 			return err
 		}
-		_, err := r.db.SetJobFinished(id, store.JobCancelled, nil, "")
-		return err
+		var ok bool
+		if ok, err = r.db.SetJobFinished(id, store.JobCancelled, nil, ""); err == nil {
+			notify = ok
+		}
 	case store.JobRunning:
 		h := r.handles[id]
 		if h == nil {
+			r.mu.Unlock()
 			return fmt.Errorf("jobs: job %s is running outside this registry", id)
 		}
 		h.cancelRequested = true
 		if _, err := r.db.RequestJobCancel(id); err != nil {
+			r.mu.Unlock()
 			return err
 		}
 		h.cancel()
-		return nil
 	default:
-		return ErrFinished
+		err = ErrFinished
 	}
+	r.mu.Unlock()
+	if notify {
+		r.notifyFinished(id)
+	}
+	return err
 }
 
 // Close stops accepting jobs, cancels every live one (they end

@@ -47,7 +47,7 @@ func waitFor(t *testing.T, r *Registry, id, status string) store.Job {
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
-	j, _ := r.Get(id)
+	j, _ := r.Get(id) //nolint:errcheck // the row may be missing; Fatalf reports whatever we have
 	t.Fatalf("job %s never reached %q (last: %+v)", id, status, j)
 	return store.Job{}
 }
@@ -99,7 +99,7 @@ func TestRegistry_SubmitRunsToCompletion(t *testing.T) {
 	if _, err := reg.Submit(dead, "crawl", nil, func(context.Context, store.Job) (any, error) { return nil, nil }); !errors.Is(err, context.Canceled) {
 		t.Errorf("Submit on a dead request ctx = %v, want context.Canceled", err)
 	}
-	if all, _ := reg.List(0, ""); len(all) != 1 {
+	if all, err := reg.List(0, ""); err != nil || len(all) != 1 {
 		t.Errorf("rows after the dead Submit = %d, want 1 (nothing inserted)", len(all))
 	}
 }
@@ -138,8 +138,8 @@ func TestRegistry_Bounded(t *testing.T) {
 				return
 			default:
 			}
-			running, err := reg.List(0, store.JobRunning)
-			if err == nil && len(running) > 1 {
+			running, _ := reg.List(0, store.JobRunning) //nolint:errcheck // a failed read is not a violation; the row test below covers store errors
+			if len(running) > 1 {
 				violations.Add(1)
 			}
 			time.Sleep(time.Millisecond)
@@ -150,8 +150,8 @@ func TestRegistry_Bounded(t *testing.T) {
 	if n := started.Load(); n != 1 {
 		t.Errorf("started = %d with max=1 and the slot held; want 1", n)
 	}
-	if running, _ := reg.List(0, store.JobRunning); len(running) != 1 {
-		t.Errorf("running rows = %d, want exactly 1", len(running))
+	if running, err := reg.List(0, store.JobRunning); err != nil || len(running) != 1 {
+		t.Errorf("running rows = %d, %v; want exactly 1", len(running), err)
 	}
 	close(release)
 	for _, id := range ids {
@@ -286,7 +286,7 @@ func TestRegistry_FailedJobKeepsSiblings(t *testing.T) {
 		t.Fatal("test bug")
 	default:
 	}
-	if sj, _ := reg.Get(sibling.ID); sj.Status != store.JobRunning {
+	if sj, err := reg.Get(sibling.ID); err != nil || sj.Status != store.JobRunning {
 		t.Fatalf("sibling status after the failure = %q; want still running", sj.Status)
 	}
 	close(release)
@@ -322,7 +322,7 @@ func TestRegistry_OpenInterruptsStale(t *testing.T) {
 			t.Errorf("stale job %s after Open = %+v, %v; want interrupted with finished_at", id, j, err)
 		}
 	}
-	if j, _ := reg.Get("stale-r"); j.RunID != "run-9" {
+	if j, err := reg.Get("stale-r"); err != nil || j.RunID != "run-9" {
 		t.Errorf("interrupt preserved run_id? got %q", j.RunID)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -362,11 +362,11 @@ func TestRegistry_CloseCancelsAndWaits_SubmitAfterCloseFails(t *testing.T) {
 		t.Errorf("the running job's run did not observe cancellation")
 	}
 	// Shutdown is an interruption, not a user cancel.
-	if j, _ := reg.Get(job.ID); j.Status != store.JobInterrupted {
-		t.Errorf("running job after Close = %q; want interrupted", j.Status)
+	if j, err := reg.Get(job.ID); err != nil || j.Status != store.JobInterrupted {
+		t.Errorf("running job after Close = %+v, %v; want interrupted", j, err)
 	}
-	if j, _ := reg.Get(queued.ID); j.Status != store.JobInterrupted {
-		t.Errorf("queued job after Close = %q; want interrupted", j.Status)
+	if j, err := reg.Get(queued.ID); err != nil || j.Status != store.JobInterrupted {
+		t.Errorf("queued job after Close = %+v, %v; want interrupted", j, err)
 	}
 	if _, err := reg.Submit(t.Context(), "crawl", nil, func(context.Context, store.Job) (any, error) { return nil, nil }); !errors.Is(err, ErrClosed) {
 		t.Errorf("Submit after Close = %v, want ErrClosed", err)
@@ -399,5 +399,69 @@ func TestRegistry_List(t *testing.T) {
 	}
 	if none, err := reg.List(0, store.JobFailed); err != nil || len(none) != 0 {
 		t.Errorf("List(failed) = %d, %v; want 0", len(none), err)
+	}
+}
+
+// OnFinished sees every terminal row exactly once, after the store has
+// it — the hook a REST surface uses to publish the terminal SSE frame.
+func TestRegistry_OnFinished(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "jobs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() }) //nolint:errcheck // test teardown
+	var mu sync.Mutex
+	seen := map[string]string{}
+	reg, err := Open(Options{DB: db, MaxConcurrent: 2, Base: t.Context(), OnFinished: func(j store.Job) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen[j.ID] = j.Status
+		// The row is already terminal when the hook runs.
+		if got, err := db.GetJob(j.ID); err != nil || got.Status != j.Status || got.FinishedAt == "" {
+			t.Errorf("OnFinished for %s: row = %+v, %v; want the terminal row", j.ID, got, err)
+		}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok, _ := reg.Submit(t.Context(), "crawl", nil, func(context.Context, store.Job) (any, error) { return "r", nil })
+	bad, _ := reg.Submit(t.Context(), "crawl", nil, func(context.Context, store.Job) (any, error) { return nil, errors.New("x") })
+	q, _ := reg.Submit(t.Context(), "crawl", nil, func(context.Context, store.Job) (any, error) { t.Error("cancelled job ran"); return nil, nil })
+	if err := reg.Cancel(q.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, reg, ok.ID, store.JobCompleted)
+	waitFor(t, reg, bad.ID, store.JobFailed)
+	waitFor(t, reg, q.ID, store.JobCancelled)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(seen)
+		mu.Unlock()
+		if n == 3 {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if seen[ok.ID] != store.JobCompleted || seen[bad.ID] != store.JobFailed || seen[q.ID] != store.JobCancelled {
+		t.Errorf("OnFinished saw %v; want all three terminal rows exactly once", seen)
+	}
+}
+
+// A run may return a product alongside its error (the API's failure
+// record with the exit code): the registry persists both.
+func TestRegistry_ResultAlongsideError(t *testing.T) {
+	reg, _ := openRegistry(t, 1)
+	job, err := reg.Submit(t.Context(), "crawl", nil, func(context.Context, store.Job) (any, error) {
+		return map[string]any{"exit_code": 5}, errors.New("crawl: robots")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := waitFor(t, reg, job.ID, store.JobFailed)
+	if j.Error != "crawl: robots" || string(j.Result) != `{"exit_code":5}` {
+		t.Errorf("failed job = error %q result %s; want both persisted", j.Error, j.Result)
 	}
 }
