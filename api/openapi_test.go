@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -79,7 +80,7 @@ func TestOpenAPI_ComponentsValidateOffline(t *testing.T) {
 			}
 		case []any:
 			for i, vv := range x {
-				walk(vv, where+"/"+itoa(i))
+				walk(vv, where+"/"+strconv.Itoa(i))
 			}
 		}
 	}
@@ -94,8 +95,6 @@ func TestOpenAPI_ComponentsValidateOffline(t *testing.T) {
 		}
 	}
 }
-
-func itoa(i int) string { return string(rune('0' + i%10)) }
 
 // (d) Every route's live response validates against its declared schema,
 // and every request schema accepts what its handler accepts — including

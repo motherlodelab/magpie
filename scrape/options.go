@@ -229,15 +229,16 @@ func ValidateOptions(o Options) error {
 			return &OptionsError{fmt.Sprintf("scrape: %v", err)}
 		}
 	}
-	if o.Timeout < 0 || o.Timeout > maxTimeout {
-		return &OptionsError{fmt.Sprintf("scrape: timeout must be between 0 and %s", maxTimeout)}
+	if o.Timeout < 0 || o.Timeout > MaxTimeout {
+		return &OptionsError{fmt.Sprintf("scrape: timeout must be between 0 and %s", MaxTimeout)}
 	}
 	return nil
 }
 
-// maxTimeout bounds Options.Timeout: a per-request budget above two
-// minutes is a usage error, not a request worth waiting on.
-const maxTimeout = 120 * time.Second
+// MaxTimeout bounds Options.Timeout: a per-request budget above two
+// minutes is a usage error, not a request worth waiting on. Exported for
+// surfaces that clamp before validating (the Firecrawl compat layer).
+const MaxTimeout = 120 * time.Second
 
 // defaultRender is the single home for the Render empty→"auto" default,
 // shared by ValidateOptions and Run's dispatch.

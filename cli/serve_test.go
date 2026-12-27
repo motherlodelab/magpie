@@ -491,6 +491,7 @@ func TestServe_APIGuardMatrix(t *testing.T) {
 	// Each guarded path with the request that reaches its handler.
 	guarded := []struct{ path, body string }{
 		{"/api/v1/scrape", scrapeBody},
+		{"/v2/scrape", scrapeV2},
 	}
 	for _, g := range guarded {
 		// Missing / wrong Bearer → 401.

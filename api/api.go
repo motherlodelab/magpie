@@ -181,7 +181,26 @@ func (s *Server) routes() []Route {
 		{Method: http.MethodGet, Path: "/api/v1/runs/{id}/events", ContentType: "text/event-stream", Summary: "Server-Sent Events for a job: progress, record, done|error frames; ': ping' every 15 s", Handle: s.handleRunEvents},
 		responds[RecordsPage](Route{Method: http.MethodGet, Path: "/api/v1/runs/{id}/records", Summary: "A stable offset/limit page of a crawl job's records (limit ≤ 1000)", ContentType: "application/json", Handle: s.handleRunRecords}, http.StatusOK),
 		primaryStatus(typedRoute[ResearchRequest, JobAccepted](Route{Method: http.MethodPost, Path: "/api/v1/research", Summary: "Deep research in the background: plan, search, read, verify every quote, write a cited report (capped by max_cost_usd); result is the report", Handle: s.handleResearch}), http.StatusAccepted),
+		// Firecrawl v2 compatibility (--compat firecrawl); documented by
+		// Firecrawl's own shapes (testdata/firecrawl-v2-shapes.json).
+		{Method: http.MethodPost, Path: "/v2/scrape", Compat: true, Summary: "Firecrawl v2 scrape", Handle: s.handleCompatScrape},
+		{Method: http.MethodPost, Path: "/v2/crawl", Compat: true, Summary: "Firecrawl v2 crawl (start)", Handle: s.handleCompatCrawlStart},
+		{Method: http.MethodGet, Path: "/v2/crawl/{id}", Compat: true, Summary: "Firecrawl v2 crawl (status)", Handle: s.handleCompatCrawlStatus},
+		{Method: http.MethodDelete, Path: "/v2/crawl/{id}", Compat: true, Summary: "Firecrawl v2 crawl (cancel)", Handle: s.handleCompatCrawlCancel},
+		{Method: http.MethodPost, Path: "/v2/map", Compat: true, Summary: "Firecrawl v2 map", Handle: s.handleCompatMap},
+		{Method: http.MethodPost, Path: "/v2/search", Compat: true, Summary: "Firecrawl v2 search", Handle: s.handleCompatSearch},
 	}
+}
+
+// jsonKeySet is the set of a struct type's json key names.
+func jsonKeySet[T any]() map[string]bool {
+	out := map[string]bool{}
+	t := reflect.TypeFor[T]()
+	for i := 0; i < t.NumField(); i++ {
+		name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+		out[name] = true
+	}
+	return out
 }
 
 // Mount attaches every table route to mux — the ONLY attach site. Guarded
