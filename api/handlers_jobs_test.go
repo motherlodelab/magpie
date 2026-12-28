@@ -33,10 +33,15 @@ func jobsServer(t *testing.T, maxConcurrent int, gated bool) (*Server, *fixture,
 	return s, newGatedFixture(t, gated), ts
 }
 
-// pollJob reads GET /runs/{id} until status (or the deadline).
+// pollJob reads GET /runs/{id} until status (or the default 10s deadline).
 func pollJob(t *testing.T, ts *httptest.Server, id, status string) Job {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	return pollJobWithin(t, ts, id, status, 10*time.Second)
+}
+
+func pollJobWithin(t *testing.T, ts *httptest.Server, id, status string, wait time.Duration) Job {
+	t.Helper()
+	deadline := time.Now().Add(wait)
 	var last Job
 	for time.Now().Before(deadline) {
 		code, body, _ := get(t, ts, "/api/v1/runs/"+id)
