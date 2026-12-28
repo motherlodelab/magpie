@@ -1,114 +1,24 @@
 package cli
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/motherlodelab/magpie/config"
 	"github.com/spf13/cobra"
 )
 
-// Saved credential profiles (Phase Z.5): a name → static
-// cookies/headers map. Profiles are NOT sessions — nothing captures,
-// refreshes, or logs in; they cover any site whose login reduces to a
-// static session header.
+// Profile aliases config.Profile so CLI callers and tests keep working
+// seamlessly across the move to config/profiles.go.
+type Profile = config.Profile
 
-var profileNameRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,32}$`)
+func loadProfiles() (map[string]Profile, error) { return config.LoadProfiles() }
+func saveProfiles(m map[string]Profile) error   { return config.SaveProfiles(m) }
+func maskSecret(s string) string                { return config.MaskSecret(s) }
+func maskHeader(h string) string                { return config.MaskHeader(h) }
 
-// Profile is one saved credential set.
-type Profile struct {
-	Cookies string   `json:"cookies,omitempty"`
-	Headers []string `json:"headers,omitempty"`
-}
-
-// profilePath resolves the store path; overridable for tests.
-var profilePath = func() string {
-	return filepath.Join(config.DefaultConfigDir(), "profiles.json")
-}
-
-func loadProfiles() (map[string]Profile, error) {
-	data, err := os.ReadFile(profilePath())
-	if os.IsNotExist(err) {
-		return map[string]Profile{}, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read profiles: %w", err)
-	}
-	m := map[string]Profile{}
-	if err := json.Unmarshal(data, &m); err != nil {
-		return nil, fmt.Errorf("profiles: parse %s: %w", profilePath(), err)
-	}
-	return m, nil
-}
-
-func saveProfiles(m map[string]Profile) error {
-	data, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		return err
-	}
-	path := profilePath()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("profiles: mkdir: %w", err)
-	}
-	// 0600 on create — the file holds credentials. WriteFile never
-	// widens an existing file's perms, so "never widen later" holds.
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		return fmt.Errorf("profiles: write: %w", err)
-	}
-	return nil
-}
-
-// maskSecret renders "first4…last4"; ≤8 chars collapse to "…".
-func maskSecret(s string) string {
-	if len(s) <= 8 {
-		return "…"
-	}
-	return s[:4] + "…" + s[len(s)-4:]
-}
-
-func maskHeader(h string) string {
-	name, val, ok := strings.Cut(h, ":")
-	if !ok {
-		return maskSecret(h)
-	}
-	return name + ": " + maskSecret(strings.TrimSpace(val))
-}
-
-// resolveProfile merges a named profile into explicit flag values —
-// flags win field-by-field (explicit wins over file, per house
-// precedence). Resolution validates the merged set via the same header
-// policing scrape.ValidateOptions applies, so a hostile profile fails
-// loudly at the options boundary.
-func resolveProfile(name string, cookies string, headers []string) (string, []string, error) {
-	if name == "" {
-		return cookies, headers, nil
-	}
-	if !profileNameRe.MatchString(name) {
-		return "", nil, fmt.Errorf("profile name %q must match %s", name, profileNameRe)
-	}
-	profiles, err := loadProfiles()
-	if err != nil {
-		return "", nil, err
-	}
-	p, ok := profiles[name]
-	if !ok {
-		var names []string
-		for n := range profiles {
-			names = append(names, n)
-		}
-		return "", nil, fmt.Errorf("unknown profile %q (known: %s)", name, strings.Join(names, ", "))
-	}
-	if cookies == "" {
-		cookies = p.Cookies
-	}
-	if len(headers) == 0 {
-		headers = p.Headers
-	}
-	return cookies, headers, nil
+func resolveProfile(name, cookies string, headers []string) (string, []string, error) {
+	return config.ResolveProfile(name, cookies, headers)
 }
 
 func newProfileCmd() *cobra.Command {
@@ -129,8 +39,8 @@ func newProfileSaveCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
-			if !profileNameRe.MatchString(name) {
-				return fail(2, "profile name %q must match %s", name, profileNameRe)
+			if !config.ValidProfileName(name) {
+				return fail(2, "profile name %q must match ^[a-zA-Z0-9_-]{1,32}$", name)
 			}
 			if cookies == "" && len(headers) == 0 {
 				return fail(2, "nothing to save: pass --cookies and/or --header")
