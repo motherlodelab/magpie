@@ -10,10 +10,13 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -439,5 +442,270 @@ func TestRod_AuthProxyRefused(t *testing.T) {
 				t.Errorf("error echoes the proxy password: %v", err)
 			}
 		})
+	}
+}
+
+func resetProxyPool(t *testing.T) {
+	t.Helper()
+	t.Cleanup(func() {
+		if err := ConfigureProxyPool(nil, ""); err != nil {
+			t.Errorf("reset proxy pool: %v", err)
+		}
+	})
+}
+
+func TestPool_ConfigureBeatsEnv(t *testing.T) {
+	resetProxyPool(t)
+	envFile := filepath.Join(t.TempDir(), "env.txt")
+	if err := os.WriteFile(envFile, []byte("http://env.example:9999\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MAGPIE_PROXY", "")
+	t.Setenv("MAGPIE_PROXY_FILE", envFile)
+	t.Setenv("MAGPIE_PROXY_STRATEGY", "")
+	t.Setenv("NO_PROXY", "")
+
+	if err := ConfigureProxyPool([]string{"http://a.example:1", "http://b.example:2"}, "round-robin"); err != nil {
+		t.Fatalf("ConfigureProxyPool: %v", err)
+	}
+	want := []string{"a.example:1", "b.example:2", "a.example:1", "b.example:2"}
+	for i, w := range want {
+		u, err := proxyForHost("x.test")
+		if err != nil {
+			t.Fatalf("call %d: %v", i, err)
+		}
+		if u == nil || u.Host != w {
+			t.Fatalf("call %d: got %v, want %s", i, u, w)
+		}
+	}
+}
+
+func TestPool_ConfigureClearRestoresEnv(t *testing.T) {
+	resetProxyPool(t)
+	envFile := filepath.Join(t.TempDir(), "env.txt")
+	if err := os.WriteFile(envFile, []byte("http://env.example:9999\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MAGPIE_PROXY", "")
+	t.Setenv("MAGPIE_PROXY_FILE", envFile)
+	t.Setenv("MAGPIE_PROXY_STRATEGY", "")
+	t.Setenv("NO_PROXY", "")
+
+	for _, clearLines := range [][]string{nil, {}} {
+		if err := ConfigureProxyPool([]string{"http://override.example:1"}, "round-robin"); err != nil {
+			t.Fatalf("ConfigureProxyPool(override): %v", err)
+		}
+		u, err := proxyForHost("x.test")
+		if err != nil || u == nil || u.Host != "override.example:1" {
+			t.Fatalf("override active: got (%v, %v), want override.example:1", u, err)
+		}
+		if err := ConfigureProxyPool(clearLines, ""); err != nil {
+			t.Fatalf("ConfigureProxyPool(clear %#v): %v", clearLines, err)
+		}
+		u, err = proxyForHost("x.test")
+		if err != nil || u == nil || u.Host != "env.example:9999" {
+			t.Fatalf("after clear(%#v): got (%v, %v), want env.example:9999", clearLines, u, err)
+		}
+	}
+}
+
+func TestPool_ConfigureBadLineNamesIndex(t *testing.T) {
+	resetProxyPool(t)
+	err := ConfigureProxyPool([]string{"http://ok.example:1", "bad line secret_token_xyz"}, "round-robin")
+	if err == nil {
+		t.Fatal("expected error for bad line")
+	}
+	if !errors.Is(err, ErrProxyConfig) {
+		t.Errorf("err = %v, want ErrProxyConfig", err)
+	}
+	if !strings.Contains(err.Error(), "line 2") {
+		t.Errorf("err = %v, want line 2", err)
+	}
+	if strings.Contains(err.Error(), "bad line") || strings.Contains(err.Error(), "secret_token_xyz") {
+		t.Errorf("err leaked raw line: %v", err)
+	}
+	// Embedded newline in line 1 must not shift line 2's index or leak credentials.
+	err = ConfigureProxyPool([]string{"http://a:1\nhttp://b:2", "http://c:3"}, "round-robin")
+	if err == nil || !errors.Is(err, ErrProxyConfig) || !strings.Contains(err.Error(), "line 1") {
+		t.Errorf("embedded newline err = %v, want ErrProxyConfig naming line 1", err)
+	}
+}
+
+func TestPool_ConfigureStrategy(t *testing.T) {
+	resetProxyPool(t)
+	t.Setenv("MAGPIE_PROXY", "")
+	t.Setenv("MAGPIE_PROXY_FILE", "")
+	t.Setenv("NO_PROXY", "")
+
+	err := ConfigureProxyPool([]string{"http://a.example:1"}, "random")
+	if err == nil {
+		t.Fatal("expected error for strategy random")
+	}
+	if !errors.Is(err, ErrProxyConfig) || !strings.Contains(err.Error(), "round-robin|sticky-host") {
+		t.Errorf("err = %v, want ErrProxyConfig naming round-robin|sticky-host", err)
+	}
+
+	// Empty strategy defaults to round-robin.
+	if err := ConfigureProxyPool([]string{"http://a.example:1", "http://b.example:2"}, ""); err != nil {
+		t.Fatalf("empty strategy: %v", err)
+	}
+	u1, err := proxyForHost("x.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u2, err := proxyForHost("x.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u1.Host == u2.Host {
+		t.Errorf("empty strategy did not round-robin: %s then %s", u1.Host, u2.Host)
+	}
+
+	// sticky-host routes same host to same entry.
+	if err := ConfigureProxyPool([]string{"http://a.example:1", "http://b.example:2"}, "sticky-host"); err != nil {
+		t.Fatalf("sticky-host: %v", err)
+	}
+	s1, err := proxyForHost("sticky.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 4; i++ {
+		sn, err := proxyForHost("sticky.test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sn.Host != s1.Host {
+			t.Errorf("sticky-host drifted: %s vs %s", s1.Host, sn.Host)
+		}
+	}
+}
+
+func TestPool_RequestProxyStillWins(t *testing.T) {
+	resetProxyPool(t)
+	t.Setenv("MAGPIE_PROXY", "")
+	t.Setenv("MAGPIE_PROXY_FILE", "")
+	t.Setenv("NO_PROXY", "")
+
+	if err := ConfigureProxyPool([]string{"http://pool-a.example:1", "http://pool-b.example:2"}, "round-robin"); err != nil {
+		t.Fatal(err)
+	}
+	overrideURL, err := ValidateRequestProxy("http://req-only.example:8888")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := &pickRef{}
+	ctx := context.WithValue(WithRequestProxy(t.Context(), overrideURL), pickKey{}, ref)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://target.example/p", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := proxyFunc(req)
+	if err != nil {
+		t.Fatalf("proxyFunc: %v", err)
+	}
+	if got == nil || got.Host != "req-only.example:8888" {
+		t.Errorf("proxyFunc = %v, want req-only.example:8888", got)
+	}
+	if p, _, u := ref.chosen(); p != nil || u == nil || u.Host != "req-only.example:8888" {
+		t.Errorf("pickRef = (pool=%v, u=%v), want nil pool and req-only.example:8888", p, u)
+	}
+}
+
+func TestPool_TwoEntriesFreshFetchersRotate(t *testing.T) {
+	resetProxyPool(t)
+	t.Setenv("MAGPIE_PROXY", "")
+	t.Setenv("MAGPIE_PROXY_FILE", "")
+	t.Setenv("NO_PROXY", "")
+
+	var hitsA, hitsB atomic.Int32
+	mkProxy := func(hits *atomic.Int32, tag string) *httptest.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("<html><body>" + tag + "</body></html>")) //nolint:errcheck // httptest local
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	proxyA := mkProxy(&hitsA, "A")
+	proxyB := mkProxy(&hitsB, "B")
+
+	if err := ConfigureProxyPool([]string{proxyA.URL, proxyB.URL}, "round-robin"); err != nil {
+		t.Fatal(err)
+	}
+	// Use a loopback target URL (with AllowPrivate) so ValidateURL needs no DNS,
+	// while traffic routes through the HTTP proxies via absolute-form GET.
+	for i := 0; i < 4; i++ {
+		f, err := NewStaticFetcherWithOptions(SSRFOptions{AllowPrivate: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := f.Fetch(t.Context(), FetchRequest{URL: "http://127.0.0.1:1/page"})
+		_ = f.Close() //nolint:errcheck // test cleanup
+		if err != nil {
+			t.Fatalf("fetch %d: %v", i, err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("fetch %d status = %d, want 200", i, resp.StatusCode)
+		}
+	}
+	if a, b := hitsA.Load(), hitsB.Load(); a != 2 || b != 2 {
+		t.Errorf("proxy hits = (%d, %d), want (2, 2) across 4 fresh StaticFetchers", a, b)
+	}
+}
+
+func TestPool_PerRequestNoFailoverRetries(t *testing.T) {
+	resetProxyPool(t)
+	t.Setenv("MAGPIE_PROXY", "")
+	t.Setenv("MAGPIE_PROXY_FILE", "")
+	t.Setenv("NO_PROXY", "")
+
+	if err := ConfigureProxyPool([]string{
+		"http://127.0.0.1:1",
+		"http://127.0.0.1:2",
+		"http://127.0.0.1:3",
+	}, "round-robin"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fake proxy that rejects CONNECT with 502 immediately, producing a
+	// "proxyconnect" egress error on every attempt.
+	var hits atomic.Int32
+	badProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		http.Error(w, "bad gateway", http.StatusBadGateway)
+	}))
+	t.Cleanup(badProxy.Close)
+
+	f, err := NewStaticFetcherWithOptions(SSRFOptions{AllowPrivate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }() //nolint:errcheck // test cleanup
+
+	// Case 1: FetchRequest.Proxy set.
+	if _, err := f.doWithFailover(t.Context(), FetchRequest{
+		URL:   "https://127.0.0.1:443/probe",
+		Proxy: badProxy.URL,
+	}); err == nil {
+		t.Fatal("expected error from dead per-request proxy (req.Proxy)")
+	}
+	if got := hits.Load(); got != 1 {
+		t.Errorf("req.Proxy attempts = %d, want 1 (no failover retries)", got)
+	}
+
+	// Case 2: WithRequestProxy on context.
+	hits.Store(0)
+	u, err := ValidateRequestProxy(badProxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.doWithFailover(WithRequestProxy(t.Context(), u), FetchRequest{
+		URL: "https://127.0.0.1:443/probe",
+	}); err == nil {
+		t.Fatal("expected error from dead per-request proxy (WithRequestProxy)")
+	}
+	if got := hits.Load(); got != 1 {
+		t.Errorf("WithRequestProxy attempts = %d, want 1 (no failover retries)", got)
 	}
 }
