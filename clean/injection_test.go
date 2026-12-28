@@ -1,10 +1,12 @@
 package clean_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/PuerkitoBio/goquery"
 	"github.com/motherlodelab/magpie/clean"
 )
 
@@ -91,5 +93,123 @@ func TestInjection_CleanPageByteIdentical(t *testing.T) {
 	}
 	if got.HTML != plain {
 		t.Errorf("clean page re-serialized:\n got %q\nwant %q", got.HTML, plain)
+	}
+}
+
+func TestInjection_Counts(t *testing.T) {
+	t.Parallel()
+	const raw = `<html><body>` +
+		`<p>Visible prose.</p>` +
+		`<div style="display:none">secret1</div>` +
+		`<span hidden>secret2</span>` +
+		`<!-- comment 1 -->` +
+		`<!-- comment 2 -->` +
+		`</body></html>`
+
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := clean.StripHiddenCount(doc); n != 4 {
+		t.Errorf("StripHiddenCount = %d, want 4", n)
+	}
+
+	out, n := clean.StripHiddenHTMLCount(raw)
+	if n != 4 {
+		t.Errorf("StripHiddenHTMLCount count = %d, want 4", n)
+	}
+	for _, secret := range []string{"secret1", "secret2", "comment 1", "comment 2"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("StripHiddenHTMLCount leaked %q", secret)
+		}
+	}
+
+	// Original exported signatures remain unchanged (Hyrum/semver).
+	checkSigs := func(fnDoc func(*goquery.Document) bool, fnHTML func(string) string) {
+		doc2, err := goquery.NewDocumentFromReader(strings.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !fnDoc(doc2) {
+			t.Error("StripHidden(doc) = false, want true")
+		}
+		if fnHTML(raw) != out {
+			t.Error("StripHiddenHTML output differs from StripHiddenHTMLCount")
+		}
+	}
+	checkSigs(clean.StripHidden, clean.StripHiddenHTML)
+
+	// CleanedPage.HiddenStripped omitempty when 0, present when > 0.
+	bZero, err := json.Marshal(clean.CleanedPage{Markdown: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(bZero), "hidden_stripped") {
+		t.Errorf("zero HiddenStripped should be omitted from JSON, got %s", bZero)
+	}
+	bFour, err := json.Marshal(clean.CleanedPage{Markdown: "hi", HiddenStripped: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(bFour), `"hidden_stripped":4`) {
+		t.Errorf("HiddenStripped=4 missing from JSON: %s", bFour)
+	}
+}
+
+func TestInjection_NestedNotDoubleCounted(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		html string
+		want int
+	}{
+		{
+			name: "nested styled hidden",
+			html: `<html><body><div style="display:none"><span style="display:none">x</span></div></body></html>`,
+			want: 1,
+		},
+		{
+			name: "deeply nested styled hidden",
+			html: `<html><body><div style="display:none"><p><span style="visibility:hidden">x</span></p></div></body></html>`,
+			want: 1,
+		},
+		{
+			name: "hidden parent with styled child and comment",
+			html: `<html><body><div hidden><span style="display:none">x</span><!-- c --></div></body></html>`,
+			want: 1,
+		},
+		{
+			name: "single element with both style and hidden",
+			html: `<html><body><div style="display:none" hidden>x</div></body></html>`,
+			want: 1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, got := clean.StripHiddenHTMLCount(tc.html)
+			if got != tc.want {
+				t.Errorf("StripHiddenHTMLCount = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestInjection_CountsZeroWhenClean(t *testing.T) {
+	t.Parallel()
+	const plain = `<html><body><p>Clean prose with no hidden carriers.</p></body></html>`
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(plain))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := clean.StripHiddenCount(doc); n != 0 {
+		t.Errorf("StripHiddenCount(clean) = %d, want 0", n)
+	}
+	out, n := clean.StripHiddenHTMLCount(plain)
+	if n != 0 {
+		t.Errorf("StripHiddenHTMLCount(clean) count = %d, want 0", n)
+	}
+	if out != plain {
+		t.Errorf("StripHiddenHTMLCount(clean) mutated clean HTML:\n got %q\nwant %q", out, plain)
 	}
 }
