@@ -49,6 +49,7 @@ func TestExitCode(t *testing.T) {
 		// LIST.2: the list-shape rejection at the crawl edge (the scrape edge
 		// rides *scrape.OptionsError above) — exit 2 before any I/O.
 		{"list shape (crawl edge)", fmt.Errorf("crawl: %w", extract.ErrListShape), 2},
+		{"invalid ollama host", fmt.Errorf("extract: %w", extract.ErrInvalidOllamaHost), 2},
 		{"usage cmdError", fail(3, "crawl: no records extracted"), 3},
 	}
 	for _, tt := range tests {

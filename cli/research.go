@@ -12,6 +12,7 @@ import (
 
 	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/research"
+	"github.com/motherlodelab/magpie/scrape"
 
 	"github.com/spf13/cobra"
 )
@@ -122,6 +123,11 @@ func validateResearch(question string, o researchOptions) (researchInputs, error
 	}.Normalized()
 	if err != nil {
 		return in, fail(2, "%v", err)
+	}
+	if strings.EqualFold(opts.Provider, "ollama") || strings.EqualFold(opts.JudgeProvider, "ollama") {
+		if _, err := scrape.ResolveOllamaHost(cfg.OllamaHost); err != nil {
+			return in, err
+		}
 	}
 	if !o.Yes && !stdinIsTerminal() {
 		return in, fail(2, "research: --yes is required when stdin is not a terminal (the plan needs approval)")

@@ -390,6 +390,9 @@ func TestDoctor_CLICommandWiring(t *testing.T) {
 	t.Setenv("MAGPIE_PROXY", "")
 	t.Setenv("MAGPIE_PROXY_FILE", "")
 	t.Setenv("MAGPIE_PROXY_STRATEGY", "")
+	t.Setenv("MAGPIE_OLLAMA_HOST", "")
+	t.Setenv("OLLAMA_HOST", "")
+	t.Setenv("MAGPIE_BASE_URL", "")
 
 	dir := t.TempDir()
 	t.Chdir(dir)
@@ -416,8 +419,8 @@ func TestDoctor_CLICommandWiring(t *testing.T) {
 	if len(checks) != 7 {
 		t.Fatalf("got %d checks, want 7", len(checks))
 	}
-	if c := findCheck(t, checks, "auth"); c.Status != "ok" || !strings.Contains(c.Detail, "ollama") {
-		t.Errorf("auth check = %+v, want ok for keyless ollama", c)
+	if c := findCheck(t, checks, "auth"); c.Status != "ok" || !strings.Contains(c.Detail, "ollama") || !strings.Contains(c.Detail, "http://127.0.0.1:11434/v1") {
+		t.Errorf("auth check = %+v, want ok for keyless ollama with effective URL", c)
 	}
 
 	// Failure path via rootCmd(): stdout stays valid JSON, error goes to stderr, exit code is 1.
@@ -502,5 +505,93 @@ func TestDoctor_ConfigCommentAPIKeyNotWarn(t *testing.T) {
 	checks := decodeDoctorChecks(t, out.String())
 	if c := findCheck(t, checks, "config"); c.Status != "ok" {
 		t.Errorf("commented # api_key should not warn: %+v", c)
+	}
+}
+
+func TestDoctor_OllamaReportsEffectiveURL(t *testing.T) {
+	tests := []struct {
+		name       string
+		cfgYAML    string
+		magpieEnv  string
+		ollamaEnv  string
+		baseURLEnv string
+		wantStatus string
+		wantDetail string
+	}{
+		{
+			name:       "default local daemon",
+			cfgYAML:    "extract_provider: ollama\n",
+			wantStatus: "ok",
+			wantDetail: "http://127.0.0.1:11434/v1",
+		},
+		{
+			name:       "config ollama_host beats env",
+			cfgYAML:    "extract_provider: ollama\nollama_host: http://gpu-box:11434\n",
+			magpieEnv:  "http://magpie-env:11434",
+			ollamaEnv:  "http://ollama-env:11434",
+			baseURLEnv: "http://base-env:11434/v1",
+			wantStatus: "ok",
+			wantDetail: "http://gpu-box:11434/v1",
+		},
+		{
+			name:       "MAGPIE_OLLAMA_HOST beats OLLAMA_HOST",
+			cfgYAML:    "extract_provider: ollama\n",
+			magpieEnv:  "http://magpie-env:11434/",
+			ollamaEnv:  "http://ollama-env:11434",
+			wantStatus: "ok",
+			wantDetail: "http://magpie-env:11434/v1",
+		},
+		{
+			name:       "OLLAMA_HOST beats MAGPIE_BASE_URL",
+			cfgYAML:    "extract_provider: ollama\n",
+			ollamaEnv:  "http://ollama-env:11434",
+			baseURLEnv: "http://base-env:11434/v1",
+			wantStatus: "ok",
+			wantDetail: "http://ollama-env:11434/v1",
+		},
+		{
+			name:       "MAGPIE_BASE_URL fallback",
+			cfgYAML:    "extract_provider: ollama\n",
+			baseURLEnv: "http://base-env:11434/v1",
+			wantStatus: "ok",
+			wantDetail: "http://base-env:11434/v1",
+		},
+		{
+			name:       "bad path fails doctor",
+			cfgYAML:    "extract_provider: ollama\nollama_host: http://h/custom\n",
+			wantStatus: "fail",
+			wantDetail: "/custom",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("MAGPIE_OLLAMA_HOST", tc.magpieEnv)
+			t.Setenv("OLLAMA_HOST", tc.ollamaEnv)
+			t.Setenv("MAGPIE_BASE_URL", tc.baseURLEnv)
+
+			var out bytes.Buffer
+			deps, _ := newHealthyDoctorDeps(t, &out)
+			if err := os.WriteFile(deps.cfgPath, []byte(tc.cfgYAML), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			err := runDoctor(deps, true)
+			if tc.wantStatus == "fail" {
+				if codeOf(err) != 1 {
+					t.Fatalf("runDoctor exit = %d (err=%v), want 1", codeOf(err), err)
+				}
+			} else if err != nil {
+				t.Fatalf("runDoctor error = %v", err)
+			}
+			checks := decodeDoctorChecks(t, out.String())
+			c := findCheck(t, checks, "auth")
+			if c.Status != tc.wantStatus {
+				t.Errorf("auth status = %q, want %q (check=%+v)", c.Status, tc.wantStatus, c)
+			}
+			if !strings.Contains(c.Detail, "ollama") || !strings.Contains(c.Detail, tc.wantDetail) {
+				t.Errorf("auth detail = %q, want ollama and %q", c.Detail, tc.wantDetail)
+			}
+		})
 	}
 }

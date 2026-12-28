@@ -45,7 +45,7 @@ func runBrand(ctx context.Context, rawURL string, o brandOptions) error {
 	res, err := scrape.BrandPage(ctx, scrape.Deps{
 		DB: db,
 		ExtractorFor: func(p, key, m string, s *extract.Schema, runID string) (extract.Extractor, error) {
-			return newExtractor(p, key, m, s, db, runID)
+			return newExtractor(p, key, m, s, db, runID, cfg.OllamaHost)
 		},
 		APIKeyFor: cfg.APIKey,
 	}, rawURL)

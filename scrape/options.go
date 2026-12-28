@@ -1,6 +1,7 @@
 package scrape
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -90,6 +91,10 @@ type Options struct {
 	// browser path (the REST API's timeout_ms). 0 = fetch's 20 s default;
 	// ValidateOptions bounds it to 120 s pre-I/O.
 	Timeout time.Duration
+	// OllamaHost is the configured per-provider Ollama host override
+	// (config.Config.OllamaHost); resolved via ResolveOllamaHost with
+	// MAGPIE_OLLAMA_HOST and OLLAMA_HOST env fallbacks.
+	OllamaHost string
 }
 
 // Result is one scraped page.
@@ -232,6 +237,11 @@ func ValidateOptions(o Options) error {
 	if o.Timeout < 0 || o.Timeout > MaxTimeout {
 		return &OptionsError{fmt.Sprintf("scrape: timeout must be between 0 and %s", MaxTimeout)}
 	}
+	if strings.EqualFold(o.Provider, "ollama") || (o.Provider == "" && o.OllamaHost != "") {
+		if _, err := ResolveOllamaHost(o.OllamaHost); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -256,4 +266,42 @@ func resolveCDP(o Options) string {
 		return o.CDP
 	}
 	return os.Getenv("MAGPIE_CDP_URL")
+}
+
+// ResolveOllamaHost resolves an explicit Ollama host override from config and
+// environment (configured > MAGPIE_OLLAMA_HOST > OLLAMA_HOST) and normalises
+// it to end in /v1. Empty returns "", nil so callers fall through to
+// MAGPIE_BASE_URL and extract.DefaultOllamaBaseURL. Invalid URLs or non-/v1
+// paths fail pre-I/O with *OptionsError (exit 2).
+func ResolveOllamaHost(configured string) (string, error) {
+	raw := cmp.Or(
+		strings.TrimSpace(configured),
+		strings.TrimSpace(os.Getenv("MAGPIE_OLLAMA_HOST")),
+		strings.TrimSpace(os.Getenv("OLLAMA_HOST")),
+	)
+	if raw == "" {
+		return "", nil
+	}
+	host, err := extract.NormalizeOllamaHost(raw)
+	if err != nil {
+		return "", &OptionsError{fmt.Sprintf("scrape: %v", err)}
+	}
+	return host, nil
+}
+
+// EffectiveOllamaURL returns the full effective Ollama base URL across the
+// five-step precedence: configured > MAGPIE_OLLAMA_HOST > OLLAMA_HOST >
+// MAGPIE_BASE_URL > extract.DefaultOllamaBaseURL.
+func EffectiveOllamaURL(configured string) (string, error) {
+	host, err := ResolveOllamaHost(configured)
+	if err != nil {
+		return "", err
+	}
+	if host != "" {
+		return host, nil
+	}
+	if v := os.Getenv("MAGPIE_BASE_URL"); v != "" {
+		return v, nil
+	}
+	return extract.DefaultOllamaBaseURL, nil
 }

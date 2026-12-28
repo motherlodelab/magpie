@@ -40,6 +40,8 @@ func newFakeProvider(t *testing.T, script ...string) (*httptest.Server, *fakePro
 	t.Setenv("MAGPIE_OPENAI_API_KEY", "")
 	t.Setenv("MAGPIE_ANTHROPIC_API_KEY", "")
 	t.Setenv("MAGPIE_OLLAMA_URL", "")
+	t.Setenv("MAGPIE_OLLAMA_HOST", "")
+	t.Setenv("OLLAMA_HOST", "")
 	fp := &fakeProvider{t: t, script: script}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, rerr := io.ReadAll(r.Body)
