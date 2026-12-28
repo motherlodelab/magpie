@@ -12,6 +12,7 @@ import (
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/scrape"
+	"github.com/motherlodelab/magpie/session"
 	"github.com/motherlodelab/magpie/store"
 	"github.com/motherlodelab/magpie/vertical"
 )
@@ -34,6 +35,7 @@ func TestExitCode(t *testing.T) {
 		{"oauth not configured", fmt.Errorf("cli: %w", extract.ErrOAuthNotConfigured), 7},
 		{"oauth not signed in", fmt.Errorf("cli: %w", extract.ErrNotSignedIn), 7},
 		{"oauth reauth", fmt.Errorf("cli: %w", extract.ErrOAuthReauth), 7},
+		{"no saved session", fmt.Errorf("scrape: %w for \"example.com\" (see `magpie session ls`)", session.ErrNoSession), 7},
 		{"quality", &clean.QualityError{Issue: clean.IssueEmpty, URL: "http://x"}, 8},
 		{"quality wrapped", fmt.Errorf("scrape: %w", &clean.QualityError{Issue: clean.IssueEmpty, URL: "http://x"}), 8},
 		{"cost ceiling", fmt.Errorf("scrape: running 1 > max 0.5: %w", crawl.ErrCostCeiling), 6},
@@ -71,6 +73,7 @@ func TestExitCode_DelegatesToScrape(t *testing.T) {
 	pipeline := []error{
 		scrape.ValidateOptions(scrape.Options{Render: "nope"}),
 		fmt.Errorf("scrape: %w", scrape.ErrMissingKey),
+		fmt.Errorf("scrape: %w", session.ErrNoSession),
 		&clean.QualityError{Issue: clean.IssueEmpty, URL: "http://x"},
 		&fetch.ChallengeError{Vendor: "cloudflare", StatusCode: 403, URL: "https://x"},
 		fmt.Errorf("crawl: %w", crawl.ErrCostCeiling),

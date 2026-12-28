@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"time"
+
+	"github.com/motherlodelab/magpie/session"
 )
 
 // FetchRequest is a single fetch job.
@@ -13,6 +15,10 @@ type FetchRequest struct {
 	Profile string        // header profile: default|chrome|firefox (unknown = default)
 	Browser string        // TLS fingerprint: chrome|firefox|random ("" = stock TLS)
 	Cookies string        // raw Cookie header value, passed through verbatim
+	// Session is an optional saved login session attached host-scoped per
+	// request (and re-evaluated on every redirect hop). Ignored when Cookies
+	// is explicitly supplied.
+	Session *session.Session
 	// Lang overrides the profile's Accept-Language verbatim (no BCP47
 	// policing — validation rejects control characters at the options
 	// boundary). Rod sets it as a page-level extra header.

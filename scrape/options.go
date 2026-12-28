@@ -13,6 +13,7 @@ import (
 	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
+	"github.com/motherlodelab/magpie/session"
 	"github.com/motherlodelab/magpie/vertical"
 )
 
@@ -35,6 +36,12 @@ type Options struct {
 	Profile    string
 	Browser    string // TLS fingerprint: chrome|firefox|safari|edge|ios|chrome_android|random ("" = stock)
 	Cookies    string
+	// Session is a saved login domain from `magpie session ls`. When set and
+	// Cookies is empty, host-scoped cookies and capture-time UA attach per
+	// request (and re-scope on redirects). Missing sessions return an error
+	// wrapping session.ErrNoSession (exit 7).
+	Session       string
+	loadedSession *session.Session
 	// Viewport is "WxH" (e.g. 1280x800) for page-format screenshot.
 	Viewport string
 	// Actions are browser action lines (fetch.ParseActions grammar); they

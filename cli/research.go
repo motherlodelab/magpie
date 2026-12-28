@@ -19,8 +19,8 @@ import (
 
 type researchOptions struct {
 	Effort, Provider, Model, JudgeProvider, JudgeModel string
-	From, To, FromRun, Export, Out                      string
-	Allow, Deny, Prefer, Search, Matrix, Corpus         []string
+	From, To, FromRun, Export, Out                     string
+	Allow, Deny, Prefer, Search, Matrix, Corpus        []string
 	Yes, JSON                                          bool
 }
 

@@ -254,6 +254,7 @@ func (in *ScrapeIn) UnmarshalJSON(data []byte) error {
 		OnlyMainContent json.RawMessage `json:"only_main_content"`
 		Profile         string          `json:"profile"`
 		Cookies         string          `json:"cookies"`
+		Session         string          `json:"session"`
 		Actions         json.RawMessage `json:"actions"`
 		Lang            string          `json:"lang"`
 		Browser         string          `json:"browser"`
@@ -266,8 +267,8 @@ func (in *ScrapeIn) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &sh); err != nil {
 		return err
 	}
-	in.URL, in.Render, in.PageFormat, in.Profile, in.Cookies, in.Lang, in.Browser, in.CDP =
-		sh.URL, sh.Render, sh.PageFormat, sh.Profile, sh.Cookies, sh.Lang, sh.Browser, sh.CDP
+	in.URL, in.Render, in.PageFormat, in.Profile, in.Cookies, in.Session, in.Lang, in.Browser, in.CDP =
+		sh.URL, sh.Render, sh.PageFormat, sh.Profile, sh.Cookies, sh.Session, sh.Lang, sh.Browser, sh.CDP
 	if err := decodeFlexField("schema", sh.Schema, &in.Schema); err != nil {
 		return err
 	}
@@ -318,6 +319,7 @@ func (in *CrawlIn) UnmarshalJSON(data []byte) error {
 		Vertical     string          `json:"vertical"`
 		Actions      json.RawMessage `json:"actions"`
 		Cookies      string          `json:"cookies"`
+		Session      string          `json:"session"`
 		Header       json.RawMessage `json:"header"`
 		Render       string          `json:"render"`
 		CDP          string          `json:"cdp_url"`
@@ -327,7 +329,7 @@ func (in *CrawlIn) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	in.URL, in.RunID, in.PathPrefix, in.Browser = sh.URL, sh.RunID, sh.PathPrefix, sh.Browser
-	in.Vertical, in.Cookies, in.Render, in.CDP = sh.Vertical, sh.Cookies, sh.Render, sh.CDP
+	in.Vertical, in.Cookies, in.Session, in.Render, in.CDP = sh.Vertical, sh.Cookies, sh.Session, sh.Render, sh.CDP
 	if err := decodeFlexField("actions", sh.Actions, &in.Actions); err != nil {
 		return err
 	}
@@ -390,6 +392,7 @@ func (in *BatchIn) UnmarshalJSON(data []byte) error {
 		Render          string          `json:"render"`
 		Profile         string          `json:"profile"`
 		Cookies         string          `json:"cookies"`
+		Session         string          `json:"session"`
 		Include         json.RawMessage `json:"include"`
 		Exclude         json.RawMessage `json:"exclude"`
 		OnlyMainContent json.RawMessage `json:"only_main_content"`
@@ -403,7 +406,7 @@ func (in *BatchIn) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &sh); err != nil {
 		return err
 	}
-	in.Render, in.Profile, in.Cookies = sh.Render, sh.Profile, sh.Cookies
+	in.Render, in.Profile, in.Cookies, in.Session = sh.Render, sh.Profile, sh.Cookies, sh.Session
 	in.Vertical, in.Browser, in.Lang, in.CDP = sh.Vertical, sh.Browser, sh.Lang, sh.CDP
 	if err := decodeFlexField("schema", sh.Schema, &in.Schema); err != nil {
 		return err

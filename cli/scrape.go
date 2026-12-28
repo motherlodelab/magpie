@@ -30,7 +30,7 @@ func newScrapeCmd() *cobra.Command {
 	var suggestAPI bool
 	var cdpURL string
 	var headers []string
-	var asProfile string
+	var asProfile, sessionDomain string
 	var blockAssets, fullPage bool
 	cmd := &cobra.Command{
 		Use:   "scrape <url>",
@@ -56,7 +56,7 @@ func newScrapeCmd() *cobra.Command {
 				Schema: schema, Render: render, Provider: provider, Model: model,
 				Out: out, Format: format, NoCache: noCache,
 				PageFormat: pageFormat, Include: include, Exclude: exclude,
-				OnlyMainContent: onlyMainContent, HeaderProfile: headerProfile, Cookies: cookies,
+				OnlyMainContent: onlyMainContent, HeaderProfile: headerProfile, Cookies: cookies, Session: sessionDomain,
 				Browser: browser, Vertical: verticalName, Viewport: viewport,
 				Actions: actions, Lang: lang,
 				Headers:    headers,
@@ -87,6 +87,7 @@ func newScrapeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&lang, "lang", "", "Accept-Language header value, e.g. fr-CA,fr;q=0.9 (no control characters)")
 	cmd.Flags().StringSliceVar(&headers, "header", nil, "raw request header, repeatable: \"Name: value\" (no control characters; wins over profile defaults)")
 	cmd.Flags().StringVar(&asProfile, "as", "", "use a saved credential profile (magpie profile save); explicit --cookies/--header win field-by-field")
+	cmd.Flags().StringVar(&sessionDomain, "session", "", "use a saved login session domain (see `magpie session ls`); host-scoped, explicit --cookies wins")
 	cmd.Flags().StringSliceVar(&captureXHR, "capture-xhr", nil, "Go regexp: capture matching XHR/fetch response bodies (repeatable; browser rendering only)")
 	cmd.Flags().BoolVar(&suggestAPI, "suggest-api", false, "rank XHR/fetch responses and suggest the JSON API endpoints behind the page (browser rendering only)")
 	cmd.Flags().StringVar(&cdpURL, "cdp-url", "", "remote browser CDP endpoint (ws://, wss://, http(s)://); overrides MAGPIE_CDP_URL — never launches a local browser")
@@ -122,6 +123,7 @@ type scrapeOptions struct {
 	OnlyMainContent bool
 	HeaderProfile   string
 	Cookies         string
+	Session         string
 	Browser         string
 	Viewport        string
 	// Vertical is flag-only (auto|name, default off): validated pre-I/O.
@@ -216,7 +218,7 @@ func runScrape(ctx context.Context, rawURL string, o scrapeOptions) error {
 		MaxCost:    cfg.MaxCost, UseCache: !cfg.NoCache,
 		PageFormat: o.PageFormat,
 		Scope:      clean.Scope{Include: o.Include, Exclude: o.Exclude, OnlyMainContent: o.OnlyMainContent},
-		Profile:    o.HeaderProfile, Cookies: o.Cookies, Browser: o.Browser,
+		Profile:    o.HeaderProfile, Cookies: o.Cookies, Session: o.Session, Browser: o.Browser,
 		Vertical: o.Vertical, Viewport: o.Viewport,
 		Actions: o.Actions, Lang: o.Lang,
 		Headers:    o.Headers,

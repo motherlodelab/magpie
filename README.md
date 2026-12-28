@@ -1019,6 +1019,7 @@ working where it is — it is never moved. `cache_db` in `config.yaml`,
 | `MAGPIE_SEARXNG_URL` | Self-hosted SearXNG instance (localhost/LAN allowed) |
 | `MAGPIE_CDP_URL` | Remote browser CDP endpoint (`ws://`, `wss://`, `http(s)://`); `--cdp-url` wins when both are set |
 | `MAGPIE_ALLOW_FILE=1` | Allow `file://` URLs (otherwise exit 2) |
+| `MAGPIE_ALLOW_SESSIONS=1` | Opt-in for headless MCP (`scrape_url`, `crawl_site`, `batch`) and REST API (`POST /api/v1/scrape`, `/crawl`, `/batch`) requests carrying `session` (refused by default) |
 | `MAGPIE_STRICT_SSRF` | Stricter SSRF posture when set |
 | Standard `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` | Honored unless the MAGPIE proxy settings override/bypass |
 
@@ -1037,7 +1038,7 @@ keyring > config file.
 | 4 | partial success — incl. `crawl --status` with an unknown run_id |
 | 5 | robots-blocked — aborts a single-seed crawl; in a `--seeds-file` run only when **every** seed is blocked (blocked seeds are otherwise skipped with a warning) |
 | 6 | cost ceiling reached |
-| 7 | credentials missing or OAuth sign-in required/unconfigured (API-key hint or `magpie auth login google-ai-ultra`) |
+| 7 | credentials missing, OAuth sign-in required/unconfigured, or missing saved session (`session.ErrNoSession` — API-key hint, `magpie auth login google-ai-ultra`, or `magpie session ls`) |
 | 8 | quality-blocked — incl. a bot challenge that survives the warmup retry + browser escalation; the typed error names the vendor, e.g. `fetch: bot challenge (cloudflare) on … [status 403]` |
 
 ### Providers
@@ -1194,8 +1195,22 @@ evidence and stands only with support from a second registrable domain
 cache DB (`research_runs`, `facts`, `snapshots`), and History shows one row
 per run. Research reads respect robots.txt: a disallowed page (or a host
 whose robots.txt is unreachable) is listed as unreadable `robots`, and no
-tool call is spent on it. Reading with a login (`sources.sessions` +
-`Job.Session`) is a library surface only — the CLI and MCP refuse it.
+tool call is spent on it.
+
+### Sessions
+
+The `session/` package provides sealed login-session storage (OS keyring
+primary with an AES-GCM `0600` `sessions.json` fallback) and RFC 6265
+host-scoped cookie attachment. Interactive login capture stays in Magpie
+Desktop; the CLI reads the same shared store via `magpie session ls` (metadata
+only — cookie values never print), `magpie session rm <domain>`, and
+`--session <domain>` on `scrape`, `crawl`, and `batch` (missing sessions exit 7
+with `session.ErrNoSession`). Cookies are strictly host-scoped and re-evaluated
+on redirect hops so a session for `example.com` never leaks to `other.com` or
+unmatched subdomains. Headless MCP (`scrape_url`, `crawl_site`, `batch`) and
+REST API routes refuse `session` by default unless `MAGPIE_ALLOW_SESSIONS=1` is
+set in the server environment. Research login reads (`sources.sessions` +
+`Job.Session`) remain a library surface.
 
 ### Vertical credentials
 

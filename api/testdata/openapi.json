@@ -34,6 +34,10 @@
             "type": "string",
             "description": "raw Cookie header value"
           },
+          "session": {
+            "type": "string",
+            "description": "saved login session domain (refused unless MAGPIE_ALLOW_SESSIONS=1)"
+          },
           "lang": {
             "type": "string",
             "description": "Accept-Language header value (no control characters)"
@@ -285,6 +289,10 @@
           "cookies": {
             "type": "string",
             "description": "raw Cookie header value riding every page fetch"
+          },
+          "session": {
+            "type": "string",
+            "description": "saved login session domain (refused unless MAGPIE_ALLOW_SESSIONS=1)"
           },
           "headers": {
             "type": [
@@ -1140,6 +1148,10 @@
           "cookies": {
             "type": "string",
             "description": "raw Cookie header value, e.g. \"a=b; c=d\""
+          },
+          "session": {
+            "type": "string",
+            "description": "saved login session domain (refused unless MAGPIE_ALLOW_SESSIONS=1)"
           },
           "browser": {
             "type": "string",
