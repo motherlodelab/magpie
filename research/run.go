@@ -74,6 +74,9 @@ type Job struct {
 	// reads the page logged out, and robots.txt then applies. Its error
 	// must never carry a cookie value: it lands in the read ledger.
 	Session func(rawURL string) (cookies, userAgent string, ok bool, err error)
+	// Limiters, when non-nil, shares per-host rate limiters across concurrent
+	// research runs (e.g. desktop multi-run). nil builds per-run limiters.
+	Limiters *crawl.HostLimiters `json:"-"`
 }
 
 // Control steers a run in flight from any goroutine (desktop Steer /
@@ -133,6 +136,7 @@ type Report struct {
 	Cited      []string // fact IDs in footnote order
 	Unreadable []Unreadable
 	SpentUSD   float64
+	Matrix     *Matrix `json:"matrix,omitempty"`
 }
 
 // Unreadable is one page the run couldn't read, and why.
@@ -290,14 +294,14 @@ func Run(ctx context.Context, d scrape.Deps, j Job) (rep Report, err error) {
 		return rep, err
 	}
 	r.emit(Event{Stage: "write"})
-	md, cited, err := r.write(ctx, question)
+	md, cited, mat, err := r.write(ctx, question)
 	if err != nil {
 		return rep, err
 	}
 	if err = d.DB.FinishResearchRun(r.id, "done", md); err != nil {
 		return rep, err
 	}
-	rep.Markdown, rep.Cited = md, cited
+	rep.Markdown, rep.Cited, rep.Matrix = md, cited, mat
 	return rep, nil
 }
 
@@ -329,8 +333,12 @@ func prepare(d scrape.Deps, j Job, question string) (*run, error) {
 	if len(o.Sources.Sessions) > 0 && j.Session == nil {
 		return nil, fmt.Errorf("research: sources.sessions: this surface has no session source")
 	}
+	lim := j.Limiters
+	if lim == nil {
+		lim = crawl.NewHostLimiters(limitRPS, limitBurst)
+	}
 	r := &run{d: d, id: j.RunID, o: o, onEvent: j.OnEvent, ctl: j.Control, session: j.Session,
-		lim: crawl.NewHostLimiters(limitRPS, limitBurst), robots: crawl.NewChecker(), visited: map[string]bool{},
+		lim: lim, robots: crawl.NewChecker(), visited: map[string]bool{},
 		pivots: map[string]*pivot{}, extractors: map[exKey]extract.Extractor{}}
 	if d.Fetcher != nil {
 		r.robots.UseFetcher(d.Fetcher) // the run's egress and test fake, not a second client

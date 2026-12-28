@@ -31,6 +31,7 @@ type Options struct {
 	Effort        string       `json:"effort"`                   // quick|standard|deep; "" = standard
 	Sources       SourcePolicy `json:"sources"`
 	Search        []string     `json:"search,omitempty"` // search backends; empty = the keyless ones (duckduckgo, searxng when configured) — keyed backends must be named
+	Matrix        []string     `json:"matrix,omitempty"` // optional comparison matrix column criteria
 }
 
 // SourcePolicy says where a run may read. Domains are bare host suffixes
@@ -134,6 +135,23 @@ func (o Options) Normalized() (Options, error) {
 		}
 		slices.Sort(out)
 		o.Search = slices.Compact(out)
+	}
+	if len(o.Matrix) > 0 {
+		seen := make(map[string]bool, len(o.Matrix))
+		out := make([]string, 0, len(o.Matrix)) // fresh: preserves user column order
+		for _, c := range o.Matrix {
+			c = strings.TrimSpace(c)
+			if c == "" {
+				return Options{}, fmt.Errorf("research: matrix: empty criterion")
+			}
+			k := strings.ToLower(c)
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			out = append(out, c)
+		}
+		o.Matrix = out
 	}
 	return o, nil
 }

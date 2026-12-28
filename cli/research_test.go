@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,7 +10,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -95,6 +99,8 @@ func TestResearchCmd_Validation(t *testing.T) {
 		{"bad date", []string{"--from", "2026-13-01"}, false, true, 2, "--from"},
 		{"from after to", []string{"--from", "2026-02-01", "--to", "2026-01-01"}, false, true, 2, "sources.from"},
 		{"unknown search backend", []string{"--search-provider", "bing"}, false, true, 2, "search"},
+		{"unknown export format", []string{"--export", "rtf"}, false, true, 2, "rtf"},
+		{"export and json conflict", []string{"--export", "md", "--json"}, false, true, 2, "--export"},
 		{"no --yes without a terminal", nil, true, true, 2, "--yes is required"},
 		{"missing key", nil, false, false, 7, "missing API key"},
 	} {
@@ -187,6 +193,103 @@ func TestResearchCmd_Happy(t *testing.T) {
 	}
 	if calls := tp.calls(); !strings.Contains(strings.Join(calls, " "), "write") {
 		t.Errorf("model tasks = %v, want a write", calls)
+	}
+}
+
+func TestResearchCmd_MatrixAndExport(t *testing.T) {
+	testEnv(t, "cache.db")
+	const quote = "The alpha index rose 12 percent in 2025"
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, researchPage(t, quote+" across all surveyed regions, the annual report found.")) //nolint:errcheck // test server
+	}))
+	t.Cleanup(site.Close)
+	searx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"results":[{"title":"a","url":"%s/alpha","content":""}]}`, site.URL) //nolint:errcheck // test server
+	}))
+	t.Cleanup(searx.Close)
+	t.Setenv("MAGPIE_SEARXNG_URL", searx.URL)
+	t.Setenv("MAGPIE_OPENAI_API_KEY", "test-key")
+
+	newTaskProvider(t, func(task, body string) string {
+		switch task {
+		case "plan":
+			return `{"brief":"Compare options.","angles":[{"question":"How did alpha move?","queries":["alpha index"]}]}`
+		case "extract":
+			return `{"facts":[{"claim":"The alpha index rose 12% in 2025.","quote":"` + quote + `","published":"2025-12-01","confidence":0.9,"pivotal":false,"counter_query":""}],"gaps":[],"stance":"none"}`
+		case "judge":
+			id := regexp.MustCompile(`(f\d+) \| `).FindStringSubmatch(body)
+			return `{"verdicts":[{"id":"` + id[1] + `","verdict":"supported","claim":"","reason":"stated"}]}`
+		case "replan":
+			return `{"done":true,"reason":"answered","angles":[]}`
+		case "write":
+			id := regexp.MustCompile(`\[(f\d+)\] verified`).FindStringSubmatch(body)
+			return "Alpha rose 12% [" + id[1] + "]."
+		case "matrix":
+			id := regexp.MustCompile(`\[(f\d+)\] verified`).FindStringSubmatch(body)
+			return `{"rows":[{"option":"Alpha","cells":[{"column":"Growth","text":"12% in 2025","facts":["` + id[1] + `"]},{"column":"Pricing","text":"","facts":[]}]}]}`
+		}
+		return "{}"
+	})
+
+	dir := t.TempDir()
+	risPath := filepath.Join(dir, "report.ris")
+	_, stderr, err := runRoot(t, "research", "--yes", "--effort", "quick",
+		"--search-provider", "searxng", "--provider", "openai", "--model", "gpt-4o-mini",
+		"--matrix", "Growth", "--matrix", "Pricing",
+		"--export", "ris", "--out", risPath,
+		"Compare Alpha options")
+	if err != nil {
+		t.Fatalf("research --export ris: %v\nstderr:\n%s", err, stderr)
+	}
+	risBytes, err := os.ReadFile(risPath)
+	if err != nil {
+		t.Fatalf("read ris: %v", err)
+	}
+	if s := string(risBytes); !strings.Contains(s, "TY  - ELEC") || !strings.Contains(s, "ER  - ") || !strings.Contains(s, site.URL+"/alpha") {
+		t.Errorf("ris output unexpected:\n%s", s)
+	}
+
+	docxPath := filepath.Join(dir, "report.docx")
+	_, stderr, err = runRoot(t, "research", "--yes", "--effort", "quick",
+		"--search-provider", "searxng", "--provider", "openai", "--model", "gpt-4o-mini",
+		"--matrix", "Growth,Pricing",
+		"--export", "docx", "--out", docxPath,
+		"Compare Alpha options")
+	if err != nil {
+		t.Fatalf("research --export docx: %v\nstderr:\n%s", err, stderr)
+	}
+	docxBytes, err := os.ReadFile(docxPath)
+	if err != nil {
+		t.Fatalf("read docx: %v", err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(docxBytes), int64(len(docxBytes)))
+	if err != nil {
+		t.Fatalf("open docx zip: %v", err)
+	}
+	foundDoc := false
+	for _, f := range zr.File {
+		if f.Name == "word/document.xml" {
+			foundDoc = true
+		}
+	}
+	if !foundDoc {
+		t.Errorf("docx missing word/document.xml")
+	}
+
+	stdout, stderr, err := runRoot(t, "research", "--yes", "--json", "--effort", "quick",
+		"--search-provider", "searxng", "--provider", "openai", "--model", "gpt-4o-mini",
+		"--matrix", "Growth,Pricing",
+		"Compare Alpha options")
+	if err != nil {
+		t.Fatalf("research --matrix --json: %v\nstderr:\n%s", err, stderr)
+	}
+	var rep research.Report
+	if err := json.Unmarshal([]byte(stdout), &rep); err != nil {
+		t.Fatalf("unmarshal Report: %v\n%s", err, stdout)
+	}
+	if rep.Matrix == nil || !slices.Equal(rep.Matrix.Columns, []string{"Growth", "Pricing"}) {
+		t.Errorf("Matrix = %+v, want columns [Growth Pricing]", rep.Matrix)
 	}
 }
 

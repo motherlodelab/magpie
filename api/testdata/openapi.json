@@ -1046,6 +1046,15 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "matrix": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "string"
+                }
               }
             },
             "description": "provider, model, judge_provider, judge_model, max_cost_usd, max_tool_calls, effort (quick|standard|deep), sources{allow[],deny[],prefer[]}, search[]",
