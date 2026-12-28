@@ -232,6 +232,9 @@ func ValidateOptions(o Options) error {
 	if o.Timeout < 0 || o.Timeout > MaxTimeout {
 		return &OptionsError{fmt.Sprintf("scrape: timeout must be between 0 and %s", MaxTimeout)}
 	}
+	if err := clean.ValidateScope(o.Scope); err != nil {
+		return &OptionsError{fmt.Sprintf("scrape: %v", err)}
+	}
 	return nil
 }
 

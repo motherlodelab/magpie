@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"time"
 
+	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/scrape"
 
@@ -21,6 +22,7 @@ func newWatchCmd() *cobra.Command {
 	var every, webhook string
 	var once bool
 	var render, lang string
+	var include, exclude []string
 	cmd := &cobra.Command{
 		Use:   "watch <url>",
 		Short: "Watch a URL for changes: snapshot → word-diff → webhook",
@@ -34,6 +36,7 @@ no-change, like magpie diff. Zero LLM.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runWatch(cmd.Context(), args[0], watchOptions{
 				Every: every, Webhook: webhook, Once: once, Render: render, Lang: lang,
+				Include: include, Exclude: exclude,
 			})
 		},
 	}
@@ -42,6 +45,8 @@ no-change, like magpie diff. Zero LLM.`,
 	cmd.Flags().StringVar(&webhook, "webhook", "", "URL to POST {url, changed, old_hash, new_hash, diff} on change")
 	cmd.Flags().StringVar(&render, "render", "", "auto|static|browser")
 	cmd.Flags().StringVar(&lang, "lang", "", "Accept-Language header value, e.g. fr-CA,fr;q=0.9")
+	cmd.Flags().StringSliceVar(&include, "include", nil, "comma-separated CSS selectors: watch only matching subtrees")
+	cmd.Flags().StringSliceVar(&exclude, "exclude", nil, "comma-separated CSS selectors: drop matching nodes")
 	return cmd
 }
 
@@ -51,6 +56,8 @@ type watchOptions struct {
 	Once    bool
 	Render  string
 	Lang    string
+	Include []string
+	Exclude []string
 }
 
 // validateWatch is watch's pre-I/O gate: --every (present, a duration, at
@@ -68,7 +75,10 @@ func validateWatch(o watchOptions) (cfg config.Config, interval time.Duration, e
 	if interval < watchEveryFloor {
 		return cfg, 0, fail(2, "watch: --every %s is below the %s floor", o.Every, watchEveryFloor)
 	}
-	if err := scrape.ValidateOptions(scrape.Options{Render: o.Render, Lang: o.Lang}); err != nil {
+	if err := scrape.ValidateOptions(scrape.Options{
+		Render: o.Render, Lang: o.Lang,
+		Scope: clean.Scope{Include: o.Include, Exclude: o.Exclude},
+	}); err != nil {
 		return cfg, 0, err
 	}
 	cfg, err = resolveConfig()
@@ -89,7 +99,10 @@ func runWatch(ctx context.Context, rawURL string, o watchOptions) error {
 	}
 	defer closeDB(db)
 	deps := scrapeDeps(db, cfg)
-	opts := scrape.Options{Render: o.Render, Lang: o.Lang, Webhook: o.Webhook}
+	opts := scrape.Options{
+		Render: o.Render, Lang: o.Lang, Webhook: o.Webhook,
+		Scope: clean.Scope{Include: o.Include, Exclude: o.Exclude},
+	}
 
 	check := func() error {
 		res, err := scrape.CheckForChange(ctx, deps, rawURL, opts)

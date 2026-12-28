@@ -368,6 +368,7 @@ Identical input prints nothing and exits 0. `--against` is required;
 magpie watch https://example.com/pricing --every 1h                 # loop, Ctrl-C exits 0
 magpie watch https://example.com/pricing --once                     # single check (cron mode)
 magpie watch https://example.com/pricing --every 5m --webhook https://hooks.local/magpie
+magpie watch https://example.com/pricing --every 1h --include '#price-box' --exclude '#ad-banner'
 ```
 
 Every check stores a snapshot in the cache DB; on change the word-diff
@@ -375,6 +376,8 @@ prints (`changed=true old=… new=…`) and `--webhook` receives exactly one
 `POST {url, changed, old_hash, new_hash, diff}` (unsigned, with `webhook-id`
 — stable per change — and `webhook-timestamp` headers). Silence on no-change,
 exit 0 on change or not. `--once` is the cron/systemd-timer mode.
+The first scoped check on an existing watch reads as a change because the
+content hash now covers a narrower markdown snapshot.
 
 | Flag | Values / default | Action |
 | :-- | :-- | :-- |
@@ -383,6 +386,7 @@ exit 0 on change or not. `--once` is the cron/systemd-timer mode.
 | `--webhook` | URL | POSTed the JSON change payload (operator-chosen endpoint) |
 | `--render` | `auto\|static\|browser` | Fetch mode |
 | `--lang` | e.g. `fr-CA,fr;q=0.9` | Accept-Language override |
+| `--include` / `--exclude` | CSS selectors (repeatable/comma-separated) | Watch only matching subtrees / drop matching nodes (exclude wins) |
 
 #### List schemas — many records per page, zero LLM on warm cache
 
@@ -777,7 +781,8 @@ keys (keys and machine-local paths don't belong in a committed file).
 A key the kind does not own is an error, never a silent ignore. Deliberately
 **not** recipe keys: scrape/crawl `--actions` (file) — a recipe inlines
 `actions`; crawl `--resume` and `--status` (operational, not a description of
-the run); batch `--file` (the recipe *is* the URL list); research `--yes`
+the run); batch `--file` (the recipe *is* the URL list); watch `--include`
+and `--exclude` (recipe v1 is frozen); research `--yes`
 (implied — a recipe never prompts for its plan). Without `once`, a `watch`
 recipe loops until Ctrl-C like the CLI; scheduling is cron/systemd/GitHub
 Actions driving `once: true` (`every` is the loop interval, not a cron

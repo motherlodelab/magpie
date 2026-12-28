@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/extract"
 )
 
@@ -356,4 +357,39 @@ func TestValidate_ListShape(t *testing.T) {
 	if err := ValidateOptions(Options{}); err != nil {
 		t.Errorf("partial Options (nil schema): %v — crawl/batch's subset calls must keep working", err)
 	}
+}
+
+func TestValidateOptions_Scope(t *testing.T) {
+	t.Run("valid include and exclude pass", func(t *testing.T) {
+		if err := ValidateOptions(Options{Scope: clean.Scope{
+			Include: []string{"#price-box", "main .card"},
+			Exclude: []string{"header .timestamp", "#ad-banner"},
+		}}); err != nil {
+			t.Fatalf("valid scope rejected: %v", err)
+		}
+	})
+	t.Run("bad include selector is OptionsError", func(t *testing.T) {
+		err := ValidateOptions(Options{Scope: clean.Scope{Include: []string{"a["}}})
+		var oe *OptionsError
+		if !errors.As(err, &oe) {
+			t.Fatalf("err = %v, want *OptionsError", err)
+		}
+		for _, want := range []string{"scrape:", "include", "a["} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("err %q missing %q", err, want)
+			}
+		}
+	})
+	t.Run("bad exclude selector is OptionsError", func(t *testing.T) {
+		err := ValidateOptions(Options{Scope: clean.Scope{Exclude: []string{"div["}}})
+		var oe *OptionsError
+		if !errors.As(err, &oe) {
+			t.Fatalf("err = %v, want *OptionsError", err)
+		}
+		for _, want := range []string{"scrape:", "exclude", "div["} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("err %q missing %q", err, want)
+			}
+		}
+	})
 }
