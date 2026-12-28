@@ -38,6 +38,9 @@ func StripHidden(doc *goquery.Document) bool {
 // StripHidden and returns the number of removed carriers. Nested hidden
 // elements inside an already-removed subtree are not double-counted.
 func StripHiddenCount(doc *goquery.Document) int {
+	if doc == nil {
+		return 0
+	}
 	total := 0
 	for _, root := range doc.Nodes {
 		total += stripHiddenNodes(root)

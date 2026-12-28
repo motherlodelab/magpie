@@ -309,10 +309,10 @@ var poolCache struct {
 
 // ConfigureProxyPool installs a process-wide programmatic proxy pool
 // that takes precedence over MAGPIE_PROXY_FILE and MAGPIE_PROXY.
-// Passing nil or an empty slice clears the override so the environment
-// pool applies again. strategy accepts "" (default "round-robin"),
-// "round-robin", or "sticky-host". Errors wrap ErrProxyConfig and never
-// embed raw proxy lines or credentials.
+// Passing nil, an empty slice, or a blank/comment-only slice clears the
+// override so the environment pool applies again. strategy accepts ""
+// (default "round-robin"), "round-robin", or "sticky-host". Errors wrap
+// ErrProxyConfig and never embed raw proxy lines or credentials.
 func ConfigureProxyPool(lines []string, strategy string) error {
 	strategy = strings.TrimSpace(strategy)
 	if strategy == "" {
@@ -329,6 +329,7 @@ func ConfigureProxyPool(lines []string, strategy string) error {
 	}
 	var entries []poolEntry
 	for i, line := range lines {
+		line = strings.TrimSuffix(line, "\r")
 		if strings.ContainsAny(line, "\r\n") {
 			return fmt.Errorf("fetch: proxy pool line %d: %w: want %s", i+1, ErrProxyConfig, ProxyHelp)
 		}

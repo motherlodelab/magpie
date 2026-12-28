@@ -110,6 +110,9 @@ func TestInjection_Counts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if n := clean.StripHiddenCount(nil); n != 0 {
+		t.Errorf("StripHiddenCount(nil) = %d, want 0", n)
+	}
 	if n := clean.StripHiddenCount(doc); n != 4 {
 		t.Errorf("StripHiddenCount = %d, want 4", n)
 	}

@@ -192,7 +192,11 @@ func runCacheHeal(cmd *cobra.Command, _ []string) error {
 	}
 	defer func() {
 		if !finished {
-			finishHeal(0, 0, "error")
+			status := "error"
+			if ctx.Err() != nil {
+				status = "interrupted"
+			}
+			finishHeal(0, 0, status)
 		}
 	}()
 	ex, err := newExtractor(provider, key, model, sch, db, runID)

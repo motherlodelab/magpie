@@ -153,9 +153,13 @@ func proxyFunc(req *http.Request) (*url.URL, error) {
 		return u, nil
 	}
 	u, p, idx, err := proxyForHostPick(req.URL.Hostname())
-	if err == nil && p != nil {
+	if err == nil {
 		if ref := pickRefFrom(req.Context()); ref != nil {
-			ref.set(p, idx, u)
+			if p != nil {
+				ref.set(p, idx, u)
+			} else {
+				ref.set(nil, 0, nil)
+			}
 		}
 	}
 	return u, err
@@ -249,7 +253,7 @@ func (s *StaticFetcher) Fetch(ctx context.Context, req FetchRequest) (*FetchResp
 // check — the bounded loop is the ceiling.
 func (s *StaticFetcher) doWithFailover(ctx context.Context, req FetchRequest) (*FetchResponse, error) {
 	attempts := 1
-	if req.Proxy == "" && requestProxyFrom(ctx) == nil {
+	if strings.TrimSpace(req.Proxy) == "" && requestProxyFrom(ctx) == nil {
 		if p, err := currentPool(); err == nil && p != nil {
 			attempts = min(3, len(p.entries))
 		}

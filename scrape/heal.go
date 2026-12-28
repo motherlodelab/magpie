@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/motherlodelab/magpie/clean"
+	"github.com/motherlodelab/magpie/crawl"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/selector"
@@ -43,6 +44,21 @@ type HealResult struct {
 // CheckCostCeiling before each LLM call, synthesizes CSS/JSON-LD selectors,
 // and stores them for o.Domain under selector.SchemaHash(o.Schema).
 func Heal(ctx context.Context, db *store.DB, runID string, o HealOptions) (HealResult, error) {
+	if db == nil {
+		return HealResult{}, fmt.Errorf("scrape: heal requires a store DB")
+	}
+	if strings.TrimSpace(o.Domain) == "" {
+		return HealResult{}, fmt.Errorf("scrape: heal requires a domain")
+	}
+	if strings.TrimSpace(o.SeedURL) == "" {
+		return HealResult{}, fmt.Errorf("scrape: heal requires a seed URL")
+	}
+	if o.Schema == nil {
+		return HealResult{}, fmt.Errorf("scrape: heal requires a schema")
+	}
+	if o.Extractor == nil {
+		return HealResult{}, fmt.Errorf("scrape: heal requires an extractor")
+	}
 	f := o.Fetcher
 	if f == nil {
 		sf, err := fetch.NewStaticFetcher()
@@ -56,10 +72,19 @@ func Heal(ctx context.Context, db *store.DB, runID string, o HealOptions) (HealR
 	queue := []string{o.SeedURL}
 	var samples []selector.SynthSample
 	for len(queue) > 0 && len(samples) < 3 {
+		if err := ctx.Err(); err != nil {
+			return HealResult{}, err
+		}
 		rawURL := queue[0]
 		queue = queue[1:]
 		resp, ferr := f.Fetch(ctx, fetch.FetchRequest{URL: rawURL})
-		if ferr != nil || resp.StatusCode/100 != 2 {
+		if ferr != nil {
+			if err := ctx.Err(); err != nil {
+				return HealResult{}, err
+			}
+			continue
+		}
+		if resp == nil || resp.StatusCode/100 != 2 {
 			continue
 		}
 		finalURL := resp.FinalURL
@@ -68,6 +93,9 @@ func Heal(ctx context.Context, db *store.DB, runID string, o HealOptions) (HealR
 		}
 		cleaned, cerr := clean.Clean(ctx, clean.RawPage{HTML: resp.HTML, URL: rawURL, FinalURL: finalURL})
 		if cerr != nil {
+			if err := ctx.Err(); err != nil {
+				return HealResult{}, err
+			}
 			continue
 		}
 		if cerr := CheckCostCeiling(db, runID, o.Provider, o.Model, cleaned.Markdown, o.MaxCost); cerr != nil {
@@ -78,6 +106,12 @@ func Heal(ctx context.Context, db *store.DB, runID string, o HealOptions) (HealR
 			Schema: o.Schema, Purpose: "synth",
 		})
 		if xerr != nil {
+			if errors.Is(xerr, crawl.ErrCostCeiling) {
+				return HealResult{}, xerr
+			}
+			if err := ctx.Err(); err != nil {
+				return HealResult{}, err
+			}
 			continue
 		}
 		if !healRetains(res.Record, o.Schema) {

@@ -709,3 +709,68 @@ func TestPool_PerRequestNoFailoverRetries(t *testing.T) {
 		t.Errorf("WithRequestProxy attempts = %d, want 1 (no failover retries)", got)
 	}
 }
+
+func TestPool_ConfigureCRLFLineAccepted(t *testing.T) {
+	t.Cleanup(func() {
+		if err := ConfigureProxyPool(nil, ""); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := ConfigureProxyPool([]string{"http://10.0.0.1:8080\r", "http://10.0.0.2:8080\r"}, "round-robin"); err != nil {
+		t.Fatalf("ConfigureProxyPool(CRLF): %v", err)
+	}
+	if err := ConfigureProxyPool([]string{"http://10.0.0.1:8080\r\nhttp://10.0.0.2:8080"}, "round-robin"); !errors.Is(err, ErrProxyConfig) {
+		t.Errorf("embedded CRLF err = %v, want ErrProxyConfig", err)
+	}
+}
+
+func TestProxyFunc_ClearsStalePickRefOnDirectHop(t *testing.T) {
+	t.Setenv("MAGPIE_PROXY_FILE", "")
+	t.Setenv("MAGPIE_PROXY", "")
+	t.Setenv("HTTP_PROXY", "")
+	t.Setenv("HTTPS_PROXY", "")
+	t.Setenv("http_proxy", "")
+	t.Setenv("https_proxy", "")
+	t.Setenv("NO_PROXY", "")
+	t.Cleanup(func() {
+		if err := ConfigureProxyPool(nil, ""); err != nil {
+			t.Error(err)
+		}
+	})
+
+	if err := ConfigureProxyPool([]string{"http://10.0.0.1:8080"}, "round-robin"); err != nil {
+		t.Fatal(err)
+	}
+	ref := &pickRef{}
+	ctx := context.WithValue(t.Context(), pickKey{}, ref)
+
+	// Hop 1: pool active → ref records chosen proxy.
+	req1, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://hop1.example/a", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u1, err := proxyFunc(req1)
+	if err != nil || u1 == nil {
+		t.Fatalf("hop 1 proxyFunc = (%v, %v), want proxy URL", u1, err)
+	}
+	if _, _, chosen := ref.chosen(); chosen == nil {
+		t.Fatal("hop 1 did not record chosen proxy in pickRef")
+	}
+
+	// Pool cleared before redirect Hop 2 → direct hop must clear stale ref.u
+	// so guardedDialFunc still enforces dialPeerAllowed on the direct connection.
+	if err := ConfigureProxyPool(nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	req2, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://hop2.example/b", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u2, err := proxyFunc(req2)
+	if err != nil || u2 != nil {
+		t.Fatalf("hop 2 proxyFunc = (%v, %v), want (nil, nil)", u2, err)
+	}
+	if p, _, chosen := ref.chosen(); p != nil || chosen != nil {
+		t.Errorf("hop 2 left stale pickRef = (%v, %v), want (nil, nil)", p, chosen)
+	}
+}

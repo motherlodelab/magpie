@@ -268,7 +268,6 @@ func TestHeal_ListRetention(t *testing.T) {
 		t.Error("scalar retention should follow required only")
 	}
 
-	// End-to-end list-schema Heal: /seed links to /empty (returns items:[]) and /third.
 	catalogBytes, err := os.ReadFile("../testdata/selector/catalog-A.html")
 	if err != nil {
 		t.Fatal(err)
@@ -361,5 +360,120 @@ func TestHeal_NilFetcherUsesStatic(t *testing.T) {
 	}
 	if res.Samples != 2 || res.Fields == 0 {
 		t.Errorf("HealResult = %+v, want Samples=2 and Fields>0", res)
+	}
+}
+
+func TestHeal_ExtractorCostCeilingAborts(t *testing.T) {
+	db := openHealDB(t)
+	runID := store.NewRunID()
+	if err := db.BeginRun(runID, "cache-heal"); err != nil {
+		t.Fatal(err)
+	}
+	srvURL, host := healTwoPageSite(t)
+	budgetErr := fmt.Errorf("monthly budget $5.00 reached: %w", crawl.ErrCostCeiling)
+	fx := &healFakeExtractor{
+		extract: func(_ int, _ extract.ExtractInput) (map[string]any, error) {
+			return nil, budgetErr
+		},
+	}
+	_, err := Heal(t.Context(), db, runID, HealOptions{
+		Domain:    host,
+		SeedURL:   srvURL + "/seed",
+		Provider:  "openai",
+		Model:     "gpt-4o-mini",
+		Schema:    healPriceSchema(t),
+		Extractor: fx,
+	})
+	if err == nil {
+		t.Fatal("expected wrapped crawl.ErrCostCeiling error")
+	}
+	if !errors.Is(err, crawl.ErrCostCeiling) {
+		t.Errorf("err = %v, want crawl.ErrCostCeiling (must not be swallowed into ErrHealTooFew)", err)
+	}
+	if !strings.Contains(err.Error(), "monthly budget $5.00 reached") {
+		t.Errorf("err = %q, want original budget wording preserved", err.Error())
+	}
+	if code := ExitCode(err); code != 6 {
+		t.Errorf("ExitCode(err) = %d, want 6", code)
+	}
+	if got := fx.total(); got != 1 {
+		t.Errorf("extractor calls = %d, want 1 (aborted on first budget refusal)", got)
+	}
+}
+
+func TestHeal_ContextCanceledReturnsCtxErr(t *testing.T) {
+	db := openHealDB(t)
+	runID := store.NewRunID()
+	if err := db.BeginRun(runID, "cache-heal"); err != nil {
+		t.Fatal(err)
+	}
+	srvURL, host := healTwoPageSite(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	fx := &healFakeExtractor{
+		extract: func(_ int, _ extract.ExtractInput) (map[string]any, error) {
+			cancel()
+			return nil, context.Canceled
+		},
+	}
+	_, err := Heal(ctx, db, runID, HealOptions{
+		Domain:    host,
+		SeedURL:   srvURL + "/seed",
+		Provider:  "openai",
+		Model:     "gpt-4o-mini",
+		Schema:    healPriceSchema(t),
+		Extractor: fx,
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled (must not misreport as ErrHealTooFew)", err)
+	}
+	if errors.Is(err, ErrHealTooFew) {
+		t.Error("canceled Heal must not wrap ErrHealTooFew")
+	}
+}
+
+type nilRespFetcher struct{}
+
+func (nilRespFetcher) Fetch(context.Context, fetch.FetchRequest) (*fetch.FetchResponse, error) {
+	return nil, nil
+}
+func (nilRespFetcher) CanHandle(fetch.FetchRequest) bool { return true }
+func (nilRespFetcher) Close() error                      { return nil }
+
+func TestHeal_BoundaryValidation(t *testing.T) {
+	db := openHealDB(t)
+	sch := healPriceSchema(t)
+	fx := &healFakeExtractor{
+		extract: func(_ int, _ extract.ExtractInput) (map[string]any, error) {
+			return map[string]any{"name": "x", "price": 1.0}, nil
+		},
+	}
+	cases := []struct {
+		name string
+		db   *store.DB
+		opts HealOptions
+	}{
+		{"nil db", nil, HealOptions{Domain: "a.test", SeedURL: "https://a.test", Schema: sch, Extractor: fx}},
+		{"blank domain", db, HealOptions{Domain: "  ", SeedURL: "https://a.test", Schema: sch, Extractor: fx}},
+		{"blank seed", db, HealOptions{Domain: "a.test", SeedURL: "", Schema: sch, Extractor: fx}},
+		{"nil schema", db, HealOptions{Domain: "a.test", SeedURL: "https://a.test", Schema: nil, Extractor: fx}},
+		{"nil extractor", db, HealOptions{Domain: "a.test", SeedURL: "https://a.test", Schema: sch, Extractor: nil}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := Heal(t.Context(), tc.db, "run-1", tc.opts); err == nil {
+				t.Fatalf("Heal(%s) = nil, want error", tc.name)
+			}
+		})
+	}
+	// Custom fetcher returning (nil, nil) must not panic.
+	_, err := Heal(t.Context(), db, "run-2", HealOptions{
+		Domain:    "a.test",
+		SeedURL:   "https://a.test",
+		Schema:    sch,
+		Extractor: fx,
+		Fetcher:   nilRespFetcher{},
+	})
+	if !errors.Is(err, ErrHealTooFew) {
+		t.Errorf("nil response fetcher err = %v, want ErrHealTooFew (no panic)", err)
 	}
 }

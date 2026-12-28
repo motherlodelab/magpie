@@ -33,7 +33,10 @@ func defaultProfilesPath() string {
 	return filepath.Join(DefaultConfigDir(), "profiles.json")
 }
 
-// ProfilesPath returns the path to the saved credential profiles file.
+// ProfilesPath returns the path to the saved credential profiles file
+// (`DefaultConfigDir()/profiles.json`, i.e. `~/.config/magpie/profiles.json`
+// including `%USERPROFILE%\.config\magpie\profiles.json` on Windows to
+// preserve existing CLI user paths).
 func ProfilesPath() string {
 	profilesPathMu.RLock()
 	fn := profilesPathFn
@@ -79,12 +82,18 @@ func LoadProfiles() (map[string]Profile, error) {
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, fmt.Errorf("profiles: parse %s: %w", path, err)
 	}
+	if m == nil {
+		m = map[string]Profile{}
+	}
 	return m, nil
 }
 
 // SaveProfiles atomically persists m to ProfilesPath() (0700 dir, 0600 on
 // create; existing file permissions are preserved and never widened).
 func SaveProfiles(m map[string]Profile) error {
+	if m == nil {
+		m = map[string]Profile{}
+	}
 	data, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err
@@ -99,12 +108,13 @@ func SaveProfiles(m map[string]Profile) error {
 	return nil
 }
 
-// MaskSecret renders "first4…last4"; ≤8 chars collapse to "…".
+// MaskSecret renders "first4…last4" in runes; ≤8 runes collapse to "…".
 func MaskSecret(s string) string {
-	if len(s) <= 8 {
+	r := []rune(s)
+	if len(r) <= 8 {
 		return "…"
 	}
-	return s[:4] + "…" + s[len(s)-4:]
+	return string(r[:4]) + "…" + string(r[len(r)-4:])
 }
 
 // MaskHeader masks the value portion of a "Name: value" header line.

@@ -98,6 +98,7 @@ func TestMaskSecret_MaskHeader(t *testing.T) {
 		{"12345678", "…"},
 		{"short", "…"},
 		{"", "…"},
+		{"αβγδεζηθικλμ", "αβγδ…ικλμ"},
 	}
 	for _, tc := range secretCases {
 		if got := config.MaskSecret(tc.in); got != tc.want {
@@ -194,4 +195,34 @@ func TestResolveProfile_ExplicitWinsAndSortedKnown(t *testing.T) {
 	if !strings.Contains(err.Error(), wantKnown) {
 		t.Errorf("unknown profile err = %q, want substring %q", err.Error(), wantKnown)
 	}
+}
+
+func TestSaveProfiles_NilAndLoadNullReturnNonNilMap(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "profiles.json")
+	withProfilesFile(t, p)
+
+	if err := config.SaveProfiles(nil); err != nil {
+		t.Fatalf("SaveProfiles(nil): %v", err)
+	}
+	m, err := config.LoadProfiles()
+	if err != nil {
+		t.Fatalf("LoadProfiles after SaveProfiles(nil): %v", err)
+	}
+	if m == nil {
+		t.Fatal("LoadProfiles returned nil map after SaveProfiles(nil)")
+	}
+	m["ok"] = config.Profile{Cookies: "a=1"}
+
+	// Also guard an existing file containing literal JSON "null".
+	if err := os.WriteFile(p, []byte("null\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m2, err := config.LoadProfiles()
+	if err != nil {
+		t.Fatalf("LoadProfiles(null): %v", err)
+	}
+	if m2 == nil {
+		t.Fatal("LoadProfiles returned nil map for JSON null")
+	}
+	m2["ok"] = config.Profile{Cookies: "b=2"}
 }
