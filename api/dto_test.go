@@ -7,6 +7,7 @@ import (
 	"unicode"
 
 	"github.com/motherlodelab/magpie/crawl"
+	"github.com/motherlodelab/magpie/scrape"
 )
 
 // snake turns a Go field name into its json tag form (MaxPages →
@@ -151,5 +152,49 @@ func TestCrawlRequest_NoStrayKeys(t *testing.T) {
 		if !known[name] && !routeOnly[name] {
 			t.Errorf("CrawlRequest.%s matches no crawl.Options field", name)
 		}
+	}
+}
+
+// uncoveredSearchMultiOptions lists scrape.SearchMultiOptions fields missing
+// from req (by snake_case json key).
+func uncoveredSearchMultiOptions(req map[string]bool) []string {
+	opts := reflect.TypeFor[scrape.SearchMultiOptions]()
+	var missing []string
+	for i := 0; i < opts.NumField(); i++ {
+		f := opts.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		key := snake(f.Name)
+		if !req[key] {
+			missing = append(missing, f.Name+"→"+key)
+		}
+	}
+	return missing
+}
+
+// TestSearchRequest_CoversMulti mirrors TestCrawlRequest_CoversCrawlOptions:
+// every SearchMultiOptions field plus the singular/plural query & provider
+// pairs must exist on SearchRequest, with a vacuity guard proving a missing
+// key is caught.
+func TestSearchRequest_CoversMulti(t *testing.T) {
+	t.Parallel()
+	req := jsonKeys(reflect.TypeFor[SearchRequest]())
+	if missing := uncoveredSearchMultiOptions(req); len(missing) > 0 {
+		t.Errorf("scrape.SearchMultiOptions fields missing from SearchRequest: %v", missing)
+	}
+	for _, want := range []string{"query", "queries", "provider", "engines", "limit", "merge", "scrape_top"} {
+		if !req[want] {
+			t.Errorf("SearchRequest missing json key %q", want)
+		}
+	}
+	// Vacuity guard: drop merge and verify the helper names it.
+	stripped := map[string]bool{}
+	for k := range req {
+		stripped[k] = true
+	}
+	delete(stripped, "merge")
+	if got := uncoveredSearchMultiOptions(stripped); len(got) != 1 || got[0] != "Merge→merge" {
+		t.Errorf("vacuity guard: uncoveredSearchMultiOptions without merge = %v, want [Merge→merge]", got)
 	}
 }

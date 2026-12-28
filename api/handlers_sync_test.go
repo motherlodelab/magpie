@@ -331,6 +331,57 @@ func TestSync_Search(t *testing.T) {
 	assertResponse(t, s, http.MethodPost, "/api/v1/search", code, []byte(body))
 }
 
+func TestSync_SearchMulti(t *testing.T) {
+	s, _, _, _, ts := syncServer(t, "")
+	searx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("q") {
+		case "q1":
+			_, _ = w.Write([]byte(`{"results":[{"title":"Only Q1","url":"https://example.com/q1","content":"c1"},{"title":"Shared","url":"https://example.com/shared?utm_source=x","content":"cs"}]}`)) //nolint:errcheck // fixture
+		case "q2":
+			_, _ = w.Write([]byte(`{"results":[{"title":"Shared","url":"https://example.com/shared","content":"cs"},{"title":"Only Q2","url":"https://example.com/q2","content":"c2"}]}`)) //nolint:errcheck // fixture
+		default:
+			_, _ = w.Write([]byte(`{"results":[]}`)) //nolint:errcheck // fixture
+		}
+	}))
+	t.Cleanup(searx.Close)
+	t.Setenv("MAGPIE_SEARXNG_URL", searx.URL)
+
+	reqBody := `{"queries":["q1","q2"],"engines":["searxng"],"merge":"rrf","limit":10}`
+	validateJSON(t, requestSchema(t, s, http.MethodPost, "/api/v1/search"), "/api/v1/search multi request", []byte(reqBody))
+	code, body, _ := post(t, ts, "/api/v1/search", reqBody)
+	if code != http.StatusOK {
+		t.Fatalf("multi search = %d %s", code, body)
+	}
+	assertResponse(t, s, http.MethodPost, "/api/v1/search", code, []byte(body))
+	var resp SearchResponse
+	if err := json.Unmarshal([]byte(body), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(resp.Hits) != 3 {
+		t.Fatalf("hits = %d (%+v), want 3", len(resp.Hits), resp.Hits)
+	}
+	if resp.Hits[0].URL != "https://example.com/shared" || resp.Hits[0].Engine != "searxng" || resp.Hits[0].Query == "" {
+		t.Errorf("hit[0] = %+v, want shared URL tagged with engine & query", resp.Hits[0])
+	}
+
+	// Validation refusals return 400.
+	for _, tc := range []struct {
+		name, body string
+	}{
+		{"neither query nor queries", `{"provider":"searxng"}`},
+		{"both query and queries", `{"query":"q1","queries":["q2"]}`},
+		{"both provider and engines", `{"query":"q1","provider":"searxng","engines":["duckduckgo"]}`},
+		{"limit over 100", `{"queries":["q1"],"engines":["searxng"],"limit":101}`},
+		{"unknown merge", `{"queries":["q1"],"engines":["searxng"],"merge":"zip"}`},
+	} {
+		code, body, _ := post(t, ts, "/api/v1/search", tc.body)
+		if code != http.StatusBadRequest {
+			t.Errorf("%s = %d %s, want 400", tc.name, code, body)
+		}
+		assertResponse(t, s, http.MethodPost, "/api/v1/search", code, []byte(body))
+	}
+}
+
 func TestSync_Probe(t *testing.T) {
 	s, _, _, _, ts := syncServer(t, "")
 	f := newFixture(t)

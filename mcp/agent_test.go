@@ -1242,6 +1242,91 @@ func TestMCP_SearchZeroKeyProviderSmoke(t *testing.T) {
 	}
 }
 
+// TestSearch_Multi verifies the MCP search tool's multi-query/multi-engine
+// fan-out alongside byte-identical singular behavior.
+func TestSearch_Multi(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body string
+		switch r.URL.Query().Get("q") {
+		case "q1":
+			body = `{"results":[{"title":"Only Q1","url":"https://example.com/q1","content":"c1"},{"title":"Shared","url":"https://example.com/shared?utm_source=x","content":"cs"}]}`
+		case "q2":
+			body = `{"results":[{"title":"Shared","url":"https://example.com/shared","content":"cs"},{"title":"Only Q2","url":"https://example.com/q2","content":"c2"}]}`
+		default:
+			body = `{"results":[]}`
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Errorf("write: %v", err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("MAGPIE_SEARXNG_URL", srv.URL)
+
+	db := openMCPDB(t)
+	cs := dialInMemory(t, magpiemcp.NewServer(agentDeps(db, &fakeExtractor{}, nil, &fakeAgentFetcher{})), nil)
+
+	// Singular call keeps today's response shape (no engine/query tags on hits).
+	single := callTool(t, cs, "search", map[string]any{"query": "q1", "provider": "searxng", "limit": 5}, "")
+	if single.IsError {
+		t.Fatalf("singular search failed: %v", single.Content)
+	}
+	var singleOut map[string]any
+	if err := json.Unmarshal([]byte(single.Content[0].(*sdk.TextContent).Text), &singleOut); err != nil {
+		t.Fatalf("unmarshal singular: %v", err)
+	}
+	if singleOut["query"] != "q1" {
+		t.Errorf("singular query = %v, want q1", singleOut["query"])
+	}
+	if _, hasQueries := singleOut["queries"]; hasQueries {
+		t.Errorf("singular output should omit queries: %v", singleOut)
+	}
+	singleHits := singleOut["hits"].([]any)
+	if len(singleHits) != 2 {
+		t.Fatalf("singular hits = %d, want 2", len(singleHits))
+	}
+	firstSingle := singleHits[0].(map[string]any)
+	if _, hasEngine := firstSingle["engine"]; hasEngine {
+		t.Errorf("singular hit should omit engine: %v", firstSingle)
+	}
+
+	// Multi-query call fans out, deduplicates, ranks Shared #1 via RRF, and tags engine/query.
+	multi := callTool(t, cs, "search", map[string]any{
+		"queries": []string{"q1", "q2"},
+		"engines": []string{"searxng"},
+		"merge":   "rrf",
+		"limit":   "10", // widened stringy int
+	}, "")
+	if multi.IsError {
+		t.Fatalf("multi search failed: %v", multi.Content)
+	}
+	var multiOut magpiemcp.SearchOut
+	if err := json.Unmarshal([]byte(multi.Content[0].(*sdk.TextContent).Text), &multiOut); err != nil {
+		t.Fatalf("unmarshal multi: %v", err)
+	}
+	if len(multiOut.Hits) != 3 {
+		t.Fatalf("multi hits = %d (%+v), want 3 deduplicated hits", len(multiOut.Hits), multiOut.Hits)
+	}
+	if multiOut.Hits[0].URL != "https://example.com/shared" || multiOut.Hits[0].Engine != "searxng" || multiOut.Hits[0].Query == "" {
+		t.Errorf("multi hit[0] = %+v, want shared URL with engine & query tags", multiOut.Hits[0])
+	}
+
+	// Validation refusals: empty query/queries, mutually exclusive pairs, unknown merge.
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"neither query nor queries", map[string]any{"provider": "searxng"}},
+		{"both query and queries", map[string]any{"query": "q1", "queries": []string{"q2"}}},
+		{"both provider and engines", map[string]any{"query": "q1", "provider": "searxng", "engines": []string{"duckduckgo"}}},
+		{"bad merge", map[string]any{"queries": []string{"q1"}, "engines": []string{"searxng"}, "merge": "zip"}},
+	} {
+		res := callTool(t, cs, "search", tc.args, "")
+		if !res.IsError {
+			t.Errorf("%s: expected tool error", tc.name)
+		}
+	}
+}
+
 // TestScrapeOut_XHRShape — the agent-facing capture surface: ScrapeOut
 // marshals the xhr array when captures exist and omits the key entirely
 // otherwise (additive-omitempty — no envelope drift without capture_xhr).

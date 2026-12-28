@@ -678,18 +678,20 @@ rows — pass the same `--seeds-file` on resume so the warning stays active
 (a single-URL `--resume` is a one-seed run and stays silent by design).
 Repeated lines and overlapping sitemaps are deduped.
 
-#### `magpie search <query>` — SERP search, optional scrape-through
+#### `magpie search <query>...` — SERP search, optional scrape-through
 
 ```bash
-magpie search "vector databases"                          # duckduckgo, zero-key
+magpie search "vector databases"                                              # duckduckgo, zero-key
 magpie search "pricing" --provider brave --limit 5
-magpie search "launch" --scrape-top 3 --out results.jsonl  # scrape first 3 hits
+magpie search "q1" "q2" --provider brave --provider exa --limit 50 --merge rrf # multi-query/engine fan-out
+magpie search "launch" --scrape-top 3 --out results.jsonl                     # scrape first 3 hits
 ```
 
 | Flag | Values / default | Action |
 | :-- | :-- | :-- |
-| `--provider` | `brave\|serper\|serpapi\|searxng\|exa\|duckduckgo` (default duckduckgo) | SERP backend |
-| `--limit` | int (default 10) | Max hits |
+| `--provider` | `brave\|serper\|serpapi\|searxng\|exa\|duckduckgo` (repeatable; default duckduckgo) | SERP backend(s) |
+| `--limit` | int `1..100` (default 10) | Max hits per query and provider (paginates supported backends past one page) |
+| `--merge` | `rrf\|interleave` (default `rrf`) | Merge strategy for multi-query/multi-provider search |
 | `--scrape-top` | int (default 0) | Scrape the first N hits through the normal pipeline (page records embedded) |
 | `--out` | path (default stdout) | Write hits to a file |
 

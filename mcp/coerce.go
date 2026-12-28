@@ -455,3 +455,30 @@ func (in *ArchiveSearchIn) UnmarshalJSON(data []byte) error {
 	in.Q, in.Kind, in.RunID = sh.Q, sh.Kind, sh.RunID
 	return decodeFlexField("limit", sh.Limit, &in.Limit)
 }
+
+// UnmarshalJSON decodes SearchIn with param-named flex errors.
+func (in *SearchIn) UnmarshalJSON(data []byte) error {
+	var sh struct {
+		Query     string          `json:"query"`
+		Queries   json.RawMessage `json:"queries"`
+		Provider  string          `json:"provider"`
+		Engines   json.RawMessage `json:"engines"`
+		Limit     json.RawMessage `json:"limit"`
+		Merge     string          `json:"merge"`
+		ScrapeTop json.RawMessage `json:"scrape_top"`
+	}
+	if err := json.Unmarshal(data, &sh); err != nil {
+		return err
+	}
+	in.Query, in.Provider, in.Merge = sh.Query, sh.Provider, sh.Merge
+	if err := decodeFlexField("queries", sh.Queries, &in.Queries); err != nil {
+		return err
+	}
+	if err := decodeFlexField("engines", sh.Engines, &in.Engines); err != nil {
+		return err
+	}
+	if err := decodeFlexField("limit", sh.Limit, &in.Limit); err != nil {
+		return err
+	}
+	return decodeFlexField("scrape_top", sh.ScrapeTop, &in.ScrapeTop)
+}

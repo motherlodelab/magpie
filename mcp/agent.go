@@ -382,34 +382,73 @@ func extractPrompt(ctx context.Context, d Deps, in ExtractIn) (*sdk.CallToolResu
 
 // --- search ---
 
-// SearchIn is the search input: a SERP query via a BYOK/no-key backend,
-// optionally scraping the top hits through the normal pipeline.
+// SearchIn is the search input: one or more SERP queries via one or more
+// BYOK/no-key backends, optionally scraping the top hits through the normal
+// pipeline. Provide either query or queries (mutually exclusive).
 type SearchIn struct {
-	Query     string  `json:"query" jsonschema:"search query"`
-	Provider  string  `json:"provider,omitempty" jsonschema:"brave, serper, serpapi, searxng, exa, or duckduckgo (default duckduckgo — zero-key)"`
-	Limit     FlexInt `json:"limit,omitempty" jsonschema:"max hits (default 10)"`
-	ScrapeTop FlexInt `json:"scrape_top,omitempty" jsonschema:"scrape the first N hits through the normal pipeline"`
+	Query     string     `json:"query,omitempty" jsonschema:"single search query (mutually exclusive with queries)"`
+	Queries   StringList `json:"queries,omitempty" jsonschema:"multiple search queries to fan out and merge (mutually exclusive with query)"`
+	Provider  string     `json:"provider,omitempty" jsonschema:"brave, serper, serpapi, searxng, exa, or duckduckgo (default duckduckgo — zero-key; mutually exclusive with engines)"`
+	Engines   StringList `json:"engines,omitempty" jsonschema:"multiple search providers to fan out across: brave, serper, serpapi, searxng, exa, duckduckgo (mutually exclusive with provider)"`
+	Limit     FlexInt    `json:"limit,omitempty" jsonschema:"max hits per query and provider (default 10, 1..100)"`
+	Merge     string     `json:"merge,omitempty" jsonschema:"merge strategy for multi-query/multi-engine search: rrf (default) or interleave"`
+	ScrapeTop FlexInt    `json:"scrape_top,omitempty" jsonschema:"scrape the first N hits through the normal pipeline"`
 }
 
 // SearchOut is the search output: hits in position order, each with an
 // optional page record when scrape_top reached it.
 type SearchOut struct {
-	Query string                `json:"query" jsonschema:"the query"`
-	Hits  []scrape.SearchRecord `json:"hits" jsonschema:"hits in position order; page carries the scraped record when scrape_top ran"`
+	Query   string                `json:"query,omitempty" jsonschema:"the query (single-query mode)"`
+	Queries []string              `json:"queries,omitempty" jsonschema:"the queries (multi-query/multi-engine mode)"`
+	Hits    []scrape.SearchRecord `json:"hits" jsonschema:"hits in position order; page carries the scraped record when scrape_top ran"`
+	Capped  []scrape.SearchCap    `json:"capped,omitempty" jsonschema:"cells capped by a provider without pagination"`
 }
 
 func handleSearch(d Deps) func(context.Context, *sdk.CallToolRequest, SearchIn) (*sdk.CallToolResult, SearchOut, error) {
 	return func(ctx context.Context, _ *sdk.CallToolRequest, in SearchIn) (*sdk.CallToolResult, SearchOut, error) {
-		records, err := scrape.Search(ctx, d.ScrapeDeps, in.Query, scrape.SearchOptions{
-			Provider: in.Provider, Limit: int(in.Limit), ScrapeTop: int(in.ScrapeTop),
+		if in.Query != "" && len(in.Queries) > 0 {
+			return nil, SearchOut{}, fmt.Errorf("mcp: search: query and queries are mutually exclusive")
+		}
+		if in.Provider != "" && len(in.Engines) > 0 {
+			return nil, SearchOut{}, fmt.Errorf("mcp: search: provider and engines are mutually exclusive")
+		}
+		if in.Query == "" && len(in.Queries) == 0 {
+			return nil, SearchOut{}, fmt.Errorf("mcp: search: query or queries is required")
+		}
+		if int(in.Limit) < 0 || int(in.Limit) > scrape.MaxSearchLimit {
+			return nil, SearchOut{}, fmt.Errorf("mcp: search: limit %d must be between 1 and %d", int(in.Limit), scrape.MaxSearchLimit)
+		}
+		if len(in.Queries) == 0 && len(in.Engines) == 0 && in.Merge == "" {
+			records, err := scrape.Search(ctx, d.ScrapeDeps, in.Query, scrape.SearchOptions{
+				Provider: in.Provider, Limit: int(in.Limit), ScrapeTop: int(in.ScrapeTop),
+			})
+			if err != nil {
+				return nil, SearchOut{}, fmt.Errorf("mcp: search: %w", err)
+			}
+			if records == nil {
+				records = []scrape.SearchRecord{}
+			}
+			return nil, SearchOut{Query: in.Query, Hits: records}, nil
+		}
+		queries := []string(in.Queries)
+		if len(queries) == 0 {
+			queries = []string{in.Query}
+		}
+		providers := []string(in.Engines)
+		if len(providers) == 0 && in.Provider != "" {
+			providers = []string{in.Provider}
+		}
+		res, err := scrape.SearchMulti(ctx, d.ScrapeDeps, queries, providers, scrape.SearchMultiOptions{
+			Limit: int(in.Limit), Merge: in.Merge, ScrapeTop: int(in.ScrapeTop),
 		})
 		if err != nil {
 			return nil, SearchOut{}, fmt.Errorf("mcp: search: %w", err)
 		}
+		records := res.Records
 		if records == nil {
 			records = []scrape.SearchRecord{}
 		}
-		return nil, SearchOut{Query: in.Query, Hits: records}, nil
+		return nil, SearchOut{Queries: queries, Hits: records, Capped: res.Capped}, nil
 	}
 }
 

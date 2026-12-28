@@ -1,0 +1,2 @@
+// recorded 2026-12-28 from https://api-dashboard.search.brave.com/app/documentation/web-search/query (paginated offset=1 response shape, count <= 20)
+{"query":{"original":"golang scraping","more_results_available":true},"web":{"results":[{"title":"Go Scraping Page 2 Hit 1","url":"https://example.com/brave-p2-1","description":"Second page first result."},{"title":"Go Scraping Page 2 Hit 2","url":"https://example.com/brave-p2-2","description":"Second page second result."}]}}

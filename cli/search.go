@@ -14,24 +14,32 @@ import (
 )
 
 func newSearchCmd() *cobra.Command {
-	var provider, out string
+	var providers []string
+	var merge, out string
 	var limit, scrapeTop int
 	cmd := &cobra.Command{
-		Use:   "search <query>",
-		Short: "Search the web via a BYOK/no-key SERP provider, optionally scrape the top hits",
-		Args:  cobra.ExactArgs(1),
+		Use:   "search <query>...",
+		Short: "Search the web via BYOK/no-key SERP providers, optionally scrape the top hits",
+		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runSearch(cmd.Context(), args[0], provider, limit, scrapeTop, out)
+			return runSearch(cmd.Context(), args, providers, limit, merge, cmd.Flags().Changed("merge"), scrapeTop, out)
 		},
 	}
-	cmd.Flags().StringVar(&provider, "provider", "", "brave|serper|serpapi|searxng|exa|duckduckgo (default duckduckgo — zero-key)")
-	cmd.Flags().IntVar(&limit, "limit", 10, "max hits")
+	cmd.Flags().StringArrayVar(&providers, "provider", nil, "brave|serper|serpapi|searxng|exa|duckduckgo (repeatable; default duckduckgo — zero-key)")
+	cmd.Flags().IntVar(&limit, "limit", 10, "max hits per query and provider (1..100)")
+	cmd.Flags().StringVar(&merge, "merge", "rrf", "merge strategy: rrf|interleave")
 	cmd.Flags().IntVar(&scrapeTop, "scrape-top", 0, "scrape the first N hits through the normal pipeline")
 	cmd.Flags().StringVar(&out, "out", "", "output path (default stdout)")
 	return cmd
 }
 
-func runSearch(ctx context.Context, query, provider string, limit, scrapeTop int, out string) error {
+func runSearch(ctx context.Context, queries, providers []string, limit int, merge string, mergeChanged bool, scrapeTop int, out string) error {
+	if limit < 1 || limit > scrape.MaxSearchLimit {
+		return fail(2, "search: --limit %d must be between 1 and %d", limit, scrape.MaxSearchLimit)
+	}
+	if merge != "" && merge != "rrf" && merge != "interleave" {
+		return fail(2, "search: --merge %q unknown (want rrf|interleave)", merge)
+	}
 	cfg, err := resolveConfig()
 	if err != nil {
 		return err
@@ -42,11 +50,29 @@ func runSearch(ctx context.Context, query, provider string, limit, scrapeTop int
 	}
 	defer closeDB(db)
 
-	records, err := scrape.Search(ctx, scrapeDeps(db, cfg), query, scrape.SearchOptions{
-		Provider: provider, Limit: limit, ScrapeTop: scrapeTop,
-	})
+	deps := scrapeDeps(db, cfg)
+	var records []scrape.SearchRecord
+	if len(queries) == 1 && len(providers) <= 1 && !mergeChanged {
+		provider := ""
+		if len(providers) == 1 {
+			provider = providers[0]
+		}
+		records, err = scrape.Search(ctx, deps, queries[0], scrape.SearchOptions{
+			Provider: provider, Limit: limit, ScrapeTop: scrapeTop,
+		})
+	} else {
+		var res scrape.SearchMultiResult
+		res, err = scrape.SearchMulti(ctx, deps, queries, providers, scrape.SearchMultiOptions{
+			Limit: limit, Merge: merge, ScrapeTop: scrapeTop,
+		})
+		records = res.Records
+		for _, c := range res.Capped {
+			fmt.Fprintf(os.Stderr, "note: search %s (%q) capped at %d hits (provider has no pagination)\n", c.Engine, c.Query, c.Count) //nolint:errcheck // stderr advisory
+		}
+	}
 	if errors.Is(err, scrape.ErrMissingKey) { // QA ST9: --api-key and MAGPIE_API_KEY are LLM keys — name the engine's own
-		return fmt.Errorf("%w: set %s or `magpie config set-key %s`", err, config.KeyEnvVar(provider), provider)
+		p := missingSearchProvider(providers, cfg)
+		return fmt.Errorf("%w: set %s or `magpie config set-key %s`", err, config.KeyEnvVar(p), p)
 	}
 	if err != nil {
 		return err // exitFor owns the code mapping (missing key → 7)
@@ -66,4 +92,16 @@ func runSearch(ctx context.Context, query, provider string, limit, scrapeTop int
 		}
 	}
 	return nil
+}
+
+func missingSearchProvider(providers []string, cfg config.Config) string {
+	for _, p := range providers {
+		if scrape.SearchProviderNeedsKey(p) && cfg.APIKey(p) == "" {
+			return p
+		}
+	}
+	if len(providers) > 0 {
+		return providers[0]
+	}
+	return ""
 }

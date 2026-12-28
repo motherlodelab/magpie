@@ -1,0 +1,2 @@
+// recorded 2026-12-28 from https://serpapi.com/search-api (paginated start=20 response shape)
+{"search_parameters":{"engine":"google","q":"golang scraping","num":"20","start":"20"},"organic_results":[{"position":21,"title":"SerpAPI Page 2 Hit 1","link":"https://example.com/serpapi-p2-1","snippet":"SerpAPI second page first result."},{"position":22,"title":"SerpAPI Page 2 Hit 2","link":"https://example.com/serpapi-p2-2","snippet":"SerpAPI second page second result."}]}
