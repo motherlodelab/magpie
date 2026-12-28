@@ -13,10 +13,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/extract"
+	"github.com/motherlodelab/magpie/scrape"
 
 	"github.com/spf13/cobra"
 	"github.com/zalando/go-keyring"
@@ -1309,5 +1311,138 @@ func TestVersion_CmdAndFlag(t *testing.T) {
 	}
 	if !strings.Contains(out2, "magpie 0.2.0-test (") {
 		t.Errorf("version output = %q, want magpie 0.2.0-test (...)", out2)
+	}
+}
+
+// TestWatchCmd_IncludeExclude — US-T18-1: watch --once with --include and
+// repeatable --exclude exits 0, ignores outside-scope churn, and prints the
+// exact same line shape as an unscoped change when in-scope content moves.
+func TestWatchCmd_IncludeExclude(t *testing.T) {
+	var version atomic.Int32
+	version.Store(1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		ts, banner, price := "10:00 UTC", "Spring Sale Alpha", "10"
+		switch version.Load() {
+		case 2:
+			ts, banner = "10:05 UTC", "Summer Sale Beta"
+		case 3:
+			ts, banner, price = "10:10 UTC", "Autumn Sale Gamma", "20"
+		}
+		w.Header().Set("Content-Type", "text/html")
+		page := `<html><head><title>Scoped Watch</title></head><body><article>` +
+			`<header><h2 class="timestamp">Updated ` + ts + `</h2></header>` +
+			`<blockquote id="ad-banner"><p>Featured promotion: ` + banner + ` across every participating warehouse this week.</p></blockquote>` +
+			`<section id="price-box"><h2>Pricing</h2><p>The price is ` + price + ` dollars today. ` +
+			strings.Repeat("Honest filler prose keeps the gate satisfied. ", 8) +
+			`</p></section></article></body></html>`
+		_, _ = w.Write([]byte(page)) //nolint:errcheck // httptest local
+	}))
+	t.Cleanup(srv.Close)
+
+	runWatchOnce := func(t *testing.T, extra ...string) (int, string, string, error) {
+		t.Helper()
+		resetGlobals()
+		root := rootCmd()
+		args := append([]string{"watch", srv.URL, "--every", "30m", "--once", "--render", "static"}, extra...)
+		var code int
+		var err error
+		stdout, stderr := captureOutput(t, func() {
+			root.SetArgs(args)
+			code, err = executeFor(root)
+		})
+		return code, stdout, stderr, err
+	}
+
+	assertLineShape := func(t *testing.T, stdout string) {
+		t.Helper()
+		firstLine, rest, ok := strings.Cut(stdout, "\n")
+		if !ok || !strings.HasPrefix(firstLine, "changed=true old=") || !strings.Contains(firstLine, " new=") {
+			t.Errorf("change stdout line shape mismatch: %q", stdout)
+		}
+		if !strings.Contains(rest, "+ 20") {
+			t.Errorf("change diff missing + 20: %q", rest)
+		}
+	}
+
+	t.Run("include scopes watch and matches unscoped line shape", func(t *testing.T) {
+		testEnv(t, "watch-inc.db")
+		version.Store(1)
+		if code, out, stderr, err := runWatchOnce(t, "--include", "#price-box"); code != 0 || err != nil || out != "" {
+			t.Fatalf("baseline: code=%d err=%v out=%q stderr=%q", code, err, out, stderr)
+		}
+		version.Store(2)
+		if code, out, stderr, err := runWatchOnce(t, "--include", "#price-box"); code != 0 || err != nil || out != "" {
+			t.Fatalf("outside-scope churn: code=%d err=%v out=%q stderr=%q, want silence", code, err, out, stderr)
+		}
+		version.Store(3)
+		code, out, stderr, err := runWatchOnce(t, "--include", "#price-box")
+		if code != 0 || err != nil {
+			t.Fatalf("in-scope change: code=%d err=%v stderr=%q", code, err, stderr)
+		}
+		assertLineShape(t, out)
+	})
+
+	t.Run("repeatable exclude ignores churn and alerts on price change", func(t *testing.T) {
+		testEnv(t, "watch-exc.db")
+		version.Store(1)
+		flags := []string{"--exclude", "header .timestamp", "--exclude", "#ad-banner"}
+		if code, out, stderr, err := runWatchOnce(t, flags...); code != 0 || err != nil || out != "" {
+			t.Fatalf("baseline: code=%d err=%v out=%q stderr=%q", code, err, out, stderr)
+		}
+		version.Store(2)
+		if code, out, stderr, err := runWatchOnce(t, flags...); code != 0 || err != nil || out != "" {
+			t.Fatalf("excluded churn: code=%d err=%v out=%q stderr=%q, want silence", code, err, out, stderr)
+		}
+		version.Store(3)
+		code, out, stderr, err := runWatchOnce(t, flags...)
+		if code != 0 || err != nil {
+			t.Fatalf("in-scope change: code=%d err=%v stderr=%q", code, err, stderr)
+		}
+		assertLineShape(t, out)
+	})
+}
+
+// TestWatchCmd_BadSelectorExit2 — US-T18-1: malformed CSS selectors on watch
+// exit 2 pre-I/O with scrape's OptionsError sentence and zero HTTP requests.
+func TestWatchCmd_BadSelectorExit2(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+
+	for _, tc := range []struct {
+		name string
+		flag string
+		sel  string
+	}{
+		{"bad include", "--include", "a["},
+		{"bad exclude", "--exclude", "div["},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testEnv(t, "watch-bad-sel.db")
+			resetGlobals()
+			root := rootCmd()
+			var code int
+			var err error
+			_, stderr := captureOutput(t, func() {
+				root.SetArgs([]string{"watch", srv.URL, "--every", "30m", "--once", "--render", "static", tc.flag, tc.sel})
+				code, err = executeFor(root)
+			})
+			if code != 2 {
+				t.Fatalf("exit = %d (err=%v, stderr=%q), want 2", code, err, stderr)
+			}
+			var oe *scrape.OptionsError
+			if !errors.As(err, &oe) {
+				t.Errorf("err = %T (%v), want *scrape.OptionsError", err, err)
+			}
+			if !strings.Contains(stderr, "scrape:") || !strings.Contains(stderr, tc.sel) {
+				t.Errorf("stderr = %q, want OptionsError sentence naming %q", stderr, tc.sel)
+			}
+			if n := hits.Load(); n != 0 {
+				t.Errorf("HTTP requests = %d, want 0 (pre-I/O rejection)", n)
+			}
+		})
 	}
 }

@@ -132,9 +132,9 @@ func TestRecipe_KeyParity(t *testing.T) {
 	}{
 		{"scrape", newScrapeCmd, recipe.ScrapeSpec{}, []string{"actions"}}, // the action FILE flag: a recipe inlines `actions`
 		{"crawl", newCrawlCmd, recipe.CrawlSpec{}, []string{"resume", "actions", "status"}},
-		{"batch", newBatchCmd, recipe.BatchSpec{}, []string{"file"}}, // the recipe IS the URL list
-		{"watch", newWatchCmd, recipe.WatchSpec{}, nil},
-		{"research", newResearchCmd, recipe.ResearchSpec{}, []string{"yes"}}, // implied by `magpie run`
+		{"batch", newBatchCmd, recipe.BatchSpec{}, []string{"file"}},               // the recipe IS the URL list
+		{"watch", newWatchCmd, recipe.WatchSpec{}, []string{"include", "exclude"}}, // recipe v1 is frozen; watch CSS scope is CLI-only in v1
+		{"research", newResearchCmd, recipe.ResearchSpec{}, []string{"yes"}},       // implied by `magpie run`
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

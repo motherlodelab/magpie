@@ -19,6 +19,24 @@ type Scope struct {
 	OnlyMainContent bool
 }
 
+// ValidateScope compiles every selector in Include and Exclude with
+// cascadia.Compile so pre-I/O option validators can reject malformed CSS
+// selectors before any network request. ApplyScope retains its
+// warn-and-skip behaviour for direct callers.
+func ValidateScope(s Scope) error {
+	for _, sel := range s.Include {
+		if _, err := cascadia.Compile(sel); err != nil {
+			return fmt.Errorf("include selector %q: %w", sel, err)
+		}
+	}
+	for _, sel := range s.Exclude {
+		if _, err := cascadia.Compile(sel); err != nil {
+			return fmt.Errorf("exclude selector %q: %w", sel, err)
+		}
+	}
+	return nil
+}
+
 // ApplyScope is a goquery pre-pass on raw HTML: include selects the union
 // of matched subtrees (exclude wins), exclude removes matched nodes.
 // Invalid selectors warn-and-skip via cascadia.Compile (goquery.Find
