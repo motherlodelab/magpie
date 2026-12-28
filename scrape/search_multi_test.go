@@ -66,7 +66,8 @@ func TestSearchMulti_PaginatesPerProvider(t *testing.T) {
 			pageNum := mustAtoi(t, off)
 			results := make([]map[string]any, 0, cnt)
 			for i := 0; i < cnt; i++ {
-				id := pageNum*20 + i + 1
+				// Real Brave API skips count * offset results.
+				id := pageNum*cnt + i + 1
 				results = append(results, map[string]any{
 					"title":       fmt.Sprintf("Brave %d", id),
 					"url":         fmt.Sprintf("https://brave.example/hit-%d", id),
@@ -106,11 +107,12 @@ func TestSearchMulti_PaginatesPerProvider(t *testing.T) {
 		if err != nil {
 			t.Fatalf("SearchMulti: %v", err)
 		}
-		// Brave must receive 3 requests: offset=0 (count=20), offset=1 (count=20), offset=2 (count=10).
+		// Brave must receive 3 requests with constant count=20 so count*offset
+		// advances cleanly without rewinding: offset=0, 1, 2 (paginateHits slices to 50).
 		if wantOff := []string{"0", "1", "2"}; !reflect.DeepEqual(braveOffsets, wantOff) {
 			t.Errorf("brave offsets = %v, want %v", braveOffsets, wantOff)
 		}
-		if wantCnt := []int{20, 20, 10}; !reflect.DeepEqual(braveCounts, wantCnt) {
+		if wantCnt := []int{20, 20, 20}; !reflect.DeepEqual(braveCounts, wantCnt) {
 			t.Errorf("brave counts = %v, want %v", braveCounts, wantCnt)
 		}
 		// DuckDuckGo receives 1 request and reports Capped at 15.
@@ -141,7 +143,8 @@ func TestSearchMulti_PaginatesPerProvider(t *testing.T) {
 			serperPages = append(serperPages, body.Page)
 			items := make([]map[string]any, 0, body.Num)
 			for i := 0; i < body.Num; i++ {
-				id := (body.Page-1)*20 + i + 1
+				// Real Serper API skips (page-1) * num results.
+				id := (body.Page-1)*body.Num + i + 1
 				items = append(items, map[string]any{
 					"title":   fmt.Sprintf("Serper %d", id),
 					"link":    fmt.Sprintf("https://serper.example/hit-%d", id),

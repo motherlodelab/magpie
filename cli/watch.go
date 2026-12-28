@@ -129,11 +129,16 @@ func runWatch(ctx context.Context, rawURL string, o watchOptions) error {
 	// retry without a separate daemon.
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
-	q := webhook.NewQueue(db, webhook.QueueOptions{})
+	var q *webhook.Queue
+	if o.Webhook != "" {
+		q = webhook.NewQueue(db, webhook.QueueOptions{})
+	}
 	if err := check(); err != nil {
 		return err
 	}
-	_ = q.Drain(ctx, 0) //nolint:errcheck // best-effort drain; watch loop must continue on sink errors
+	if q != nil {
+		_ = q.Drain(ctx, 0) //nolint:errcheck // best-effort drain; watch loop must continue on sink errors
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -141,7 +146,9 @@ func runWatch(ctx context.Context, rawURL string, o watchOptions) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			_ = q.Drain(ctx, 0) //nolint:errcheck // best-effort drain between checks
+			if q != nil {
+				_ = q.Drain(ctx, 0) //nolint:errcheck // best-effort drain between checks
+			}
 			if err := check(); err != nil {
 				return err
 			}

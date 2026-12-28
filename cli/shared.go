@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
@@ -251,6 +252,7 @@ type markdownOut struct {
 	Title          string                      `json:"title"`
 	Markdown       string                      `json:"markdown"`
 	StructuredData json.RawMessage             `json:"structured_data"`
+	Tables         []clean.Table               `json:"tables,omitempty"`
 	XHR            []fetch.XHRCapture          `json:"xhr,omitempty"`
 	SuggestedAPI   []scrape.EndpointSuggestion `json:"suggested_api,omitempty"`
 	// Records/RecordCount ride a list-schema run (D10): the items across

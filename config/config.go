@@ -284,6 +284,9 @@ func applyKey(c *Config, key, value string) error {
 			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 				return fmt.Errorf("%w: ollama_host %q must be an http:// or https:// URL with a host", ErrInvalid, value)
 			}
+			if u.User != nil {
+				return fmt.Errorf("%w: ollama_host must not include userinfo credentials", ErrInvalid)
+			}
 			if u.RawQuery != "" || u.Fragment != "" {
 				return fmt.Errorf("%w: ollama_host %q must not include a query or fragment", ErrInvalid, value)
 			}

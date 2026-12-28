@@ -197,7 +197,7 @@ func (c *crawlContext) extractPage(ctx context.Context, cl core.Cleaned) (core.P
 	// Corpus mode: the cleaned markdown IS the record — no selectors, no
 	// heal, no domain state.
 	if c.opts.Corpus {
-		return core.PageResult{Task: cl.Task, Err: cl.Err, Title: cl.Page.Title, Text: cl.Page.Markdown}, nil
+		return core.PageResult{Task: cl.Task, Err: cl.Err, Title: cl.Page.Title, Text: cl.Page.Markdown, Tables: cl.Page.Tables}, nil
 	}
 	// Vertical dispatch (F-11): a typed zero-LLM extractor replaces the
 	// selector path for the dispatched pages — no cache interaction, as in

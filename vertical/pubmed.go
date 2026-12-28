@@ -3,7 +3,9 @@ package vertical
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"strings"
 )
@@ -73,11 +75,13 @@ type pubmedArticle struct {
 				} `xml:"JournalIssue"`
 				Title string `xml:"Title"`
 			} `xml:"Journal"`
-			Title    string `xml:"ArticleTitle"`
+			Title struct {
+				Inner string `xml:",innerxml"`
+			} `xml:"ArticleTitle"`
 			Abstract struct {
 				Texts []struct {
 					Label string `xml:"Label,attr"`
-					Body  string `xml:",chardata"`
+					Body  string `xml:",innerxml"`
 				} `xml:"AbstractText"`
 			} `xml:"Abstract"`
 			Authors []struct {
@@ -120,7 +124,7 @@ func extractPubMed(ctx context.Context, f Fetcher, u *url.URL) (map[string]any, 
 		"pmid": id,
 		"url":  "https://pubmed.ncbi.nlm.nih.gov/" + id + "/",
 	}
-	if title := foldSpaces(art.Medline.Article.Title); title != "" {
+	if title := foldSpaces(stripXMLInline(art.Medline.Article.Title.Inner)); title != "" {
 		rec["title"] = title
 	}
 	var authors []string
@@ -139,7 +143,7 @@ func extractPubMed(ctx context.Context, f Fetcher, u *url.URL) (map[string]any, 
 	}
 	var absParts []string
 	for _, part := range art.Medline.Article.Abstract.Texts {
-		txt := foldSpaces(part.Body)
+		txt := foldSpaces(stripXMLInline(part.Body))
 		if txt == "" {
 			continue
 		}
@@ -176,4 +180,28 @@ func extractPubMed(ctx context.Context, f Fetcher, u *url.URL) (map[string]any, 
 		}
 	}
 	return rec, nil
+}
+
+// stripXMLInline extracts all character data from an XML fragment, preserving
+// text inside inline PubMed tags (<i>, <b>, <sup>, <sub>, <u>) and decoding
+// XML character entities.
+func stripXMLInline(inner string) string {
+	if !strings.ContainsAny(inner, "<&") {
+		return inner
+	}
+	dec := xml.NewDecoder(strings.NewReader("<r>" + inner + "</r>"))
+	var b strings.Builder
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return inner
+		}
+		if cd, ok := tok.(xml.CharData); ok {
+			b.Write(cd)
+		}
+	}
+	return b.String()
 }

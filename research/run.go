@@ -308,6 +308,15 @@ func Run(ctx context.Context, d scrape.Deps, j Job) (rep Report, err error) {
 	if err != nil {
 		return rep, err
 	}
+	if mat != nil {
+		mb, merr := json.Marshal(mat)
+		if merr != nil {
+			return rep, fmt.Errorf("research: encode matrix: %w", merr)
+		}
+		if err = d.DB.SetResearchMatrix(r.id, string(mb)); err != nil {
+			return rep, err
+		}
+	}
 	if err = d.DB.FinishResearchRun(r.id, "done", md); err != nil {
 		return rep, err
 	}

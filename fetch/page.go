@@ -106,23 +106,7 @@ func (r *RodFetcher) openPage(cctx context.Context, req FetchRequest, caps *xhrC
 	var sessionCookies []*proto.NetworkCookieParam
 	if req.Cookies == "" && req.Session != nil {
 		if matched, merr := session.MatchingCookies(*req.Session, req.URL); merr == nil && len(matched) > 0 {
-			for _, c := range matched {
-				path := c.Path
-				if path == "" {
-					path = "/"
-				}
-				p := &proto.NetworkCookieParam{
-					Name:     c.Name,
-					Value:    c.Value,
-					Domain:   c.Domain,
-					Path:     path,
-					HTTPOnly: c.HTTPOnly,
-				}
-				if !c.Expires.IsZero() {
-					p.Expires = proto.TimeSinceEpoch(c.Expires.Unix())
-				}
-				sessionCookies = append(sessionCookies, p)
-			}
+			sessionCookies = buildSessionCookieParams(req.URL, matched)
 			if uaOverride == "" && req.Session.UserAgent != "" {
 				uaOverride = req.Session.UserAgent
 			}
@@ -277,4 +261,37 @@ func (r *RodFetcher) openLoadedPage(cctx context.Context, req FetchRequest, caps
 		}
 	}
 	return nil, nil, fmt.Errorf("fetch: wait load: %w", firstErr)
+}
+
+// buildSessionCookieParams converts RFC 6265-matched session cookies into
+// Chromium CDP NetworkCookieParam entries. Host-only cookies (HostOnly == true
+// or no leading dot in Domain) pass URL with Domain omitted so Chromium keeps
+// them host-only instead of turning them into subdomain-wide cookies; HTTPS
+// targets always set Secure so cookies never ride cleartext HTTP downgrades.
+func buildSessionCookieParams(reqURL string, matched []session.Cookie) []*proto.NetworkCookieParam {
+	isHTTPS := strings.HasPrefix(strings.ToLower(strings.TrimSpace(reqURL)), "https://")
+	out := make([]*proto.NetworkCookieParam, 0, len(matched))
+	for _, c := range matched {
+		p := c.Path
+		if p == "" {
+			p = "/"
+		}
+		param := &proto.NetworkCookieParam{
+			Name:     c.Name,
+			Value:    c.Value,
+			Path:     p,
+			Secure:   isHTTPS,
+			HTTPOnly: c.HTTPOnly,
+		}
+		if c.HostOnly || !strings.HasPrefix(c.Domain, ".") {
+			param.URL = reqURL
+		} else {
+			param.Domain = c.Domain
+		}
+		if !c.Expires.IsZero() {
+			param.Expires = proto.TimeSinceEpoch(c.Expires.Unix())
+		}
+		out = append(out, param)
+	}
+	return out
 }

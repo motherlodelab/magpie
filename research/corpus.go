@@ -92,6 +92,75 @@ func corpusContentType(ext string) (contentType string, isMarkdownText, supporte
 	}
 }
 
+// ErrCorpusDisallowed marks a headless surface (MCP or REST API) refusing
+// local corpus paths because MAGPIE_CORPUS_ROOT is unset or a requested path
+// escapes the configured root.
+var ErrCorpusDisallowed = errors.New("research: headless corpus access is disabled")
+
+// CheckHeadlessCorpus enforces a server-side opt-in and directory containment
+// gate for headless surfaces (MCP, REST API). Empty paths are always allowed.
+// When non-empty, MAGPIE_CORPUS_ROOT must name an existing directory and every
+// requested path must stay within it without symlink escapes.
+func CheckHeadlessCorpus(paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	rootRaw := strings.TrimSpace(os.Getenv("MAGPIE_CORPUS_ROOT"))
+	if rootRaw == "" {
+		return fmt.Errorf("%w: set MAGPIE_CORPUS_ROOT to an allowed directory to opt in", ErrCorpusDisallowed)
+	}
+	absRoot, err := filepath.Abs(rootRaw)
+	if err != nil {
+		return fmt.Errorf("%w: invalid MAGPIE_CORPUS_ROOT: %v", ErrCorpusDisallowed, err)
+	}
+	realRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return fmt.Errorf("%w: invalid MAGPIE_CORPUS_ROOT: %v", ErrCorpusDisallowed, err)
+	}
+	rfi, err := os.Stat(realRoot)
+	if err != nil || !rfi.IsDir() {
+		return fmt.Errorf("%w: MAGPIE_CORPUS_ROOT must be an existing directory", ErrCorpusDisallowed)
+	}
+	for _, raw := range paths {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			return fmt.Errorf("research: corpus: empty path")
+		}
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return fmt.Errorf("%w: path outside MAGPIE_CORPUS_ROOT", ErrCorpusDisallowed)
+		}
+		// Check lexical containment before any filesystem stat so callers
+		// cannot probe arbitrary host path existence outside MAGPIE_CORPUS_ROOT.
+		if !isWithinRoot(absRoot, abs) && !isWithinRoot(realRoot, abs) {
+			return fmt.Errorf("%w: path %q is outside MAGPIE_CORPUS_ROOT", ErrCorpusDisallowed, p)
+		}
+		lfi, err := os.Lstat(abs)
+		if err != nil {
+			return fmt.Errorf("research: corpus: %q: %w", p, err)
+		}
+		if lfi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%w: symlink %q is not allowed", ErrCorpusDisallowed, p)
+		}
+		resolved, err := filepath.EvalSymlinks(abs)
+		if err != nil {
+			return fmt.Errorf("research: corpus: %q: %w", p, err)
+		}
+		if !isWithinRoot(realRoot, resolved) {
+			return fmt.Errorf("%w: path %q escapes MAGPIE_CORPUS_ROOT", ErrCorpusDisallowed, p)
+		}
+	}
+	return nil
+}
+
+func isWithinRoot(root, target string) bool {
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
 // ingestLocal ingests all configured Corpus paths and FromRun records into
 // snapshots + run_snapshots + archive_docs before planning begins.
 func (r *run) ingestLocal(ctx context.Context) error {
@@ -100,8 +169,12 @@ func (r *run) ingestLocal(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		fi, err := os.Stat(root)
+		fi, err := os.Lstat(root)
 		if err != nil {
+			r.unreadableLocal = append(r.unreadableLocal, root)
+			continue
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
 			r.unreadableLocal = append(r.unreadableLocal, root)
 			continue
 		}

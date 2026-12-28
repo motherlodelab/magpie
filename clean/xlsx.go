@@ -12,33 +12,52 @@ import (
 	"strings"
 )
 
-func cleanXLSX(entries map[string]*zip.File, raw RawPage) (CleanedPage, error) {
-	wbBytes, _, err := readZipEntry(entries, "xl/workbook.xml")
+func cleanXLSX(entries map[string]*zip.File, budget *zipBudget, raw RawPage) (CleanedPage, error) {
+	wbBytes, _, err := budget.readEntry(entries, "xl/workbook.xml")
 	if err != nil {
 		return CleanedPage{}, fmt.Errorf("clean: xlsx: %w", err)
 	}
 	var shared []string
-	if ssBytes, ok, serr := readZipEntry(entries, "xl/sharedStrings.xml"); ok && serr == nil {
+	ssBytes, ok, serr := budget.readEntry(entries, "xl/sharedStrings.xml")
+	if serr != nil {
+		return CleanedPage{}, fmt.Errorf("clean: xlsx: sharedStrings: %w", serr)
+	}
+	if ok {
 		shared, err = parseXLSXSharedStrings(ssBytes)
 		if err != nil {
 			return CleanedPage{}, fmt.Errorf("clean: xlsx: sharedStrings: %w", err)
 		}
 	}
 	var rels map[string]string
-	if relBytes, ok, rerr := readZipEntry(entries, "xl/_rels/workbook.xml.rels"); ok && rerr == nil {
+	relBytes, ok, rerr := budget.readEntry(entries, "xl/_rels/workbook.xml.rels")
+	if rerr != nil {
+		return CleanedPage{}, fmt.Errorf("clean: xlsx: rels: %w", rerr)
+	}
+	if ok {
 		rels = parseRels(relBytes)
 	}
 	sheets, err := parseXLSXWorkbook(wbBytes)
 	if err != nil {
 		return CleanedPage{}, fmt.Errorf("clean: xlsx: workbook: %w", err)
 	}
+	if len(sheets) > maxXLSXSheets {
+		return CleanedPage{}, fmt.Errorf("clean: xlsx: too many sheets (%d > %d)", len(sheets), maxXLSXSheets)
+	}
 
 	var tables []Table
 	var sections []string
+	seenTargets := make(map[string]bool, len(sheets))
 	for i, sh := range sheets {
 		target := resolveXLSXSheetPath(rels, sh.relID, i+1)
-		sheetBytes, ok, serr := readZipEntry(entries, target)
-		if !ok || serr != nil {
+		if seenTargets[target] {
+			return CleanedPage{}, fmt.Errorf("clean: xlsx: duplicate sheet target %q", target)
+		}
+		seenTargets[target] = true
+		sheetBytes, ok, serr := budget.readEntry(entries, target)
+		if serr != nil {
+			return CleanedPage{}, fmt.Errorf("clean: xlsx: sheet %q: %w", sh.name, serr)
+		}
+		if !ok {
 			continue
 		}
 		tbl, hasRows, perr := parseXLSXSheet(sheetBytes, sh.name, shared)
@@ -56,7 +75,10 @@ func cleanXLSX(entries map[string]*zip.File, raw RawPage) (CleanedPage, error) {
 		sections = append(sections, header+formatGFMTable(tbl))
 	}
 
-	title := parseCoreTitle(entries)
+	title, err := parseCoreTitle(entries, budget)
+	if err != nil {
+		return CleanedPage{}, fmt.Errorf("clean: xlsx: %w", err)
+	}
 	if title == "" {
 		title = docTitle(sourceURLOf(raw), ".xlsx")
 	}

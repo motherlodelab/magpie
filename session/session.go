@@ -25,8 +25,8 @@ var ErrNoSession = errors.New("session: no saved session")
 // session attachment because MAGPIE_ALLOW_SESSIONS=1 is not set.
 var ErrSessionsDisallowed = errors.New("session: headless session attachment is disabled")
 
-// Session is one captured login per site. Its JSON tags match Desktop's
-// sessions_store.go verbatim so sealed blobs interchange unchanged.
+// Session is one captured login per site. Its JSON wire tags are part of the
+// sealed-blob compatibility contract so existing blobs interchange unchanged.
 // It marshals ONLY inside the sealed blob — never across a log, error, or list.
 type Session struct {
 	Domain     string    `json:"domain"`
@@ -42,7 +42,7 @@ func (s Session) String() string {
 	return fmt.Sprintf("session{domain=%q cookies=%d expired=%t}", s.Domain, len(s.Cookies), !s.ExpiredAt.IsZero())
 }
 
-// Cookie is one jar entry. JSON tags match Desktop's sessions_store.go verbatim.
+// Cookie is one jar entry in the sealed session blob.
 type Cookie struct {
 	Name     string    `json:"name"`
 	Value    string    `json:"value"`

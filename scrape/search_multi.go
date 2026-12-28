@@ -111,6 +111,7 @@ func SearchMulti(ctx context.Context, d Deps, queries, providers []string, o Sea
 		Transport: fetch.GuardedTransportWithOptions(fetch.SSRFOptions{AllowPrivate: true}),
 		Timeout:   15 * time.Second,
 	}
+	defer client.CloseIdleConnections()
 	keyCtx := context.WithValue(ctx, searchKeysKey{}, keys)
 
 	g, gctx := errgroup.WithContext(keyCtx)
@@ -234,8 +235,11 @@ func fetchProviderHits(ctx context.Context, c *http.Client, provider, query stri
 			h, err := searchBrave(ctx, c, query, limit)
 			return h, false, err
 		}
-		h, err := paginateHits(limit, searchMaxPages, func(page, want, _ int) ([]SearchHit, error) {
-			return searchBravePage(ctx, c, query, min(want, searchPageSize), page)
+		// Brave computes skipped results as count*offset; keep count fixed at
+		// searchPageSize across paginated requests so the last page does not
+		// rewind into previously returned hits (paginateHits caps at limit).
+		h, err := paginateHits(limit, searchMaxPages, func(page, _, _ int) ([]SearchHit, error) {
+			return searchBravePage(ctx, c, query, searchPageSize, page)
 		})
 		return h, false, err
 
@@ -244,8 +248,11 @@ func fetchProviderHits(ctx context.Context, c *http.Client, provider, query stri
 			h, err := searchSerper(ctx, c, query, limit)
 			return h, false, err
 		}
-		h, err := paginateHits(limit, searchMaxPages, func(page, want, _ int) ([]SearchHit, error) {
-			return searchSerperPage(ctx, c, query, min(want, searchPageSize), page+1)
+		// Serper computes offset from (page-1)*num; keep num fixed at
+		// searchPageSize across paginated requests so the last page does not
+		// rewind into previously returned hits (paginateHits caps at limit).
+		h, err := paginateHits(limit, searchMaxPages, func(page, _, _ int) ([]SearchHit, error) {
+			return searchSerperPage(ctx, c, query, searchPageSize, page+1)
 		})
 		return h, false, err
 

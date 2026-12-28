@@ -970,6 +970,8 @@ func TestOpen_AdditiveTablesOnly(t *testing.T) {
 		"index:idx_webhook_due",
 		"table:webhook_deliveries",
 		// F-42a additive tables (archive_docs + archive_fts + FTS5 shadow tables)
+		"index:idx_archive_kind_url",
+		"index:idx_archive_run",
 		"table:archive_docs",
 		"table:archive_fts",
 		"table:archive_fts_config",

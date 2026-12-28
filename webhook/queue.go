@@ -191,6 +191,27 @@ func (q *Queue) DeliverID(ctx context.Context, id string) error {
 	return nil
 }
 
+func (q *Queue) claimDue() (store.WebhookDelivery, bool, error) {
+	if q.resolve == nil {
+		return q.db.ClaimDueRawURLDelivery(q.now(), q.lease)
+	}
+	return q.db.ClaimDueDelivery(q.now(), q.lease)
+}
+
+func (q *Queue) nextDueAt() (time.Time, bool, error) {
+	if q.resolve == nil {
+		return q.db.NextDueRawURLDeliveryAt(q.now())
+	}
+	return q.db.NextDueDeliveryAt(q.now())
+}
+
+func (q *Queue) countStatus(status string) (int, error) {
+	if q.resolve == nil {
+		return q.db.CountRawURLDeliveries(status)
+	}
+	return q.db.CountDeliveries(status)
+}
+
 // drainNow drains all currently due rows (next_retry_at <= now) without
 // waiting for future backoffs.
 func (q *Queue) drainNow(ctx context.Context) error {
@@ -208,7 +229,7 @@ func (q *Queue) drainNow(ctx context.Context) error {
 				// Worker pool full; wait for one worker to complete.
 				goto waitActive
 			}
-			row, ok, err := q.db.ClaimDueDelivery(q.now(), q.lease)
+			row, ok, err := q.claimDue()
 			if err != nil {
 				<-sem
 				wg.Wait()
@@ -257,13 +278,14 @@ func (q *Queue) loop(ctx context.Context, stopWhenIdle bool) error {
 	done := make(chan struct{}, 1)
 
 	for ctx.Err() == nil {
+		claimedAny := false
 		for ctx.Err() == nil {
 			select {
 			case sem <- struct{}{}:
 			default:
 				goto waitNext
 			}
-			row, ok, err := q.db.ClaimDueDelivery(q.now(), q.lease)
+			row, ok, err := q.claimDue()
 			if err != nil {
 				<-sem
 				wg.Wait()
@@ -273,6 +295,7 @@ func (q *Queue) loop(ctx context.Context, stopWhenIdle bool) error {
 				<-sem
 				break
 			}
+			claimedAny = true
 			active.Add(1)
 			wg.Add(1)
 			go func(r store.WebhookDelivery) {
@@ -291,12 +314,12 @@ func (q *Queue) loop(ctx context.Context, stopWhenIdle bool) error {
 
 	waitNext:
 		if stopWhenIdle && active.Load() == 0 {
-			pending, err := q.db.CountDeliveries(store.DeliveryPending)
+			pending, err := q.countStatus(store.DeliveryPending)
 			if err != nil {
 				wg.Wait()
 				return err
 			}
-			delivering, err := q.db.CountDeliveries(store.DeliveryDelivering)
+			delivering, err := q.countStatus(store.DeliveryDelivering)
 			if err != nil {
 				wg.Wait()
 				return err
@@ -307,7 +330,7 @@ func (q *Queue) loop(ctx context.Context, stopWhenIdle bool) error {
 			}
 		}
 
-		nextAt, hasNext, err := q.db.NextDueDeliveryAt(q.now())
+		nextAt, hasNext, err := q.nextDueAt()
 		if err != nil {
 			wg.Wait()
 			return err
@@ -322,14 +345,20 @@ func (q *Queue) loop(ctx context.Context, stopWhenIdle bool) error {
 		}
 		delay := nextAt.Sub(q.now())
 		if delay <= 0 {
-			// Either a row just became due or all workers are busy.
 			if active.Load() >= maxQueueWorkers {
 				select {
 				case <-ctx.Done():
 				case <-done:
 				}
+				continue
 			}
-			continue
+			if !claimedAny {
+				// Nothing was claimable despite a past next_retry_at (e.g. a
+				// sibling lease racing); pause briefly instead of spinning CPU.
+				delay = min(50*time.Millisecond, q.backoff)
+			} else {
+				continue
+			}
 		}
 		timer := time.NewTimer(delay)
 		select {

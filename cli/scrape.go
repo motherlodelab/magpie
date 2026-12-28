@@ -329,7 +329,8 @@ func markdownDoc(r scrape.Result) (string, error) {
 	return marshalOut(markdownOut{
 		URL: r.URL, FinalURL: r.FinalURL, Title: r.Title,
 		Markdown: r.Markdown, StructuredData: orEmpty(r.StructuredData),
-		XHR: r.XHR, SuggestedAPI: r.SuggestedEndpoints,
+		Tables: r.Cleaned.Tables,
+		XHR:    r.XHR, SuggestedAPI: r.SuggestedEndpoints,
 		Records: r.Records, RecordCount: len(r.Records),
 	}, "scrape")
 }

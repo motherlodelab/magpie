@@ -19,6 +19,7 @@ type ResearchRun struct {
 	Status     string // running|writing|done|failed|stopped
 	Steer      string // latest steering message (resume reads it)
 	Report     string // final markdown; "" unless done
+	Matrix     string // structured Matrix JSON; "" when no --matrix was requested
 	StartedAt  time.Time
 	FinishedAt time.Time // zero while in flight
 }
@@ -96,6 +97,17 @@ func (d *DB) SetResearchOptions(runID, options string) error {
 		options, runID)
 }
 
+// SetResearchMatrix stores the structured comparison matrix JSON beside a
+// research run's report. Empty string clears it; non-empty input must be valid JSON.
+func (d *DB) SetResearchMatrix(runID, matrixJSON string) error {
+	if matrixJSON != "" && !json.Valid([]byte(matrixJSON)) {
+		return fmt.Errorf("store: set research matrix: run %q: matrix is not JSON", runID)
+	}
+	return d.execOne("set research matrix", fmt.Sprintf("unknown research run %q", runID),
+		`UPDATE research_runs SET matrix=? WHERE run_id=?`,
+		matrixJSON, runID)
+}
+
 // FinishResearchRun ends an in-flight run as done, failed or stopped. A
 // report is stored iff the status is done, and indexed in archive_docs in the
 // same transaction.
@@ -141,9 +153,9 @@ func (d *DB) GetResearchRun(runID string) (ResearchRun, error) {
 	r := ResearchRun{RunID: runID}
 	var started string
 	var finished sql.NullString
-	err := d.db.QueryRow(`SELECT question, plan, options, status, steer, COALESCE(report,''), started_at, finished_at
+	err := d.db.QueryRow(`SELECT question, plan, options, status, steer, COALESCE(report,''), COALESCE(matrix,''), started_at, finished_at
 		FROM research_runs WHERE run_id=?`, runID).
-		Scan(&r.Question, &r.Plan, &r.Options, &r.Status, &r.Steer, &r.Report, &started, &finished)
+		Scan(&r.Question, &r.Plan, &r.Options, &r.Status, &r.Steer, &r.Report, &r.Matrix, &started, &finished)
 	if err == sql.ErrNoRows {
 		return ResearchRun{}, fmt.Errorf("store: unknown research run %q", runID)
 	}

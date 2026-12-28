@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strings"
@@ -287,8 +288,16 @@ func ResolveOllamaHost(configured string) (string, error) {
 	raw := cmp.Or(
 		strings.TrimSpace(configured),
 		strings.TrimSpace(os.Getenv("MAGPIE_OLLAMA_HOST")),
-		strings.TrimSpace(os.Getenv("OLLAMA_HOST")),
 	)
+	if raw == "" {
+		raw = strings.TrimSpace(os.Getenv("OLLAMA_HOST"))
+		// Upstream Ollama CLI accepts schemeless host:port (e.g. 127.0.0.1:11434).
+		if raw != "" && !strings.Contains(raw, "://") {
+			if host, port, err := net.SplitHostPort(raw); err == nil && host != "" && port != "" {
+				raw = "http://" + raw
+			}
+		}
+	}
 	if raw == "" {
 		return "", nil
 	}

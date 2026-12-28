@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/proto"
 )
 
@@ -68,6 +69,21 @@ func PrintPDF(ctx context.Context, html string, o PDFOptions) ([]byte, error) {
 		return nil, fmt.Errorf("fetch: print pdf: open page: %w", err)
 	}
 	defer func() { _ = page.Close() }() //nolint:errcheck // page teardown; failure unactionable
+	// Enforce the self-contained HTML contract: block all subresource network
+	// requests (e.g. external images/stylesheets or metadata IPs) inside PDF renders.
+	router := page.HijackRequests()
+	if err := router.Add("*", "", func(h *rod.Hijack) {
+		scheme := strings.ToLower(h.Request.URL().Scheme)
+		if scheme == "data" || scheme == "about" {
+			h.ContinueRequest(&proto.FetchContinueRequest{})
+			return
+		}
+		h.Response.Fail(proto.NetworkErrorReasonBlockedByClient)
+	}); err != nil {
+		return nil, fmt.Errorf("fetch: print pdf: hijack: %w", err)
+	}
+	go router.Run()
+	defer func() { _ = router.Stop() }() //nolint:errcheck // teardown; failure unactionable
 	if err := page.Context(cctx).SetDocumentContent(html); err != nil {
 		return nil, fmt.Errorf("fetch: print pdf: set content: %w", err)
 	}

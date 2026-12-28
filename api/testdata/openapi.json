@@ -1218,6 +1218,51 @@
           "structured_data": {
             "description": "JSON-LD / OpenGraph / microdata the cleaner found (markdown-only runs)"
           },
+          "tables": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "caption": {
+                  "type": "string"
+                },
+                "headers": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "rows": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": [
+                      "null",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "required": [
+                "caption",
+                "headers",
+                "rows"
+              ],
+              "additionalProperties": false
+            },
+            "description": "structured tables extracted from the page"
+          },
           "extracted": {
             "type": "object",
             "description": "the record (with a schema)",

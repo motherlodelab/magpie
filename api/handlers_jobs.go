@@ -371,6 +371,10 @@ func (s *Server) handleResearch(w http.ResponseWriter, r *http.Request) {
 			opts.MaxCostUSD = research.DefaultMaxCostUSD
 		}
 	}
+	if err := research.CheckHeadlessCorpus(opts.Corpus); err != nil {
+		writeError(w, r, validation(err))
+		return
+	}
 	norm, err := opts.Normalized()
 	if err != nil {
 		writeError(w, r, validation(err))

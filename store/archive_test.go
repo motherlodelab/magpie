@@ -107,7 +107,7 @@ func TestArchive_RoundTrip(t *testing.T) {
 		t.Fatalf("diacritics hits = %+v, want shop.example/a", diacHits)
 	}
 
-	// Custom highlight markers (for Desktop T23).
+	// Custom highlight markers for caller-side snippet rendering.
 	marked, err := db.SearchArchive("espresso", store.ArchiveQuery{
 		MarkStart: "<mark>",
 		MarkEnd:   "</mark>",

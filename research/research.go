@@ -168,11 +168,11 @@ func (o Options) Normalized() (Options, error) {
 			if err != nil {
 				return Options{}, fmt.Errorf("research: corpus: %q: %w", p, err)
 			}
-			fi, err := os.Stat(abs)
+			fi, err := os.Lstat(abs)
 			if err != nil {
 				return Options{}, fmt.Errorf("research: corpus: %q: %w", p, err)
 			}
-			if !fi.Mode().IsRegular() && !fi.IsDir() {
+			if fi.Mode()&os.ModeSymlink != 0 || (!fi.Mode().IsRegular() && !fi.IsDir()) {
 				return Options{}, fmt.Errorf("research: corpus: %q: not a regular file or directory", p)
 			}
 			out = append(out, abs)

@@ -156,23 +156,41 @@ func (d *DB) GetDelivery(id string) (WebhookDelivery, error) {
 	return row, nil
 }
 
+const rawURLEndpointClause = `(endpoint LIKE 'http://%' OR endpoint LIKE 'https://%')`
+
 // ClaimDueDelivery atomically claims the oldest due pending row — or a
 // delivering row whose lease expired — for an endpoint that does not
 // already hold an active delivering lease. Returns (zero, false, nil)
 // when nothing is claimable.
 func (d *DB) ClaimDueDelivery(now time.Time, lease time.Duration) (WebhookDelivery, bool, error) {
+	return d.claimDueDelivery(now, lease, false)
+}
+
+// ClaimDueRawURLDelivery is like ClaimDueDelivery but restricts claims to
+// rows whose endpoint is a raw http:// or https:// URL. Callers without an
+// endpoint-ID resolver (e.g. CLI watch / webhook flush) use this so rows
+// belonging to another caller's endpoint IDs are never claimed or dead-lettered.
+func (d *DB) ClaimDueRawURLDelivery(now time.Time, lease time.Duration) (WebhookDelivery, bool, error) {
+	return d.claimDueDelivery(now, lease, true)
+}
+
+func (d *DB) claimDueDelivery(now time.Time, lease time.Duration, rawURLOnly bool) (WebhookDelivery, bool, error) {
 	if lease <= 0 {
 		lease = 2 * time.Minute
 	}
 	nowStr := formatWebhookTime(now)
 	leaseUntil := formatWebhookTime(now.Add(lease))
+	filter := ""
+	if rawURLOnly {
+		filter = " AND " + rawURLEndpointClause
+	}
 	row, err := scanWebhookDelivery(d.db.QueryRow(`
 		UPDATE webhook_deliveries
 		SET status = ?, next_retry_at = ?
 		WHERE id = (
 			SELECT id FROM webhook_deliveries
 			WHERE status IN (?, ?)
-			  AND next_retry_at <= ?
+			  AND next_retry_at <= ?`+filter+`
 			  AND endpoint NOT IN (
 				SELECT endpoint FROM webhook_deliveries
 				WHERE status = ? AND next_retry_at > ?
@@ -195,8 +213,8 @@ func (d *DB) ClaimDueDelivery(now time.Time, lease time.Duration) (WebhookDelive
 }
 
 // ClaimDeliveryByID atomically claims one specific pending (or lease-expired
-// delivering) row by id. Returns (zero, false, nil) if the row is not
-// currently claimable.
+// delivering) row by id, provided no other row for the same endpoint holds
+// an active delivering lease. Returns (zero, false, nil) if not claimable.
 func (d *DB) ClaimDeliveryByID(id string, now time.Time, lease time.Duration) (WebhookDelivery, bool, error) {
 	if lease <= 0 {
 		lease = 2 * time.Minute
@@ -208,9 +226,14 @@ func (d *DB) ClaimDeliveryByID(id string, now time.Time, lease time.Duration) (W
 		SET status = ?, next_retry_at = ?
 		WHERE id = ?
 		  AND (status = ? OR (status = ? AND next_retry_at <= ?))
+		  AND endpoint NOT IN (
+			SELECT endpoint FROM webhook_deliveries
+			WHERE status = ? AND next_retry_at > ? AND id != ?
+		  )
 		RETURNING `+webhookDeliveryCols,
 		DeliveryDelivering, leaseUntil,
 		id, DeliveryPending, DeliveryDelivering, nowStr,
+		DeliveryDelivering, nowStr, id,
 	))
 	if errors.Is(err, sql.ErrNoRows) {
 		return WebhookDelivery{}, false, nil
@@ -298,33 +321,60 @@ func (d *DB) ListDeliveries(endpoint, status string, limit int) ([]WebhookDelive
 	return out, rows.Err()
 }
 
-// RequeueDelivery resets a dead/delivered (or pending) row back to pending
-// with attempts=0 and next_retry_at=now, preserving the exact same msg_id.
+// RequeueDelivery atomically resets a dead/delivered (or pending) row back
+// to pending with attempts=0 and next_retry_at=now, preserving msg_id.
+// Refuses rows currently in status delivering without a TOCTOU race.
 func (d *DB) RequeueDelivery(id string) error {
-	row, err := d.GetDelivery(id)
+	nowStr := formatWebhookTime(time.Now().UTC())
+	res, err := d.db.Exec(
+		`UPDATE webhook_deliveries
+		 SET status=?, http_code=0, latency_ms=0, error=NULL, attempts=0, next_retry_at=?, finished_at=NULL
+		 WHERE id=? AND status != ?`,
+		DeliveryPending, nowStr, id, DeliveryDelivering,
+	)
 	if err != nil {
-		return err
+		return fmt.Errorf("store: requeue delivery %q: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: requeue delivery %q: %w", id, err)
+	}
+	if n > 0 {
+		return nil
+	}
+	// 0 rows updated: distinguish unknown id from an in-flight delivery.
+	row, gerr := d.GetDelivery(id)
+	if gerr != nil {
+		return gerr
 	}
 	if row.Status == DeliveryDelivering {
 		return fmt.Errorf("store: requeue delivery %q: currently delivering", id)
 	}
-	nowStr := formatWebhookTime(time.Now().UTC())
-	return d.execOne("requeue delivery", fmt.Sprintf("unknown delivery %q", id),
-		`UPDATE webhook_deliveries
-		 SET status=?, http_code=0, latency_ms=0, error=NULL, attempts=0, next_retry_at=?, finished_at=NULL
-		 WHERE id=?`,
-		DeliveryPending, nowStr, id,
-	)
+	return fmt.Errorf("%w %q", ErrNoDelivery, id)
 }
 
 // CountDeliveries counts delivery rows; status "" counts every row.
 func (d *DB) CountDeliveries(status string) (int, error) {
+	return d.countDeliveries(status, false)
+}
+
+// CountRawURLDeliveries counts raw http:// / https:// delivery rows.
+func (d *DB) CountRawURLDeliveries(status string) (int, error) {
+	return d.countDeliveries(status, true)
+}
+
+func (d *DB) countDeliveries(status string, rawURLOnly bool) (int, error) {
 	var n int
 	var err error
-	if status == "" {
+	switch {
+	case status == "" && !rawURLOnly:
 		err = d.db.QueryRow(`SELECT COUNT(*) FROM webhook_deliveries`).Scan(&n)
-	} else {
+	case status == "" && rawURLOnly:
+		err = d.db.QueryRow(`SELECT COUNT(*) FROM webhook_deliveries WHERE ` + rawURLEndpointClause).Scan(&n)
+	case status != "" && !rawURLOnly:
 		err = d.db.QueryRow(`SELECT COUNT(*) FROM webhook_deliveries WHERE status=?`, status).Scan(&n)
+	default:
+		err = d.db.QueryRow(`SELECT COUNT(*) FROM webhook_deliveries WHERE status=? AND `+rawURLEndpointClause, status).Scan(&n)
 	}
 	if err != nil {
 		return 0, fmt.Errorf("store: count deliveries: %w", err)
@@ -332,21 +382,42 @@ func (d *DB) CountDeliveries(status string) (int, error) {
 	return n, nil
 }
 
-// NextDueDeliveryAt returns the earliest next_retry_at among claimable
-// pending rows (excluding endpoints with an active delivering lease) and
-// active delivering rows (their lease expiry). Returns (zero, false, nil)
-// when no pending or delivering rows exist.
+// NextDueDeliveryAt returns the earliest next_retry_at among active
+// delivering leases and claimable pending/lease-expired rows (excluding
+// endpoints that already hold an active delivering lease). Returns
+// (zero, false, nil) when no pending or delivering rows exist.
 func (d *DB) NextDueDeliveryAt(now time.Time) (time.Time, bool, error) {
+	return d.nextDueDeliveryAt(now, false)
+}
+
+// NextDueRawURLDeliveryAt is NextDueDeliveryAt restricted to raw http(s)://
+// endpoints.
+func (d *DB) NextDueRawURLDeliveryAt(now time.Time) (time.Time, bool, error) {
+	return d.nextDueDeliveryAt(now, true)
+}
+
+func (d *DB) nextDueDeliveryAt(now time.Time, rawURLOnly bool) (time.Time, bool, error) {
 	nowStr := formatWebhookTime(now)
+	filter := ""
+	if rawURLOnly {
+		filter = " AND " + rawURLEndpointClause
+	}
 	var raw sql.NullString
 	err := d.db.QueryRow(`
 		SELECT MIN(next_retry_at) FROM webhook_deliveries
-		WHERE status = ?
-		   OR (status = ? AND endpoint NOT IN (
-			SELECT endpoint FROM webhook_deliveries
-			WHERE status = ? AND next_retry_at > ?
-		   ))`,
-		DeliveryDelivering, DeliveryPending, DeliveryDelivering, nowStr,
+		WHERE (
+			(status = ? AND next_retry_at > ?)
+			OR (
+				(status = ? OR (status = ? AND next_retry_at <= ?))
+				AND endpoint NOT IN (
+					SELECT endpoint FROM webhook_deliveries
+					WHERE status = ? AND next_retry_at > ?
+				)
+			)
+		)`+filter,
+		DeliveryDelivering, nowStr,
+		DeliveryPending, DeliveryDelivering, nowStr,
+		DeliveryDelivering, nowStr,
 	).Scan(&raw)
 	if err != nil {
 		return time.Time{}, false, fmt.Errorf("store: next due delivery: %w", err)

@@ -175,6 +175,8 @@ CREATE TABLE IF NOT EXISTS archive_docs (
     indexed_at TEXT NOT NULL,
     UNIQUE(kind, source_key)
 );
+CREATE INDEX IF NOT EXISTS idx_archive_run ON archive_docs(run_id);
+CREATE INDEX IF NOT EXISTS idx_archive_kind_url ON archive_docs(kind, url);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS archive_fts USING fts5(
     title,
@@ -285,6 +287,10 @@ func Open(path string) (*DB, error) {
 		_ = db.Close() //nolint:errcheck // error path; close failure would mask the real error
 		return nil, err
 	}
+	if err := wdb.addMissingColumns("research_runs", matrixColumn); err != nil {
+		_ = db.Close() //nolint:errcheck // error path; close failure would mask the real error
+		return nil, err
+	}
 	if version < schemaVersion {
 		if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 			_ = db.Close() //nolint:errcheck // error path; close failure would mask the real error
@@ -307,6 +313,10 @@ var fetchColumns = []struct{ name, def string }{
 	{"fetch_bytes", "INTEGER NOT NULL DEFAULT 0"},
 	{"fetch_ms", "INTEGER NOT NULL DEFAULT 0"},
 	{"proxy", "TEXT NOT NULL DEFAULT ''"},
+}
+
+var matrixColumn = []struct{ name, def string }{
+	{"matrix", "TEXT NOT NULL DEFAULT ''"},
 }
 
 // errorColumns record why a failed run failed (desktop D8's Failures

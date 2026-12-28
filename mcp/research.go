@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -30,22 +31,23 @@ type ResearchIn struct {
 	From            string     `json:"from,omitempty" jsonschema:"earliest published date to keep, YYYY-MM-DD"`
 	To              string     `json:"to,omitempty" jsonschema:"latest published date to keep, YYYY-MM-DD"`
 	SearchProviders StringList `json:"search_providers,omitempty" jsonschema:"search backends (default: duckduckgo, plus searxng when configured; keyed backends must be named)"`
-	CorpusDirs      StringList `json:"corpus_dirs,omitempty" jsonschema:"local files or directories to ground the research on (PDF, Markdown, DOCX, HTML, CSV, XLSX, XML, TXT)"`
+	CorpusDirs      StringList `json:"corpus_dirs,omitempty" jsonschema:"local files or directories to ground the research on (PDF, Markdown, DOCX, HTML, CSV, XLSX, XML, TXT; refused unless MAGPIE_CORPUS_ROOT is set and contains every path)"`
 	FromRun         string     `json:"from_run,omitempty" jsonschema:"prior crawl or batch run_id whose stored records ground the research"`
 	RunID           string     `json:"run_id,omitempty" jsonschema:"poll a previous run instead of starting one (send it without question); a new run's id arrives in its first progress message"`
 }
 
 // ResearchOut is the research tool output.
 type ResearchOut struct {
-	RunID           string          `json:"run_id" jsonschema:"run id (pass back as run_id to poll)"`
-	Status          string          `json:"status" jsonschema:"running, writing, done, failed or stopped"`
-	Report          string          `json:"report,omitempty" jsonschema:"markdown report; citations are footnotes to stored snapshots"`
-	Cited           []FactOut       `json:"cited,omitempty" jsonschema:"the facts the report cites, in footnote order"`
-	Verified        int             `json:"verified" jsonschema:"facts that passed verification (verified + softened + contested)"`
-	Dropped         int             `json:"dropped" jsonschema:"facts the verifier dropped"`
-	Unreadable      []UnreadableOut `json:"unreadable,omitempty" jsonschema:"pages that could not be read, with why"`
-	UnreadableLocal []string        `json:"unreadable_local,omitempty" jsonschema:"local corpus files that could not be read or are unsupported"`
-	Usage           map[string]any  `json:"usage,omitempty" jsonschema:"accumulated LLM usage"`
+	RunID           string           `json:"run_id" jsonschema:"run id (pass back as run_id to poll)"`
+	Status          string           `json:"status" jsonschema:"running, writing, done, failed or stopped"`
+	Report          string           `json:"report,omitempty" jsonschema:"markdown report; citations are footnotes to stored snapshots"`
+	Matrix          *research.Matrix `json:"matrix,omitempty" jsonschema:"structured comparison matrix when matrix criteria were requested"`
+	Cited           []FactOut        `json:"cited,omitempty" jsonschema:"the facts the report cites, in footnote order"`
+	Verified        int              `json:"verified" jsonschema:"facts that passed verification (verified + softened + contested)"`
+	Dropped         int              `json:"dropped" jsonschema:"facts the verifier dropped"`
+	Unreadable      []UnreadableOut  `json:"unreadable,omitempty" jsonschema:"pages that could not be read, with why"`
+	UnreadableLocal []string         `json:"unreadable_local,omitempty" jsonschema:"local corpus files that could not be read or are unsupported"`
+	Usage           map[string]any   `json:"usage,omitempty" jsonschema:"accumulated LLM usage"`
 }
 
 // FactOut is one cited fact: the claim, its exact quote, and the pinned
@@ -77,6 +79,9 @@ func handleResearch(d Deps) func(context.Context, *sdk.CallToolRequest, Research
 			return pollResearch(d, in.RunID)
 		case question == "":
 			return nil, ResearchOut{}, fmt.Errorf("mcp: research: question: required (or run_id to poll a previous run)")
+		}
+		if err := research.CheckHeadlessCorpus([]string(in.CorpusDirs)); err != nil {
+			return nil, ResearchOut{}, fmt.Errorf("mcp: research: %w", err)
 		}
 		from, err := researchDay("from", in.From)
 		if err != nil {
@@ -140,6 +145,7 @@ func handleResearch(d Deps) func(context.Context, *sdk.CallToolRequest, Research
 			return nil, ResearchOut{}, fmt.Errorf("mcp: research: %w", err)
 		}
 		out := researchOut(rep.RunID, rep.Status, rep.Markdown, rep.Facts, rep.Unreadable)
+		out.Matrix = rep.Matrix
 		out.UnreadableLocal = rep.UnreadableLocal
 		for _, id := range rep.Cited {
 			for _, f := range rep.Facts {
@@ -180,6 +186,12 @@ func pollResearch(d Deps, runID string) (*sdk.CallToolResult, ResearchOut, error
 		}
 	}
 	out := researchOut(runID, rr.Status, rr.Report, facts, unreadable)
+	if rr.Matrix != "" {
+		var m research.Matrix
+		if err := json.Unmarshal([]byte(rr.Matrix), &m); err == nil {
+			out.Matrix = &m
+		}
+	}
 	if info, ierr := d.DB.GetRun(runID); ierr == nil {
 		out.Usage = runUsage(info)
 	}

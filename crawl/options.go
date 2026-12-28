@@ -14,7 +14,7 @@ import (
 	"github.com/motherlodelab/magpie/store"
 )
 
-func loadCrawlSession(domain string) (*session.Session, error) {
+func loadCrawlSession(domain, seedURL string) (*session.Session, error) {
 	if domain == "" {
 		return nil, nil
 	}
@@ -28,6 +28,9 @@ func loadCrawlSession(domain string) (*session.Session, error) {
 			return nil, fmt.Errorf("crawl: %w for %q (see `magpie session ls`)", err, domain)
 		}
 		return nil, fmt.Errorf("crawl: load session %q: %w", domain, err)
+	}
+	if seedURL != "" {
+		_, _, _ = st.Attach(domain, seedURL) //nolint:errcheck // LastUsedAt bump is telemetry; sess is already loaded
 	}
 	return &sess, nil
 }

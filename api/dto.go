@@ -6,6 +6,7 @@
 package api
 
 import (
+	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/research"
@@ -57,6 +58,7 @@ type ScrapeResponse struct {
 	Markdown       string                      `json:"markdown,omitempty"`
 	Content        string                      `json:"content,omitempty" jsonschema:"the page in page_format (base64 PNG for screenshot); markdown-only runs"`
 	StructuredData any                         `json:"structured_data,omitempty" jsonschema:"JSON-LD / OpenGraph / microdata the cleaner found (markdown-only runs)"`
+	Tables         []clean.Table               `json:"tables,omitempty" jsonschema:"structured tables extracted from the page"`
 	Extracted      map[string]any              `json:"extracted,omitempty" jsonschema:"the record (with a schema)"`
 	Vertical       string                      `json:"vertical,omitempty" jsonschema:"the typed extractor that produced record"`
 	Record         map[string]any              `json:"record,omitempty" jsonschema:"the typed record (vertical runs)"`
@@ -71,7 +73,8 @@ type ScrapeResponse struct {
 func newScrapeResponse(res scrape.Result, sch *extract.Schema) ScrapeResponse {
 	out := ScrapeResponse{
 		URL: res.URL, FinalURL: res.FinalURL, Title: res.Title, FromCache: res.FromCache,
-		XHR: res.XHR, SuggestedAPI: res.SuggestedEndpoints, Records: res.Records, Pages: res.Pages,
+		Tables: res.Cleaned.Tables,
+		XHR:    res.XHR, SuggestedAPI: res.SuggestedEndpoints, Records: res.Records, Pages: res.Pages,
 	}
 	if res.Vertical != "" {
 		out.Vertical, out.Record = res.Vertical, res.Record

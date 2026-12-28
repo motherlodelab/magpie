@@ -10,13 +10,17 @@ import (
 	"strings"
 )
 
-func cleanDOCX(entries map[string]*zip.File, raw RawPage) (CleanedPage, error) {
-	docBytes, _, err := readZipEntry(entries, "word/document.xml")
+func cleanDOCX(entries map[string]*zip.File, budget *zipBudget, raw RawPage) (CleanedPage, error) {
+	docBytes, _, err := budget.readEntry(entries, "word/document.xml")
 	if err != nil {
 		return CleanedPage{}, fmt.Errorf("clean: docx: %w", err)
 	}
 	var rels map[string]string
-	if relBytes, ok, rerr := readZipEntry(entries, "word/_rels/document.xml.rels"); ok && rerr == nil {
+	relBytes, ok, rerr := budget.readEntry(entries, "word/_rels/document.xml.rels")
+	if rerr != nil {
+		return CleanedPage{}, fmt.Errorf("clean: docx: %w", rerr)
+	}
+	if ok {
 		rels = parseRels(relBytes)
 	}
 
@@ -24,7 +28,10 @@ func cleanDOCX(entries map[string]*zip.File, raw RawPage) (CleanedPage, error) {
 	if err != nil {
 		return CleanedPage{}, fmt.Errorf("clean: docx: %w", err)
 	}
-	title := parseCoreTitle(entries)
+	title, err := parseCoreTitle(entries, budget)
+	if err != nil {
+		return CleanedPage{}, fmt.Errorf("clean: docx: %w", err)
+	}
 	if title == "" {
 		title = firstHeading
 	}

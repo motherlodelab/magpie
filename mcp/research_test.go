@@ -269,7 +269,30 @@ func TestResearch_CorpusAndFromRun(t *testing.T) {
 		t.Fatalf("refused from_run made %d LLM calls", n)
 	}
 
-	// Happy path with corpus_dirs (stringified single path via widenedTool) + from_run.
+	// corpus_dirs is refused by default when MAGPIE_CORPUS_ROOT is unset (0 LLM calls).
+	t.Setenv("MAGPIE_CORPUS_ROOT", "")
+	if msg := toolErrText(t, callTool(t, cs, "research", map[string]any{
+		"question": "What energy savings occurred?", "effort": "quick", "search_providers": []string{"searxng"},
+		"corpus_dirs": dir,
+	}, "")); !strings.Contains(msg, "MAGPIE_CORPUS_ROOT") {
+		t.Errorf("corpus_dirs without MAGPIE_CORPUS_ROOT error = %s, want MAGPIE_CORPUS_ROOT", msg)
+	}
+	if n := llmCalls(t, db); n != 0 {
+		t.Fatalf("refused corpus_dirs made %d LLM calls", n)
+	}
+
+	// Path outside MAGPIE_CORPUS_ROOT is refused.
+	otherDir := t.TempDir()
+	t.Setenv("MAGPIE_CORPUS_ROOT", otherDir)
+	if msg := toolErrText(t, callTool(t, cs, "research", map[string]any{
+		"question": "What energy savings occurred?", "effort": "quick", "search_providers": []string{"searxng"},
+		"corpus_dirs": dir,
+	}, "")); !strings.Contains(msg, "MAGPIE_CORPUS_ROOT") {
+		t.Errorf("corpus_dirs outside root error = %s, want MAGPIE_CORPUS_ROOT", msg)
+	}
+
+	// Happy path with corpus_dirs inside MAGPIE_CORPUS_ROOT + from_run.
+	t.Setenv("MAGPIE_CORPUS_ROOT", dir)
 	out := decodeOut(t, callTool(t, cs, "research", map[string]any{
 		"question":         "What energy savings occurred?",
 		"effort":           "quick",
@@ -286,6 +309,17 @@ func TestResearch_CorpusAndFromRun(t *testing.T) {
 	unreadableLocal, _ := out["unreadable_local"].([]any)
 	if len(unreadableLocal) != 1 || fmt.Sprint(unreadableLocal[0]) != badZip {
 		t.Errorf("unreadable_local = %v, want [%s]", out["unreadable_local"], badZip)
+	}
+
+	// Polling a run with a persisted Matrix returns structured matrix JSON.
+	runID := fmt.Sprint(out["run_id"])
+	if err := db.SetResearchMatrix(runID, `{"columns":["Metric"],"rows":[{"option":"Solar","cells":{"Metric":{"text":"22%","facts":["f1"]}}}]}`); err != nil {
+		t.Fatalf("SetResearchMatrix: %v", err)
+	}
+	polled := decodeOut(t, callTool(t, cs, "research", map[string]any{"run_id": runID}, ""))
+	mat, _ := polled["matrix"].(map[string]any)
+	if mat == nil {
+		t.Fatalf("polled research output missing persisted matrix: %v", polled)
 	}
 }
 

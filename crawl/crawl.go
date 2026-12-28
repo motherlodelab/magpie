@@ -182,7 +182,11 @@ func newCrawlContext(opts Options) (*crawlContext, error) {
 	if opts.Render == "static" && len(acts) > 0 {
 		return nil, fmt.Errorf("crawl: actions require browser rendering (render auto|browser, not static)")
 	}
-	loadedSess, err := loadCrawlSession(opts.Session)
+	seedForSession := opts.SeedURL
+	if seedForSession == "" && len(opts.Seeds) > 0 {
+		seedForSession = opts.Seeds[0]
+	}
+	loadedSess, err := loadCrawlSession(opts.Session, seedForSession)
 	if err != nil {
 		return nil, err
 	}

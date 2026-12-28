@@ -41,6 +41,9 @@ func NormalizeOllamaHost(raw string) (string, error) {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return "", fmt.Errorf("%w %q: must be an http:// or https:// URL with a host", ErrInvalidOllamaHost, raw)
 	}
+	if u.User != nil {
+		return "", fmt.Errorf("%w: must not include userinfo credentials", ErrInvalidOllamaHost)
+	}
 	if u.RawQuery != "" || u.Fragment != "" {
 		return "", fmt.Errorf("%w %q: must not include a query or fragment", ErrInvalidOllamaHost, raw)
 	}

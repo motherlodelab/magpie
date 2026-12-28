@@ -13,7 +13,19 @@ import (
 	"strings"
 )
 
-const maxZipEntryBytes = 50 << 20
+const (
+	maxZipArchiveBytes = 50 << 20
+	maxXLSXSheets      = 100
+)
+
+// zipBudget enforces a cumulative decompression cap across every entry read
+// from a single OOXML archive so multi-sheet / aliased-entry zip bombs fail
+// loudly instead of expanding unboundedly in memory.
+type zipBudget struct {
+	remaining int64
+}
+
+func newZipBudget() *zipBudget { return &zipBudget{remaining: maxZipArchiveBytes} }
 
 var (
 	zipMagic = []byte{'P', 'K', 0x03, 0x04}
@@ -112,30 +124,39 @@ func cleanZIP(raw RawPage) (CleanedPage, error) {
 	for _, f := range zr.File {
 		entries[f.Name] = f
 	}
+	budget := newZipBudget()
 	if _, ok := entries["word/document.xml"]; ok {
-		return cleanDOCX(entries, raw)
+		return cleanDOCX(entries, budget, raw)
 	}
 	if _, ok := entries["xl/workbook.xml"]; ok {
-		return cleanXLSX(entries, raw)
+		return cleanXLSX(entries, budget, raw)
 	}
 	return CleanedPage{}, errors.New("clean: zip archives are not documents")
 }
 
-func readZipEntry(entries map[string]*zip.File, name string) ([]byte, bool, error) {
+func (b *zipBudget) readEntry(entries map[string]*zip.File, name string) ([]byte, bool, error) {
 	f, ok := entries[name]
 	if !ok {
 		return nil, false, nil
+	}
+	if b.remaining <= 0 {
+		return nil, true, fmt.Errorf("read %s: archive exceeds %d byte decompression limit", name, maxZipArchiveBytes)
 	}
 	rc, err := f.Open()
 	if err != nil {
 		return nil, true, fmt.Errorf("open %s: %w", name, err)
 	}
 	defer func() { _ = rc.Close() }() //nolint:errcheck // read complete
-	b, err := io.ReadAll(io.LimitReader(rc, maxZipEntryBytes))
+	data, err := io.ReadAll(io.LimitReader(rc, b.remaining+1))
 	if err != nil {
 		return nil, true, fmt.Errorf("read %s: %w", name, err)
 	}
-	return b, true, nil
+	if int64(len(data)) > b.remaining {
+		b.remaining = 0
+		return nil, true, fmt.Errorf("read %s: archive exceeds %d byte decompression limit", name, maxZipArchiveBytes)
+	}
+	b.remaining -= int64(len(data))
+	return data, true, nil
 }
 
 func parseRels(data []byte) map[string]string {
@@ -158,18 +179,21 @@ func parseRels(data []byte) map[string]string {
 	return out
 }
 
-func parseCoreTitle(entries map[string]*zip.File) string {
-	data, ok, err := readZipEntry(entries, "docProps/core.xml")
-	if !ok || err != nil {
-		return ""
+func parseCoreTitle(entries map[string]*zip.File, budget *zipBudget) (string, error) {
+	data, ok, err := budget.readEntry(entries, "docProps/core.xml")
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", nil
 	}
 	var doc struct {
 		Title string `xml:"title"`
 	}
 	if err := xml.Unmarshal(data, &doc); err != nil {
-		return ""
+		return "", nil
 	}
-	return strings.TrimSpace(doc.Title)
+	return strings.TrimSpace(doc.Title), nil
 }
 
 // --- CSV ---

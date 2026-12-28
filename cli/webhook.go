@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -127,6 +128,13 @@ func runWebhookReplay(ctx context.Context, id string) error {
 	}
 	defer closeDB(db)
 
+	existing, err := db.GetDelivery(id)
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(existing.Endpoint, "http://") && !strings.HasPrefix(existing.Endpoint, "https://") {
+		return fail(2, "webhook replay: delivery %s targets named endpoint %q, which requires its owning app to resolve", id, existing.Endpoint)
+	}
 	if err := db.RequeueDelivery(id); err != nil {
 		return err
 	}
@@ -176,11 +184,11 @@ func runWebhookFlush(ctx context.Context, wait time.Duration) error {
 	}
 	defer closeDB(db)
 
-	pending, err := db.CountDeliveries(store.DeliveryPending)
+	pending, err := db.CountRawURLDeliveries(store.DeliveryPending)
 	if err != nil {
 		return err
 	}
-	delivering, err := db.CountDeliveries(store.DeliveryDelivering)
+	delivering, err := db.CountRawURLDeliveries(store.DeliveryDelivering)
 	if err != nil {
 		return err
 	}
@@ -193,15 +201,15 @@ func runWebhookFlush(ctx context.Context, wait time.Duration) error {
 	if err := q.Drain(ctx, wait); err != nil {
 		return err
 	}
-	remPending, err := db.CountDeliveries(store.DeliveryPending)
+	remPending, err := db.CountRawURLDeliveries(store.DeliveryPending)
 	if err != nil {
 		return err
 	}
-	delivered, err := db.CountDeliveries(store.DeliveryDelivered)
+	delivered, err := db.CountRawURLDeliveries(store.DeliveryDelivered)
 	if err != nil {
 		return err
 	}
-	dead, err := db.CountDeliveries(store.DeliveryDead)
+	dead, err := db.CountRawURLDeliveries(store.DeliveryDead)
 	if err != nil {
 		return err
 	}

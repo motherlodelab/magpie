@@ -138,49 +138,31 @@ func postWebhook(ctx context.Context, db *store.DB, rawURL, webhookURL string, r
 		return "failed: " + err.Error()
 	}
 	msgID := "msg_" + res.NewHash[:24]
-	var deliveryID string
 	if db != nil {
 		q := webhook.NewQueue(db, webhook.QueueOptions{})
-		deliveryID, _ = q.Enqueue(ctx, webhook.Delivery{ //nolint:errcheck // best-effort persistence; watch check must not fail
+		if deliveryID, qerr := q.Enqueue(ctx, webhook.Delivery{
 			Endpoint: webhookURL,
 			Event:    "watch.changed",
 			MsgID:    msgID,
 			Payload:  body,
-		})
-	}
-	r := webhook.Send(ctx, webhookURL, "", msgID, body, webhook.Options{Tries: 1}) // CLI contract: exactly once, unsigned
-	if db != nil && deliveryID != "" {
-		now := time.Now().UTC()
-		attempts := max(r.Attempts, 1)
-		switch {
-		case r.Err == nil:
-			_ = db.FinishDelivery(deliveryID, store.DeliveryOutcome{ //nolint:errcheck // best-effort persistence
-				Status:     store.DeliveryDelivered,
-				HTTPCode:   r.Status,
-				LatencyMs:  r.Latency.Milliseconds(),
-				Attempts:   attempts,
-				FinishedAt: now,
-			})
-		case webhook.IsRetryable(r):
-			_ = db.FinishDelivery(deliveryID, store.DeliveryOutcome{ //nolint:errcheck // best-effort persistence
-				Status:      store.DeliveryPending,
-				HTTPCode:    r.Status,
-				LatencyMs:   r.Latency.Milliseconds(),
-				Error:       r.Err.Error(),
-				Attempts:    attempts,
-				NextRetryAt: now.Add(2 * time.Second),
-			})
-		default:
-			_ = db.FinishDelivery(deliveryID, store.DeliveryOutcome{ //nolint:errcheck // best-effort persistence
-				Status:     store.DeliveryDead,
-				HTTPCode:   r.Status,
-				LatencyMs:  r.Latency.Milliseconds(),
-				Error:      r.Err.Error(),
-				Attempts:   attempts,
-				FinishedAt: now,
-			})
+		}); qerr == nil && deliveryID != "" {
+			if derr := q.DeliverID(ctx, deliveryID); derr == nil {
+				if row, gerr := db.GetDelivery(deliveryID); gerr == nil {
+					if row.Status == store.DeliveryDelivered {
+						return "sent"
+					}
+					if row.Error != "" {
+						return "failed: " + row.Error
+					}
+					return "failed: " + row.Status
+				}
+			}
+			// If DeliverID could not claim (a sibling drainer already claimed
+			// this row), treat it as queued rather than sending a duplicate.
+			return "queued"
 		}
 	}
+	r := webhook.Send(ctx, webhookURL, "", msgID, body, webhook.Options{Tries: 1}) // CLI contract: exactly once, unsigned
 	if r.Err != nil {
 		return "failed: " + r.Err.Error()
 	}

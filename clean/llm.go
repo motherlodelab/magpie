@@ -430,6 +430,9 @@ func renderJSON(p CleanedPage) string {
 		"images":          images,
 		"word_count":      WordCount(p.Markdown),
 	}
+	if len(p.Tables) > 0 {
+		env["tables"] = p.Tables
+	}
 	b, err := json.MarshalIndent(env, "", "  ")
 	if err != nil {
 		return "{}"

@@ -151,7 +151,7 @@ func TestStore_RoundTripKeyringAndFile(t *testing.T) {
 }
 
 func TestStore_DesktopBlobCompat(t *testing.T) {
-	// Seal a fixture built with Desktop's exact JSON tags (sessions_store.go)
+	// Seal a fixture built with the legacy wire JSON tags (camelCase fields)
 	// and envelope shape into sessions.json, then verify session.Open decodes it.
 	keyring.MockInitWithError(errors.New("keyring disabled for file compat test"))
 	t.Cleanup(keyring.MockInit)

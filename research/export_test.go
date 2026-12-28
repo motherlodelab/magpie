@@ -78,7 +78,7 @@ func Route(ctx context.Context, d scrape.Deps, j Job, rawURL string) (key string
 	return rt.key, rt.authed, rt.issue, rt.detail, r.lim.Limit(rt.key), nil
 }
 
-// exportFixture mirrors magpie-desktop's rSeedDone fixture byte-for-byte so
+// exportFixture is a representative completed research run fixture so
 // md, csv, and bib goldens prove exact identity across the core move.
 func exportFixture(t *testing.T) (store.ResearchRun, []Fact) {
 	t.Helper()

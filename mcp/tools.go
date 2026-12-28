@@ -51,6 +51,7 @@ type ScrapeOut struct {
 	Title        string                      `json:"title" jsonschema:"page title"`
 	Markdown     string                      `json:"markdown,omitempty" jsonschema:"cleaned markdown (no schema)"`
 	Content      string                      `json:"content,omitempty" jsonschema:"rendered page content in page_format (no schema)"`
+	Tables       []clean.Table               `json:"tables,omitempty" jsonschema:"structured tables extracted from the page"`
 	Extracted    map[string]any              `json:"extracted,omitempty" jsonschema:"extracted record (with schema)"`
 	FromCache    bool                        `json:"from_cache" jsonschema:"served from selector cache with zero LLM calls"`
 	Usage        map[string]any              `json:"usage,omitempty" jsonschema:"LLM usage when the extractor ran"`
@@ -123,7 +124,8 @@ func handleScrape(d Deps) func(context.Context, *sdk.CallToolRequest, ScrapeIn) 
 			return nil, ScrapeOut{}, werr
 		}
 		out := ScrapeOut{URL: res.URL, FinalURL: res.FinalURL, Title: res.Title, FromCache: res.FromCache,
-			XHR: res.XHR, SuggestedAPI: res.SuggestedEndpoints, Records: res.Records, Pages: res.Pages}
+			Tables: res.Cleaned.Tables,
+			XHR:    res.XHR, SuggestedAPI: res.SuggestedEndpoints, Records: res.Records, Pages: res.Pages}
 		if sch == nil {
 			out.Markdown = res.Markdown
 			if in.PageFormat != "" {

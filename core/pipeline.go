@@ -58,10 +58,11 @@ type PageResult struct {
 	Records []map[string]any
 	// Corpus mode only: cleaned page title + markdown. Plain fields — the
 	// struct is never marshaled directly; (*crawl.writer).record reads them.
-	Title string
-	Text  string
-	Links []string
-	Err   error
+	Title  string
+	Text   string
+	Tables []clean.Table
+	Links  []string
+	Err    error
 }
 
 // PipelineConfig bounds per-stage concurrency.
