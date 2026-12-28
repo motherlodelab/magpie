@@ -158,6 +158,27 @@ CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
 -- applied at Open so ListRecords/CountRecords have a table to read.
 CREATE TABLE IF NOT EXISTS records(run_id TEXT NOT NULL, url TEXT NOT NULL, record_json TEXT NOT NULL, ts TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_records_run ON records(run_id, ts, url);
+
+-- webhook_deliveries is the durable write-ahead webhook queue (F-21).
+-- Additive: schemaVersion stays 1 so old and new binaries share a store.
+-- Rows never store signing secrets; endpoint holds an endpoint ID (resolved
+-- by the caller at delivery time) or an unsigned raw URL.
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+    id            TEXT PRIMARY KEY,
+    endpoint      TEXT NOT NULL,
+    event         TEXT NOT NULL,
+    msg_id        TEXT NOT NULL,
+    payload       TEXT NOT NULL,
+    status        TEXT NOT NULL CHECK(status IN ('pending','delivering','delivered','dead')),
+    http_code     INTEGER NOT NULL DEFAULT 0,
+    latency_ms    INTEGER NOT NULL DEFAULT 0,
+    error         TEXT,
+    attempts      INTEGER NOT NULL DEFAULT 0,
+    next_retry_at TEXT NOT NULL,
+    created_at    TEXT NOT NULL,
+    finished_at   TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_webhook_due ON webhook_deliveries(status, next_retry_at);
 `
 
 // schemaVersion is bumped only by a NON-additive change (a dropped or
@@ -863,17 +884,18 @@ GROUP BY domain ORDER BY domain`)
 
 // allowlisted tables for the TableCount test helper.
 var tables = map[string]bool{
-	"selector_cache": true,
-	"crawl_state":    true,
-	"dedup":          true,
-	"run_history":    true,
-	"llm_calls":      true,
-	"snapshots":      true,
-	"research_runs":  true,
-	"facts":          true,
-	"run_snapshots":  true,
-	"jobs":           true, // async Job Registry (serve --api)
-	"records":        true, // crawl records behind GET /runs/{id}/records
+	"selector_cache":     true,
+	"crawl_state":        true,
+	"dedup":              true,
+	"run_history":        true,
+	"llm_calls":          true,
+	"snapshots":          true,
+	"research_runs":      true,
+	"facts":              true,
+	"run_snapshots":      true,
+	"jobs":               true, // async Job Registry (serve --api)
+	"records":            true, // crawl records behind GET /runs/{id}/records
+	"webhook_deliveries": true, // durable webhook queue (F-21)
 }
 
 // TableCount counts rows in a table (test helper).

@@ -371,10 +371,12 @@ magpie watch https://example.com/pricing --every 5m --webhook https://hooks.loca
 ```
 
 Every check stores a snapshot in the cache DB; on change the word-diff
-prints (`changed=true old=… new=…`) and `--webhook` receives exactly one
+prints (`changed=true old=… new=…`) and `--webhook` receives one inline
 `POST {url, changed, old_hash, new_hash, diff}` (unsigned, with `webhook-id`
-— stable per change — and `webhook-timestamp` headers). Silence on no-change,
-exit 0 on change or not. `--once` is the cron/systemd-timer mode.
+— stable per change — and `webhook-timestamp` headers) and persists the
+delivery attempt in SQLite (`webhook_deliveries`). Silence on no-change,
+exit 0 on change or not. `--once` is the cron/systemd-timer mode; loop mode
+drains due pending deliveries between checks.
 
 | Flag | Values / default | Action |
 | :-- | :-- | :-- |
@@ -383,6 +385,23 @@ exit 0 on change or not. `--once` is the cron/systemd-timer mode.
 | `--webhook` | URL | POSTed the JSON change payload (operator-chosen endpoint) |
 | `--render` | `auto\|static\|browser` | Fetch mode |
 | `--lang` | e.g. `fr-CA,fr;q=0.9` | Accept-Language override |
+
+#### `magpie webhook` — inspect, replay, and flush durable webhook deliveries
+
+```bash
+magpie webhook deliveries [--endpoint id] [--status pending|delivering|delivered|dead] [--limit 20] [--json]
+magpie webhook replay <id>
+magpie webhook flush [--wait 30s]
+```
+
+Every durable webhook delivery is recorded write-ahead in the SQLite cache
+DB (`webhook_deliveries`) with a stable `msg_id` (`webhook-id` header) and
+no stored signing secrets. `deliveries` lists rows newest-first; `replay`
+requeues a delivery with the exact same `webhook-id` and attempts it
+immediately; `flush` drains due deliveries up to `--wait` (printing
+`nothing due` when the queue is empty). Target payload formatters are
+available in the `webhook` library (`generic`, `slack`, `discord`, `teams`,
+`pagerduty`).
 
 #### List schemas — many records per page, zero LLM on warm cache
 

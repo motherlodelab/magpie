@@ -1,0 +1,1 @@
+{"type":"watch.changed","timestamp":"2026-12-28T12:00:00Z","data":{"url":"https://example.com/pricing","changed":true,"old_hash":"aaa111","new_hash":"bbb222","diff":"- 10\n+ 20"}}

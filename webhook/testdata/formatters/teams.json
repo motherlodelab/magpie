@@ -1,0 +1,19 @@
+{
+  "@type": "MessageCard",
+  "@context": "http://schema.org/extensions",
+  "themeColor": "0076D7",
+  "summary": "Magpie watch.changed: https://example.com/pricing",
+  "sections": [
+    {
+      "activityTitle": "Magpie: watch.changed",
+      "activitySubtitle": "https://example.com/pricing",
+      "facts": [
+        {
+          "name": "URL",
+          "value": "https://example.com/pricing"
+        }
+      ],
+      "text": "```- 10\n+ 20```"
+    }
+  ]
+}

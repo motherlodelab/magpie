@@ -1,0 +1,18 @@
+{
+  "content": "Magpie watch.changed: https://example.com/pricing",
+  "embeds": [
+    {
+      "title": "Magpie: watch.changed",
+      "description": "```- 10\n+ 20```",
+      "color": 3447003,
+      "fields": [
+        {
+          "name": "URL",
+          "value": "https://example.com/pricing",
+          "inline": true
+        }
+      ],
+      "timestamp": "2026-12-28T12:00:00Z"
+    }
+  ]
+}

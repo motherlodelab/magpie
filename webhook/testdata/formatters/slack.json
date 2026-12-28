@@ -1,0 +1,19 @@
+{
+  "text": "Magpie watch.changed: https://example.com/pricing",
+  "blocks": [
+    {
+      "type": "header",
+      "text": {
+        "type": "plain_text",
+        "text": "Magpie: watch.changed"
+      }
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "*URL:* https://example.com/pricing\n```- 10\n+ 20```"
+      }
+    }
+  ]
+}

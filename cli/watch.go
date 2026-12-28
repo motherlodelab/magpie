@@ -9,6 +9,7 @@ import (
 
 	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/scrape"
+	"github.com/motherlodelab/magpie/webhook"
 
 	"github.com/spf13/cobra"
 )
@@ -110,12 +111,16 @@ func runWatch(ctx context.Context, rawURL string, o watchOptions) error {
 	if o.Once {
 		return check()
 	}
-	// Immediate first check, then ticker; Ctrl-C exits 0.
+	// Immediate first check, then ticker; Ctrl-C exits 0. Loop mode also
+	// drains due webhook rows between checks so transient sink failures
+	// retry without a separate daemon.
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
+	q := webhook.NewQueue(db, webhook.QueueOptions{})
 	if err := check(); err != nil {
 		return err
 	}
+	_ = q.Drain(ctx, 0) //nolint:errcheck // best-effort drain; watch loop must continue on sink errors
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -123,6 +128,7 @@ func runWatch(ctx context.Context, rawURL string, o watchOptions) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
+			_ = q.Drain(ctx, 0) //nolint:errcheck // best-effort drain between checks
 			if err := check(); err != nil {
 				return err
 			}

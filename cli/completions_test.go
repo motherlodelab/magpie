@@ -152,6 +152,11 @@ func TestCompletions_EnumFlags(t *testing.T) {
 			args: []string{"serve", "--compat", ""},
 			want: []string{"firecrawl"},
 		},
+		{
+			name: "webhook deliveries --status",
+			args: []string{"webhook", "deliveries", "--status", ""},
+			want: []string{"pending", "delivering", "delivered", "dead"},
+		},
 	}
 
 	for _, tt := range tests {
