@@ -27,6 +27,7 @@ func registerCompletions(root *cobra.Command) {
 		switch cmd.Name() {
 		case "search":
 			registerFlagCompletion(cmd, "provider", completeValues("brave", "serper", "serpapi", "searxng", "exa", "duckduckgo"))
+			registerFlagCompletion(cmd, "merge", completeValues("rrf", "interleave"))
 		case "extract", "summarize":
 			registerFlagCompletion(cmd, "provider", llmProvidersWithAuto)
 		case "scrape":

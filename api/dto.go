@@ -174,16 +174,21 @@ type DiffResponse struct {
 
 // SearchRequest is POST /api/v1/search.
 type SearchRequest struct {
-	Query     string `json:"query" jsonschema:"search query"`
-	Provider  string `json:"provider,omitempty" jsonschema:"brave, serper, serpapi, searxng, exa or duckduckgo (default duckduckgo; keyed backends need their key, searxng needs MAGPIE_SEARXNG_URL)"`
-	Limit     int    `json:"limit,omitempty" jsonschema:"max hits (default 10)"`
-	ScrapeTop int    `json:"scrape_top,omitempty" jsonschema:"scrape the first N hits through the pipeline; each hit then carries page"`
+	Query     string   `json:"query,omitempty" jsonschema:"single search query (mutually exclusive with queries)"`
+	Queries   []string `json:"queries,omitempty" jsonschema:"multiple search queries to fan out and merge (mutually exclusive with query)"`
+	Provider  string   `json:"provider,omitempty" jsonschema:"brave, serper, serpapi, searxng, exa or duckduckgo (default duckduckgo; keyed backends need their key, searxng needs MAGPIE_SEARXNG_URL; mutually exclusive with engines)"`
+	Engines   []string `json:"engines,omitempty" jsonschema:"multiple search providers to fan out across: brave, serper, serpapi, searxng, exa, duckduckgo (mutually exclusive with provider)"`
+	Limit     int      `json:"limit,omitempty" jsonschema:"max hits per query and provider (default 10, 1..100)"`
+	Merge     string   `json:"merge,omitempty" jsonschema:"merge strategy for multi-query/multi-engine search: rrf (default) or interleave"`
+	ScrapeTop int      `json:"scrape_top,omitempty" jsonschema:"scrape the first N hits through the pipeline; each hit then carries page"`
 }
 
 // SearchResponse is the hits in position order.
 type SearchResponse struct {
-	Query string                `json:"query"`
-	Hits  []scrape.SearchRecord `json:"hits" jsonschema:"hits in position order; page carries the scraped record when scrape_top reached it"`
+	Query   string                `json:"query,omitempty"`
+	Queries []string              `json:"queries,omitempty"`
+	Hits    []scrape.SearchRecord `json:"hits" jsonschema:"hits in position order; page carries the scraped record when scrape_top reached it"`
+	Capped  []scrape.SearchCap    `json:"capped,omitempty" jsonschema:"cells capped by a provider without pagination"`
 }
 
 // --- probe ---

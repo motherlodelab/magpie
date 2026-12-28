@@ -1033,12 +1033,153 @@ func TestSearchCmd_Validation(t *testing.T) {
 			t.Errorf("help: %v", err)
 		}
 	})
-	for _, want := range []string{"--provider", "--limit", "--scrape-top", "--out"} {
+	for _, want := range []string{"--provider", "--limit", "--merge", "--scrape-top", "--out"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("help missing %q", want)
 		}
 	}
 	resetGlobals()
+}
+
+// TestSearchCmd_OneQueryByteIdentical locks single-query search stdout to
+// today's exact JSONL bytes (no engine/query keys when single query +
+// single provider + default merge).
+func TestSearchCmd_OneQueryByteIdentical(t *testing.T) {
+	testEnv(t, "cache.db")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/search" || r.URL.Query().Get("q") != "golang" {
+			t.Errorf("unexpected request %s", r.URL.String())
+		}
+		if _, err := w.Write([]byte(`{"results":[{"title":"Go One","url":"https://example.com/one","content":"First snippet."},{"title":"Go Two","url":"https://example.com/two","content":"Second snippet."}]}`)); err != nil {
+			t.Errorf("write: %v", err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("MAGPIE_SEARXNG_URL", srv.URL)
+
+	resetGlobals()
+	root := rootCmd()
+	root.SetArgs([]string{"search", "golang", "--provider", "searxng", "--limit", "10"})
+	var err error
+	stdout, _ := captureOutput(t, func() {
+		err = root.Execute()
+	})
+	resetGlobals()
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	want := "{\"position\":1,\"title\":\"Go One\",\"url\":\"https://example.com/one\",\"snippet\":\"First snippet.\"}\n" +
+		"{\"position\":2,\"title\":\"Go Two\",\"url\":\"https://example.com/two\",\"snippet\":\"Second snippet.\"}\n"
+	if stdout != want {
+		t.Errorf("stdout mismatch:\ngot:  %q\nwant: %q", stdout, want)
+	}
+}
+
+// TestSearchCmd_Multi exercises positional multi-query, repeatable
+// --provider, --limit 50, and --merge rrf|interleave.
+func TestSearchCmd_Multi(t *testing.T) {
+	testEnv(t, "cache.db")
+	t.Setenv("MAGPIE_BRAVE_API_KEY", "")
+	t.Setenv("MAGPIE_EXA_API_KEY", "")
+	t.Setenv("MAGPIE_API_KEY", "")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("q")
+		var body string
+		switch q {
+		case "q1":
+			body = `{"results":[{"title":"Only Q1","url":"https://example.com/q1","content":"c1"},{"title":"Shared","url":"https://example.com/shared?utm_source=s1","content":"cs"}]}`
+		case "q2":
+			body = `{"results":[{"title":"Shared","url":"https://example.com/shared","content":"cs"},{"title":"Only Q2","url":"https://example.com/q2","content":"c2"}]}`
+		default:
+			body = `{"results":[]}`
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Errorf("write: %v", err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("MAGPIE_SEARXNG_URL", srv.URL)
+
+	// Multi-query RRF: shared URL appears in both queries and ranks #1.
+	resetGlobals()
+	root := rootCmd()
+	root.SetArgs([]string{"search", "q1", "q2", "--provider", "searxng", "--limit", "10", "--merge", "rrf"})
+	var err error
+	stdout, _ := captureOutput(t, func() {
+		err = root.Execute()
+	})
+	resetGlobals()
+	if err != nil {
+		t.Fatalf("multi search rrf: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(stdout), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("lines = %d (%s), want 3 deduplicated records", len(lines), stdout)
+	}
+	var first map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &first); err != nil {
+		t.Fatal(err)
+	}
+	if first["url"] != "https://example.com/shared" || first["engine"] != "searxng" || first["query"] == "" {
+		t.Errorf("first record = %v, want shared URL tagged with engine & query", first)
+	}
+
+	// Repeatable --provider brave --provider exa --limit 50 --merge rrf parses
+	// cleanly and fails on missing brave key (exit 7) rather than flag parsing.
+	resetGlobals()
+	root2 := rootCmd()
+	root2.SetArgs([]string{"search", "q1", "q2", "--provider", "brave", "--provider", "exa", "--limit", "50", "--merge", "rrf"})
+	_, stderr2 := captureOutput(t, func() {
+		_, err = executeFor(root2)
+	})
+	resetGlobals()
+	if codeOf(err) != 7 {
+		t.Errorf("repeatable providers missing key exit = %d, want 7 (err=%v)", codeOf(err), err)
+	}
+	if !strings.Contains(stderr2, "MAGPIE_BRAVE_API_KEY") {
+		t.Errorf("stderr = %q, want brave key hint", stderr2)
+	}
+}
+
+// TestSearchCmd_LimitRange verifies --limit outside 1..100 and unknown
+// --merge exit 2 pre-I/O.
+func TestSearchCmd_LimitRange(t *testing.T) {
+	testEnv(t, "cache.db")
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"limit 0", []string{"search", "q", "--limit", "0"}},
+		{"limit -1", []string{"search", "q", "--limit", "-1"}},
+		{"limit 101", []string{"search", "q", "--limit", "101"}},
+		{"bad merge", []string{"search", "q", "--merge", "zip"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetGlobals()
+			root := rootCmd()
+			root.SetArgs(tc.args)
+			var err error
+			captureOutput(t, func() {
+				err = root.Execute()
+			})
+			resetGlobals()
+			if codeOf(err) != 2 {
+				t.Errorf("%s: exit = %d, want 2 (err=%v)", tc.name, codeOf(err), err)
+			}
+		})
+	}
+	resetGlobals()
+	root := rootCmd()
+	root.SetArgs([]string{"search"})
+	var err error
+	captureOutput(t, func() {
+		err = root.Execute()
+	})
+	resetGlobals()
+	if err == nil {
+		t.Error("search with 0 args must fail")
+	}
 }
 
 // --- Phase I: corpus mode (schema-less RAG ingestion) ---

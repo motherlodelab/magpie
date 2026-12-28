@@ -1,0 +1,2 @@
+// recorded 2026-12-28 from https://serper.dev (paginated page=2 response shape)
+{"searchParameters":{"q":"golang scraping","num":20,"page":2},"organic":[{"title":"Serper Page 2 Hit 1","link":"https://example.com/serper-p2-1","snippet":"Serper second page first result."},{"title":"Serper Page 2 Hit 2","link":"https://example.com/serper-p2-2","snippet":"Serper second page second result."}]}

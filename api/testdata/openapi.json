@@ -1342,24 +1342,45 @@
         "properties": {
           "query": {
             "type": "string",
-            "description": "search query"
+            "description": "single search query (mutually exclusive with queries)"
+          },
+          "queries": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "multiple search queries to fan out and merge (mutually exclusive with query)"
           },
           "provider": {
             "type": "string",
-            "description": "brave, serper, serpapi, searxng, exa or duckduckgo (default duckduckgo; keyed backends need their key, searxng needs MAGPIE_SEARXNG_URL)"
+            "description": "brave, serper, serpapi, searxng, exa or duckduckgo (default duckduckgo; keyed backends need their key, searxng needs MAGPIE_SEARXNG_URL; mutually exclusive with engines)"
+          },
+          "engines": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "multiple search providers to fan out across: brave, serper, serpapi, searxng, exa, duckduckgo (mutually exclusive with provider)"
           },
           "limit": {
             "type": "integer",
-            "description": "max hits (default 10)"
+            "description": "max hits per query and provider (default 10, 1..100)"
+          },
+          "merge": {
+            "type": "string",
+            "description": "merge strategy for multi-query/multi-engine search: rrf (default) or interleave"
           },
           "scrape_top": {
             "type": "integer",
             "description": "scrape the first N hits through the pipeline; each hit then carries page"
           }
         },
-        "required": [
-          "query"
-        ],
         "additionalProperties": false
       },
       "SearchResponse": {
@@ -1367,6 +1388,15 @@
         "properties": {
           "query": {
             "type": "string"
+          },
+          "queries": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
           },
           "hits": {
             "type": [
@@ -1386,6 +1416,12 @@
                   "type": "string"
                 },
                 "snippet": {
+                  "type": "string"
+                },
+                "engine": {
+                  "type": "string"
+                },
+                "query": {
                   "type": "string"
                 },
                 "page": {
@@ -1439,10 +1475,36 @@
               "additionalProperties": false
             },
             "description": "hits in position order; page carries the scraped record when scrape_top reached it"
+          },
+          "capped": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "query": {
+                  "type": "string"
+                },
+                "engine": {
+                  "type": "string"
+                },
+                "count": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "query",
+                "engine",
+                "count"
+              ],
+              "additionalProperties": false
+            },
+            "description": "cells capped by a provider without pagination"
           }
         },
         "required": [
-          "query",
           "hits"
         ],
         "additionalProperties": false

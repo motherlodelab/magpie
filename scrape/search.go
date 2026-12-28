@@ -34,10 +34,13 @@ type SearchHit struct {
 }
 
 // SearchRecord is one search output record: the hit plus, when
-// --scrape-top reached it, the batch page record.
+// --scrape-top reached it, the batch page record. Engine and Query are
+// populated by SearchMulti (omitted on single-query Search for byte-identity).
 type SearchRecord struct {
 	SearchHit
-	Page *BatchItem `json:"page,omitempty"`
+	Engine string     `json:"engine,omitempty"`
+	Query  string     `json:"query,omitempty"`
+	Page   *BatchItem `json:"page,omitempty"`
 }
 
 // SearchProvider queries one backend: limit ≤ 0 means the backend
@@ -139,7 +142,7 @@ func Search(ctx context.Context, d Deps, query string, o SearchOptions) ([]Searc
 	if provider == "" {
 		provider = DefaultSearchProvider
 	}
-	fn, ok := searchProviders[provider]
+	_, ok := searchProviders[provider]
 	if !ok {
 		return nil, &OptionsError{fmt.Sprintf("scrape: search provider %q unknown (want %s)", provider, strings.Join(SearchProviderNames(), "|"))}
 	}
@@ -164,7 +167,7 @@ func Search(ctx context.Context, d Deps, query string, o SearchOptions) ([]Searc
 	// deployment. Hit URLs from the SERP never dial through this client;
 	// scrape-top goes through scrape.Run's strict fetcher.
 	client := &http.Client{Transport: fetch.GuardedTransportWithOptions(fetch.SSRFOptions{AllowPrivate: true}), Timeout: 15 * time.Second}
-	hits, err := fn(ctx, client, query, limit)
+	hits, _, err := fetchProviderHits(ctx, client, provider, query, limit)
 	if err != nil {
 		return nil, fmt.Errorf("scrape: search %s: %w", provider, err)
 	}
@@ -176,19 +179,8 @@ func Search(ctx context.Context, d Deps, query string, o SearchOptions) ([]Searc
 		h.Position = i + 1
 		records[i] = SearchRecord{SearchHit: h}
 	}
-	if o.ScrapeTop > 0 && len(records) > 0 {
-		n := min(o.ScrapeTop, len(records))
-		urls := make([]string, n)
-		for i := 0; i < n; i++ {
-			urls[i] = records[i].URL
-		}
-		items, err := Batch(ctx, d, urls, BatchOptions{Concurrency: DefaultBatchConcurrency})
-		if err != nil {
-			return nil, fmt.Errorf("scrape: search scrape-top: %w", err)
-		}
-		for i := range items {
-			records[i].Page = &items[i]
-		}
+	if err := scrapeTopHits(ctx, d, records, o.ScrapeTop); err != nil {
+		return nil, err
 	}
 	return records, nil
 }
@@ -254,8 +246,16 @@ func searchPostRequest(ctx context.Context, endpoint string, body map[string]any
 }
 
 func searchBrave(ctx context.Context, c *http.Client, query string, limit int) ([]SearchHit, error) {
+	return searchBravePage(ctx, c, query, limit, -1)
+}
+
+func searchBravePage(ctx context.Context, c *http.Client, query string, limit, offset int) ([]SearchHit, error) {
 	// Brave's documented maximum count is 20; more is an HTTP 422 (QA §3).
-	req, err := searchRequest(ctx, http.MethodGet, braveSearchURL, queryKey{"q", query}, queryKey{"count", fmt.Sprintf("%d", min(max(limit, 1), 20))})
+	params := []queryKey{{"q", query}, {"count", fmt.Sprintf("%d", min(max(limit, 1), 20))}}
+	if offset >= 0 {
+		params = append(params, queryKey{"offset", fmt.Sprintf("%d", offset)})
+	}
+	req, err := searchRequest(ctx, http.MethodGet, braveSearchURL, params...)
 	if err != nil {
 		return nil, err
 	}
@@ -280,7 +280,15 @@ func searchBrave(ctx context.Context, c *http.Client, query string, limit int) (
 }
 
 func searchSerper(ctx context.Context, c *http.Client, query string, limit int) ([]SearchHit, error) {
-	req, err := searchPostRequest(ctx, serperSearchURL, map[string]any{"q": query, "num": max(limit, 1)})
+	return searchSerperPage(ctx, c, query, limit, 0)
+}
+
+func searchSerperPage(ctx context.Context, c *http.Client, query string, limit, page int) ([]SearchHit, error) {
+	body := map[string]any{"q": query, "num": max(limit, 1)}
+	if page > 0 {
+		body["page"] = page
+	}
+	req, err := searchPostRequest(ctx, serperSearchURL, body)
 	if err != nil {
 		return nil, err
 	}
@@ -304,8 +312,20 @@ func searchSerper(ctx context.Context, c *http.Client, query string, limit int) 
 }
 
 func searchSerpAPI(ctx context.Context, c *http.Client, query string, limit int) ([]SearchHit, error) {
-	req, err := searchRequest(ctx, http.MethodGet, serpapiSearchURL, queryKey{"engine", "google"}, queryKey{"q", query},
-		queryKey{"num", fmt.Sprintf("%d", max(limit, 1))}, queryKey{"api_key", searchKey(ctx, "serpapi")})
+	return searchSerpAPIPage(ctx, c, query, limit, -1)
+}
+
+func searchSerpAPIPage(ctx context.Context, c *http.Client, query string, limit, start int) ([]SearchHit, error) {
+	params := []queryKey{
+		{"engine", "google"},
+		{"q", query},
+		{"num", fmt.Sprintf("%d", max(limit, 1))},
+		{"api_key", searchKey(ctx, "serpapi")},
+	}
+	if start >= 0 {
+		params = append(params, queryKey{"start", fmt.Sprintf("%d", start)})
+	}
+	req, err := searchRequest(ctx, http.MethodGet, serpapiSearchURL, params...)
 	if err != nil {
 		return nil, err
 	}
@@ -327,11 +347,18 @@ func searchSerpAPI(ctx context.Context, c *http.Client, query string, limit int)
 }
 
 func searchSearXNG(ctx context.Context, c *http.Client, query string, limit int) ([]SearchHit, error) {
+	return searchSearXNGPage(ctx, c, query, limit, 0)
+}
+
+func searchSearXNGPage(ctx context.Context, c *http.Client, query string, _ int, pageNo int) ([]SearchHit, error) {
 	base := strings.TrimRight(strings.TrimSpace(os.Getenv("MAGPIE_SEARXNG_URL")), "/")
 	if base == "" {
 		return nil, fmt.Errorf("MAGPIE_SEARXNG_URL is not set (searxng needs a self-hosted instance; it is the zero-key path)")
 	}
 	qs := []queryKey{{"q", query}, {"format", "json"}}
+	if pageNo > 0 {
+		qs = append(qs, queryKey{"pageno", fmt.Sprintf("%d", pageNo)})
+	}
 	req, err := searchRequest(ctx, http.MethodGet, base+"/search", qs...)
 	if err != nil {
 		return nil, err

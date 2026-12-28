@@ -295,23 +295,62 @@ func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, r, http.StatusOK, DiffResponse{URL: res.URL, Diff: diff, Changed: diff != ""})
 }
 
-// handleSearch is POST /api/v1/search: one SERP query, optionally reading
-// the top hits through the pipeline.
+// handleSearch is POST /api/v1/search: one or more SERP queries across one
+// or more providers, optionally reading the top hits through the pipeline.
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	var req SearchRequest
 	if err := readJSON(w, r, true, &req); err != nil {
 		writeError(w, r, err)
 		return
 	}
-	hits, err := scrape.Search(r.Context(), s.deps.ScrapeDeps, req.Query, scrape.SearchOptions{Provider: req.Provider, Limit: req.Limit, ScrapeTop: req.ScrapeTop})
+	if req.Query != "" && len(req.Queries) > 0 {
+		writeError(w, r, badRequest("query and queries are mutually exclusive"))
+		return
+	}
+	if req.Provider != "" && len(req.Engines) > 0 {
+		writeError(w, r, badRequest("provider and engines are mutually exclusive"))
+		return
+	}
+	if req.Query == "" && len(req.Queries) == 0 {
+		writeError(w, r, badRequest("query or queries is required"))
+		return
+	}
+	if req.Limit < 0 || req.Limit > scrape.MaxSearchLimit {
+		writeError(w, r, badRequest("limit %d must be between 1 and %d", req.Limit, scrape.MaxSearchLimit))
+		return
+	}
+	if len(req.Queries) == 0 && len(req.Engines) == 0 && req.Merge == "" {
+		hits, err := scrape.Search(r.Context(), s.deps.ScrapeDeps, req.Query, scrape.SearchOptions{Provider: req.Provider, Limit: req.Limit, ScrapeTop: req.ScrapeTop})
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+		if hits == nil {
+			hits = []scrape.SearchRecord{}
+		}
+		writeJSON(w, r, http.StatusOK, SearchResponse{Query: req.Query, Hits: hits})
+		return
+	}
+	queries := req.Queries
+	if len(queries) == 0 {
+		queries = []string{req.Query}
+	}
+	providers := req.Engines
+	if len(providers) == 0 && req.Provider != "" {
+		providers = []string{req.Provider}
+	}
+	res, err := scrape.SearchMulti(r.Context(), s.deps.ScrapeDeps, queries, providers, scrape.SearchMultiOptions{
+		Limit: req.Limit, Merge: req.Merge, ScrapeTop: req.ScrapeTop,
+	})
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
+	hits := res.Records
 	if hits == nil {
 		hits = []scrape.SearchRecord{}
 	}
-	writeJSON(w, r, http.StatusOK, SearchResponse{Query: req.Query, Hits: hits})
+	writeJSON(w, r, http.StatusOK, SearchResponse{Queries: queries, Hits: hits, Capped: res.Capped})
 }
 
 // handleProbe is POST /api/v1/probe: the zero-LLM pre-flight report. A

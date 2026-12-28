@@ -24,6 +24,7 @@ var shadowIns = []struct {
 	{"ExtractIn", func() any { return &ExtractIn{} }},
 	{"BatchIn", func() any { return &BatchIn{} }},
 	{"SummarizeIn", func() any { return &SummarizeIn{} }},
+	{"SearchIn", func() any { return &SearchIn{} }},
 }
 
 // sampleFor returns a non-zero value of typ, keyed by the field name so
