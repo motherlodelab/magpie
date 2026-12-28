@@ -114,6 +114,8 @@ func TestList_ExactNameSet(t *testing.T) {
 		"etsy_listing": true, "woocommerce_product": true,
 		"substack_post": true, "dev_to_article": true,
 		"ebay_item": true, "amazon_product": true,
+		// Horizon 2 (F-14) additions.
+		"wikipedia": true, "pubmed": true,
 	}
 	got := map[string]bool{}
 	for _, info := range vertical.List() {

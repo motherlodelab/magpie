@@ -543,7 +543,7 @@ tool's output. Only flag is `--json`.
 #### `magpie vertical` — zero-LLM typed extraction
 
 ```bash
-magpie vertical --list                                   # all 27 extractors
+magpie vertical --list                                   # all 29 extractors
 magpie vertical https://arxiv.org/abs/1706.03762         # strict auto-dispatch
 magpie vertical https://shop.myshop.com/products/hoodie --name shopify_product
 magpie vertical https://example.com/anything --name og   # generic OG/meta, explicit only
@@ -557,11 +557,14 @@ magpie vertical https://example.com/anything --name og   # generic OG/meta, expl
 Built-in extractors: `arxiv`, `shopify_product`, `ecommerce_product`,
 `github_repo`, `pypi`, `npm`, `crates_io`, `reddit` (permalink comment
 trees via .json, depth 10 / 200 comments), `hackernews`, `youtube`,
-`stackoverflow`, `trustpilot`, `dockerhub`, `huggingface`, `og`,
-`upwork_job`, `job_posting`, `event`, `local_business`, `article`,
-`rss` (RSS 2.0 + Atom, cap 50), `etsy_listing`, `woocommerce_product`,
-`substack_post` (via the same-origin posts API, custom domains included),
-`dev_to_article`, `ebay_item` and `amazon_product` (buy-box DOM).
+`stackoverflow` (Stack Overflow + `*.stackexchange.com`, `superuser.com`,
+`serverfault.com`, `askubuntu.com`, `mathoverflow.net`), `trustpilot`,
+`dockerhub`, `huggingface`, `og`, `upwork_job`, `job_posting`, `event`,
+`local_business`, `article`, `rss` (RSS 2.0 + Atom, cap 50), `etsy_listing`,
+`woocommerce_product`, `substack_post` (via the same-origin posts API,
+custom domains included), `dev_to_article`, `ebay_item`, `amazon_product`
+(buy-box DOM on `.com`, `.co.uk`, `.de`, `.co.jp`), `wikipedia` (article
+summary + infobox) and `pubmed` (NCBI E-utilities XML).
 
 `og` — the permissive standards extractors `job_posting`, `event`,
 `local_business`, `article` and `rss` — and `woocommerce_product` (any
@@ -1291,7 +1294,7 @@ export `magpie_api_version` and `run`. Full ABI contract:
 go test ./...                                  # hermetic: no network, browser, or keys
 go test -tags browser ./fetch/ -run 'TestRodSmoke|TestUTLS'  # needs Chrome + network; skips otherwise
 go test ./clean/ -update                       # regenerate markdown goldens
-go test ./vertical/ -update                    # regenerate the 27 vertical schema goldens
+go test ./vertical/ -update                    # regenerate the 29 vertical schema goldens
 go test ./cli/ -run TestProbe_HumanGolden -update   # regenerate the probe human-output golden
 golangci-lint run ./... && go vet ./... && test -z "$(gofmt -l .)"
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...  # + linux/amd64, darwin/arm64

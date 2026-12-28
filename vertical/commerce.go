@@ -171,26 +171,18 @@ func firstNumber(s string) float64 {
 	return 0
 }
 
-// parsePriceString extracts an en-US dot-decimal price from free DOM text
-// ("US $89.99" → {amount: 89.99, currency: "USD"}). Unknown symbol ⇒
-// currency omitted, amount kept; no number ⇒ nil (omit the whole key).
-// ponytail: en-US only — regional formats ("€12,50") misparse by design;
-// upgrade alongside any regional-TLD amazon/ebay wave.
-func parsePriceString(s string) map[string]any {
-	currency := ""
-	for _, sc := range [][2]string{{"$", "USD"}, {"€", "EUR"}, {"£", "GBP"}} {
-		if strings.Contains(s, sc[0]) {
-			currency = sc[1]
-			break
-		}
-	}
-	n := firstNumber(s)
-	if n == 0 {
+// parsePriceString extracts a price from free DOM text ("US $89.99" →
+// {amount: 89.99, currency: "USD"}) using host's TLD as locale hint when
+// provided. Unknown symbol ⇒ currency omitted, amount kept; unparseable or
+// zero ⇒ nil (omit the whole key).
+func parsePriceString(s, host string) map[string]any {
+	amt, curr, ok := ParsePriceForHost(s, host)
+	if !ok || amt == 0 {
 		return nil
 	}
-	out := map[string]any{"amount": n}
-	if currency != "" {
-		out["currency"] = currency
+	out := map[string]any{"amount": amt}
+	if curr != "" {
+		out["currency"] = curr
 	}
 	return out
 }

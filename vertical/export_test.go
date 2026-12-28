@@ -1,6 +1,16 @@
 package vertical
 
-import "slices"
+import (
+	"maps"
+	"slices"
+)
+
+// AmazonSiteAllowlist returns a copy of the fixture-backed Amazon TLD allowlist
+// (tld → fixture filename) so external tests can assert every enabled TLD has
+// a recorded fixture.
+func AmazonSiteAllowlist() map[string]string {
+	return maps.Clone(amazonAllowedSites)
+}
 
 // OverrideRedditEndpoints points the token POST and the oauth .json GETs
 // at test servers. Returns a restore func — call as: defer restore().

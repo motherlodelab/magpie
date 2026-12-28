@@ -92,7 +92,7 @@ func extractWooCommerce(ctx context.Context, f Fetcher, u *url.URL) (map[string]
 	if amountSel.Length() == 0 {
 		amountSel = doc.Find(".price .woocommerce-Price-amount")
 	}
-	if p := parsePriceString(amountSel.First().Text()); p != nil {
+	if p := parsePriceString(amountSel.First().Text(), u.Hostname()); p != nil {
 		rec["price"] = p
 	}
 	if v := foldSpaces(doc.Find(".sku").First().Text()); v != "" {

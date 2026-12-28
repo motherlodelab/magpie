@@ -76,7 +76,7 @@ func extractEbay(ctx context.Context, f Fetcher, u *url.URL) (map[string]any, er
 	if v := foldSpaces(doc.Find("#itemTitle").First().Text()); v != "" {
 		rec["title"] = v
 	}
-	if p := parsePriceString(doc.Find(".x-price-primary").First().Text()); p != nil {
+	if p := parsePriceString(doc.Find(".x-price-primary").First().Text(), u.Hostname()); p != nil {
 		rec["price"] = p
 	}
 	// ponytail: two vocabularies share this key — JSON-LD yields the

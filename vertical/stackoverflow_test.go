@@ -85,3 +85,70 @@ func TestStackOverflow_Non2xxErrors(t *testing.T) {
 		t.Errorf("err = %v, want HTTP 503", err)
 	}
 }
+
+func TestStackExchange_SiteDerivation(t *testing.T) {
+	t.Parallel()
+	ex, ok := vertical.Lookup("stackoverflow")
+	if !ok {
+		t.Fatal("stackoverflow not registered")
+	}
+
+	cases := []struct {
+		pageURL  string
+		wantSite string
+	}{
+		{"https://stackoverflow.com/questions/123456/how-do-i-parse-json", "stackoverflow"},
+		{"https://www.stackoverflow.com/questions/123456/x", "stackoverflow"},
+		{"https://math.stackexchange.com/questions/1/x", "math"},
+		{"https://unix.stackexchange.com/questions/42/how", "unix"},
+		{"https://superuser.com/questions/77/boot", "superuser"},
+		{"https://www.superuser.com/questions/77/boot", "superuser"},
+		{"https://serverfault.com/questions/88/nginx", "serverfault"},
+		{"https://askubuntu.com/questions/99/apt", "askubuntu"},
+		{"https://mathoverflow.net/questions/55/primes", "mathoverflow"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.wantSite+"_"+tc.pageURL, func(t *testing.T) {
+			t.Parallel()
+			u := mustURL(t, tc.pageURL)
+			if !ex.Match(u) {
+				t.Fatalf("Match(%s) = false, want true", tc.pageURL)
+			}
+			fx := &fakeVerticalFetcher{bodies: map[string]fakeResp{
+				"/answers?":   {body: verticalFixture(t, "stackoverflow-answers.json")},
+				"/questions/": {body: verticalFixture(t, "stackoverflow.json")},
+			}}
+			got, err := ex.Extract(t.Context(), fx, u)
+			if err != nil {
+				t.Fatalf("Extract(%s): %v", tc.pageURL, err)
+			}
+			reqs := fx.requests()
+			if len(reqs) != 2 {
+				t.Fatalf("requests = %v, want 2 (question + answers)", reqs)
+			}
+			wantParam := "site=" + tc.wantSite + "&"
+			for i, r := range reqs {
+				if !strings.Contains(r, wantParam) {
+					t.Errorf("request[%d] = %s, want %q", i, r, wantParam)
+				}
+			}
+			// Record shape stays identical across Stack Exchange sites.
+			if got["kind"] != "question" || got["title"] != "How do I parse JSON in Go?" {
+				t.Errorf("record shape drifted: %#v", got)
+			}
+		})
+	}
+
+	noMatch := []string{
+		"https://stackexchange.com/questions/1/x",
+		"https://a.b.stackexchange.com/questions/1/x",
+		"https://notstackoverflow.com/questions/1/x",
+		"file:///questions/1/x",
+	}
+	for _, raw := range noMatch {
+		if ex.Match(mustURL(t, raw)) {
+			t.Errorf("Match(%s) = true, want false", raw)
+		}
+	}
+}
