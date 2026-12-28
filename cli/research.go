@@ -18,8 +18,8 @@ import (
 
 type researchOptions struct {
 	Effort, Provider, Model, JudgeProvider, JudgeModel string
-	From, To                                           string
-	Allow, Deny, Prefer, Search                        []string
+	From, To, Export, Out                              string
+	Allow, Deny, Prefer, Search, Matrix                []string
 	Yes, JSON                                          bool
 }
 
@@ -57,8 +57,11 @@ when MAGPIE_SEARXNG_URL is set); name keyed ones with --search-provider.`,
 	f.StringSliceVar(&o.Deny, "deny-domain", nil, "never read these domains (repeatable)")
 	f.StringSliceVar(&o.Prefer, "prefer-domain", nil, "rank these domains up (repeatable)")
 	f.StringSliceVar(&o.Search, "search-provider", nil, "search backends (default: duckduckgo, plus searxng when configured; keyed backends must be named; repeatable)")
+	f.StringSliceVar(&o.Matrix, "matrix", nil, "comparison matrix column criteria (repeatable or comma-separated)")
 	f.StringVar(&o.From, "from", "", "earliest published date to keep, YYYY-MM-DD")
 	f.StringVar(&o.To, "to", "", "latest published date to keep, YYYY-MM-DD")
+	f.StringVar(&o.Export, "export", "", "export report format: "+strings.Join(research.ExportFormats, "|"))
+	f.StringVar(&o.Out, "out", "", "write output or export to file instead of stdout")
 	f.BoolVar(&o.Yes, "yes", false, "run the drafted plan without asking")
 	f.BoolVar(&o.JSON, "json", false, "print the whole report (facts, verdicts, unreadable pages) as JSON")
 	return cmd
@@ -115,9 +118,17 @@ func validateResearch(question string, o researchOptions) (researchInputs, error
 	if capUSD <= 0 {
 		capUSD = research.DefaultMaxCostUSD
 	}
+	if o.Export != "" {
+		if !research.ValidExportFormat(o.Export) {
+			return in, fail(2, "research: --export %q: want one of %s", o.Export, strings.Join(research.ExportFormats, ", "))
+		}
+		if o.JSON {
+			return in, fail(2, "research: --export and --json cannot be combined")
+		}
+	}
 	opts, err := research.Options{
 		Provider: provider, Model: model, JudgeProvider: o.JudgeProvider, JudgeModel: judgeModel,
-		MaxCostUSD: capUSD, Effort: o.Effort, Search: o.Search,
+		MaxCostUSD: capUSD, Effort: o.Effort, Search: o.Search, Matrix: o.Matrix,
 		Sources: research.SourcePolicy{Allow: o.Allow, Deny: o.Deny, Prefer: o.Prefer, From: from, To: to},
 	}.Normalized()
 	if err != nil {
@@ -184,15 +195,36 @@ func runResearch(ctx context.Context, question string, o researchOptions) error 
 		// error names which), so the generic hint is the honest one.
 		return keyHint(err, "")
 	}
-	if o.JSON {
+	switch {
+	case o.Export != "":
+		rr, rerr := db.GetResearchRun(rep.RunID)
+		if rerr != nil {
+			return rerr
+		}
+		data, _, eerr := research.ExportReport(ctx, rr, rep.Facts, o.Export)
+		if eerr != nil {
+			return eerr
+		}
+		if o.Out != "" {
+			if werr := os.WriteFile(o.Out, data, 0o644); werr != nil {
+				return fmt.Errorf("write out: %w", werr)
+			}
+		} else if _, werr := os.Stdout.Write(data); werr != nil {
+			return fmt.Errorf("write stdout: %w", werr)
+		}
+	case o.JSON:
 		doc, merr := marshalOut(rep, "research")
 		if merr != nil {
 			return merr
 		}
-		if err := writeOut("", doc); err != nil {
+		if err := writeOut(o.Out, doc); err != nil {
 			return err
 		}
-	} else {
+	case o.Out != "":
+		if err := os.WriteFile(o.Out, []byte(rep.Markdown), 0o644); err != nil {
+			return fmt.Errorf("write out: %w", err)
+		}
+	default:
 		fmt.Print(rep.Markdown)
 	}
 	fmt.Fprintf(os.Stderr, "run_id=%s status=%s spent=$%.4f\n", rep.RunID, rep.Status, rep.SpentUSD)

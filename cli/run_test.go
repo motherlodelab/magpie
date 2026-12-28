@@ -134,7 +134,7 @@ func TestRecipe_KeyParity(t *testing.T) {
 		{"crawl", newCrawlCmd, recipe.CrawlSpec{}, []string{"resume", "actions", "status"}},
 		{"batch", newBatchCmd, recipe.BatchSpec{}, []string{"file"}}, // the recipe IS the URL list
 		{"watch", newWatchCmd, recipe.WatchSpec{}, nil},
-		{"research", newResearchCmd, recipe.ResearchSpec{}, []string{"yes"}}, // implied by `magpie run`
+		{"research", newResearchCmd, recipe.ResearchSpec{}, []string{"yes", "matrix", "export", "out"}}, // yes implied by `magpie run`; recipe v1 frozen for H2 flags
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

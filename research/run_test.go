@@ -7,9 +7,14 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
+	"github.com/motherlodelab/magpie/crawl"
+	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/research"
 	"github.com/motherlodelab/magpie/scrape"
 )
@@ -463,6 +468,115 @@ func TestScope_RedraftLimit(t *testing.T) {
 	}
 	if info, ierr := e.db.GetRun(rep.RunID); ierr != nil || info.Status != "interrupted" {
 		t.Errorf("run_history = %q (%v), want interrupted", info.Status, ierr)
+	}
+	e.settle(t)
+}
+
+type timedFetcher struct {
+	inner *corpus
+	mu    sync.Mutex
+	times []time.Time
+}
+
+func (f *timedFetcher) Fetch(ctx context.Context, req fetch.FetchRequest) (*fetch.FetchResponse, error) {
+	if !strings.HasSuffix(req.URL, "/robots.txt") && strings.Contains(req.URL, "shared.example") {
+		f.mu.Lock()
+		f.times = append(f.times, time.Now())
+		f.mu.Unlock()
+	}
+	return f.inner.Fetch(ctx, req)
+}
+
+func (f *timedFetcher) recorded() []time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]time.Time(nil), f.times...)
+}
+
+// TestRun_SharedLimitersHoldRate (US-T07-4): two concurrent runs sharing
+// Job.Limiters hold the aggregate per-host rate without races; Limiters == nil
+// keeps today's per-run limiter behaviour.
+func TestRun_SharedLimitersHoldRate(t *testing.T) {
+	const host = "https://shared.example"
+	urls := []string{
+		host + "/a1", host + "/a2", host + "/a3",
+		host + "/b1", host + "/b2", host + "/b3",
+	}
+	pages := map[string]page{}
+	for i, u := range urls {
+		pages[u] = page{200, pad(t, fmt.Sprintf("Page %d", i),
+			fmt.Sprintf("Shared host benchmark measurement number %d recorded 42 units cleanly.", i))}
+	}
+	serp := map[string][]string{
+		"run-a-q": urls[:3],
+		"run-b-q": urls[3:],
+	}
+	script := func(task, material string) (string, error) {
+		switch task {
+		case "plan":
+			if strings.Contains(material, "Question B") {
+				return planJSON(research.Angle{Question: "B", Queries: []string{"run-b-q"}}), nil
+			}
+			return planJSON(research.Angle{Question: "A", Queries: []string{"run-a-q"}}), nil
+		case "extract":
+			return extractJSON(nil, nil, "none"), nil
+		case "replan":
+			return replanDone, nil
+		}
+		return "", fmt.Errorf("unexpected task %q", task)
+	}
+	e := newEnv(t, pages, serp, script)
+	tf := &timedFetcher{inner: e.web}
+	e.deps.Fetcher = tf
+
+	// 25 req/s, burst 1: 6 fetches across 2 runs require 5 waits = 200ms minimum.
+	// newEnv lifts package limitRPS to 1000, so only Job.Limiters can enforce 25 req/s.
+	const rps = 25.0
+	shared := crawl.NewHostLimiters(rps, 1)
+
+	var g errgroup.Group
+	for _, q := range []string{"Question A", "Question B"} {
+		g.Go(func() error {
+			rep, err := research.Run(context.Background(), e.deps, e.job(q, func(j *research.Job) {
+				j.Options.Effort = "quick"
+				j.Limiters = shared
+			}))
+			if err != nil {
+				return err
+			}
+			if rep.Status != "done" {
+				return fmt.Errorf("%s status = %q, want done", q, rep.Status)
+			}
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		t.Fatalf("concurrent runs: %v", err)
+	}
+
+	ts := tf.recorded()
+	if len(ts) != 6 {
+		t.Fatalf("fetches to shared.example = %d, want 6", len(ts))
+	}
+	slices.SortFunc(ts, time.Time.Compare)
+	span := ts[len(ts)-1].Sub(ts[0])
+	// 5 intervals at 40ms = 200ms theoretical floor (1 burst token + 5 paced).
+	minSpan := time.Duration(float64(len(ts)-1)/rps*float64(time.Second)) * 85 / 100
+	if span < minSpan {
+		t.Errorf("6 fetches across 2 runs completed in %v (< %v): aggregate rate %.1f rps exceeded shared %.0f rps",
+			span, minSpan, float64(len(ts)-1)/span.Seconds(), rps)
+	}
+
+	// Nil Limiters falls back to per-run limiters (uses package limitRPS=1000, not shared).
+	untouched := crawl.NewHostLimiters(2, 1)
+	if _, err := research.Run(context.Background(), e.deps, e.job("Question A", func(j *research.Job) {
+		j.Options.Effort = "quick"
+		j.Limiters = nil
+	})); err != nil {
+		t.Fatalf("nil Limiters run: %v", err)
+	}
+	if got := untouched.Limit("shared.example"); got != 2 {
+		t.Errorf("untouched limiter changed to %v, want 2", got)
 	}
 	e.settle(t)
 }
