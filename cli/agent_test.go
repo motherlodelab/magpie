@@ -247,8 +247,8 @@ func TestVertical_List(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
 		t.Fatalf("--list not JSON: %v", err)
 	}
-	if len(doc.Extractors) != 27 {
-		t.Errorf("extractors = %d, want 27 (10 pre-H + 5 Phase H + upwork_job + 5 Phase V + 6 Phase W)", len(doc.Extractors))
+	if len(doc.Extractors) != 29 {
+		t.Errorf("extractors = %d, want 29 (10 pre-H + 5 Phase H + upwork_job + 5 Phase V + 6 Phase W + 2 H2 F-14)", len(doc.Extractors))
 	}
 }
 

@@ -12,21 +12,49 @@ import (
 func init() {
 	register(Extractor{
 		Info: Info{
-			Name:     "amazon_product",
-			Label:    "Amazon product",
-			Desc:     "Product record from Amazon's buy-box DOM (title, sale+list price, rating, reviews, bullets, availability). Auto-fires on amazon.com/dp/{asin} and /gp/product/{asin}.",
-			Patterns: []string{"https://www.amazon.com/dp/{asin}"},
+			Name:  "amazon_product",
+			Label: "Amazon product",
+			Desc:  "Product record from Amazon's buy-box DOM (title, sale+list price, rating, reviews, bullets, availability). Auto-fires on fixture-verified Amazon sites (.com, .co.uk, .de, .co.jp) at /dp/{asin} and /gp/product/{asin}.",
+			Patterns: []string{
+				"https://www.amazon.com/dp/{asin}",
+				"https://www.amazon.co.uk/dp/{asin}",
+				"https://www.amazon.de/dp/{asin}",
+				"https://www.amazon.co.jp/dp/{asin}",
+			},
 		},
 		Match:   matchAmazon,
 		Extract: extractAmazon,
 	})
 }
 
-// ponytail: amazon.com only — regional TLDs (amazon.de/co.uk/…) need their
-// own price formats and DOM quirks; extend the host list when repricing
-// needs them.
+// amazonAllowedSites maps each enabled regional Amazon TLD to its recorded
+// buy-box fixture under testdata/vertical/. A TLD is admitted only when backed
+// by a fixture (enforced by TestAmazon_SiteAllowlistFixtureBacked).
+var amazonAllowedSites = map[string]string{
+	"com":   "amazon-product.html",
+	"co.uk": "amazon-product-uk.html",
+	"de":    "amazon-product-de.html",
+	"co.jp": "amazon-product-jp.html",
+}
+
+// amazonSite extracts the regional TLD from an allowlisted Amazon host.
+func amazonSite(u *url.URL) (tld string, ok bool) {
+	h := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+	suffix, found := strings.CutPrefix(h, "amazon.")
+	if !found {
+		return "", false
+	}
+	if _, allowed := amazonAllowedSites[suffix]; !allowed {
+		return "", false
+	}
+	return suffix, true
+}
+
 func matchAmazon(u *url.URL) bool {
-	if u.Scheme != "http" && u.Scheme != "https" || !hostIs(u, "amazon.com", "www.amazon.com") {
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	if _, ok := amazonSite(u); !ok {
 		return false
 	}
 	segs := pathSegs(u.Path)
@@ -46,6 +74,7 @@ func extractAmazon(ctx context.Context, f Fetcher, u *url.URL) (map[string]any, 
 	if err != nil {
 		return nil, err
 	}
+	host := u.Hostname()
 	rec := map[string]any{
 		"asin": amazonASIN(u), // from the URL, never the DOM
 		"url":  u.String(),
@@ -69,22 +98,22 @@ func extractAmazon(ctx context.Context, f Fetcher, u *url.URL) (map[string]any, 
 	if t := strings.TrimSpace(doc.Find(".basisPrice .a-offscreen").First().Text()); t != "" {
 		listText = t
 	}
-	if p := parsePriceString(priceText); p != nil {
+	if p := parsePriceString(priceText, host); p != nil {
 		rec["price"] = p
 	}
-	if p := parsePriceString(listText); p != nil {
+	if p := parsePriceString(listText, host); p != nil {
 		rec["list_price"] = p
 	}
-	rating := firstNumber(doc.Find(`span[data-hook="rating-out-of-text"]`).First().Text())
+	rating := amazonRating(doc.Find(`span[data-hook="rating-out-of-text"]`).First().Text(), host)
 	if rating == 0 {
 		if aria, ok := doc.Find("#acrPopover").First().Attr("title"); ok {
-			rating = firstNumber(aria)
+			rating = amazonRating(aria, host)
 		}
 	}
 	if rating != 0 {
 		rec["rating"] = rating
 	}
-	if n := firstNumber(doc.Find("#acrCustomerReviewText").First().Text()); n != 0 {
+	if n, ok := parseNumberForHost(doc.Find("#acrCustomerReviewText").First().Text(), normalizeHost(host)); ok && n != 0 {
 		rec["reviews"] = n
 	}
 	if v := foldSpaces(doc.Find("#availability span").First().Text()); v != "" {
@@ -103,6 +132,18 @@ func extractAmazon(ctx context.Context, f Fetcher, u *url.URL) (map[string]any, 
 		return nil, fmt.Errorf("vertical: amazon_product: no product data at %s", u.String())
 	}
 	return rec, nil
+}
+
+// amazonRating extracts the numeric rating from localized strings such as
+// "4.5 out of 5 stars", "4,7 von 5 Sternen", and Japanese "5つ星のうち4.5".
+func amazonRating(text, host string) float64 {
+	if _, after, ok := strings.Cut(text, "5つ星のうち"); ok {
+		text = after
+	}
+	if n, ok := parseNumberForHost(text, normalizeHost(host)); ok {
+		return n
+	}
+	return 0
 }
 
 // amazonASIN pulls the id from /dp/{asin} or /gp/product/{asin}/… shapes.
