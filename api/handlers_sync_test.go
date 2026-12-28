@@ -346,3 +346,29 @@ func TestSync_Probe(t *testing.T) {
 	}
 	assertResponse(t, s, http.MethodPost, "/api/v1/probe", code, []byte(body))
 }
+
+func TestSync_Scrape_PageFormatTables(t *testing.T) {
+	s, _, _, _, ts := syncServer(t, "")
+	tableSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<html><head><title>Prices</title></head><body><article><p>` + //nolint:errcheck // fixture
+			strings.Repeat("Enough prose around the table for clean classification. ", 15) +
+			`</p><table><thead><tr><th>SKU</th><th>Price</th></tr></thead><tbody><tr><td>A1</td><td>9.99</td></tr></tbody></table></article></body></html>`))
+	}))
+	t.Cleanup(tableSrv.Close)
+
+	code, body, _ := post(t, ts, "/api/v1/scrape", `{"url":"`+tableSrv.URL+`/","render":"static","page_format":"tables"}`)
+	if code != http.StatusOK {
+		t.Fatalf("status = %d %s", code, body)
+	}
+	assertResponse(t, s, http.MethodPost, "/api/v1/scrape", code, []byte(body))
+	var got struct {
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got.Content, `"SKU"`) || !strings.Contains(got.Content, `"9.99"`) {
+		t.Errorf("content = %q, want JSON tables array", got.Content)
+	}
+}

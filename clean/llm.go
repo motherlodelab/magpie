@@ -372,8 +372,9 @@ func ToText(md string) string {
 
 // Render renders a CleanedPage in the named format: ""/markdown = identity,
 // llm = ToLLMText, text = ToText, json = page envelope, html = the cleaned
-// (scope-applied) document — PDFs have none, so their markdown rides in a
-// minimal <article> wrapper instead.
+// (scope-applied) document — non-HTML documents have none, so their markdown
+// rides in a minimal <article> wrapper instead, tables = JSON array of
+// extracted tables ([] when none).
 func Render(p CleanedPage, format string) (string, error) {
 	switch format {
 	case "", "markdown":
@@ -389,9 +390,22 @@ func Render(p CleanedPage, format string) (string, error) {
 			return p.HTML, nil
 		}
 		return "<article>\n" + p.Markdown + "\n</article>\n", nil
+	case "tables":
+		return renderTables(p.Tables), nil
 	default:
-		return "", fmt.Errorf("clean: page format %q must be markdown|llm|text|json|html", format)
+		return "", fmt.Errorf("clean: page format %q must be markdown|llm|text|json|html|tables", format)
 	}
+}
+
+func renderTables(tables []Table) string {
+	if len(tables) == 0 {
+		return "[]"
+	}
+	b, err := json.MarshalIndent(tables, "", "  ")
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
 }
 
 func renderJSON(p CleanedPage) string {

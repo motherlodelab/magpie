@@ -143,8 +143,27 @@ func TestRender_Matrix(t *testing.T) {
 		t.Errorf("Render(markdown) identity failed: %v", err)
 	}
 	if _, err := clean.Render(got, "bogus"); err == nil ||
-		!strings.Contains(err.Error(), "markdown|llm|text|json|html") {
+		!strings.Contains(err.Error(), "markdown|llm|text|json|html|tables") {
 		t.Errorf("Render(bogus) = %v, want valid-values error", err)
+	}
+	// Tables format returns JSON array of extracted tables, or [] when none.
+	tablesOut, err := clean.Render(got, "tables")
+	if err != nil {
+		t.Fatalf("Render(tables): %v", err)
+	}
+	var parsedTables []clean.Table
+	if err := json.Unmarshal([]byte(tablesOut), &parsedTables); err != nil {
+		t.Fatalf("Render(tables) invalid JSON: %v\n%s", err, tablesOut)
+	}
+	if len(parsedTables) != 1 || parsedTables[0].Headers[0] != "Model" {
+		t.Errorf("Render(tables) = %#v, want 1 table starting with Model", parsedTables)
+	}
+	emptyTables, err := clean.Render(clean.CleanedPage{Markdown: "no tables"}, "tables")
+	if err != nil {
+		t.Fatalf("Render(tables) empty: %v", err)
+	}
+	if strings.TrimSpace(emptyTables) != "[]" {
+		t.Errorf("Render(tables) empty = %q, want []", emptyTables)
 	}
 	// Phase G: html returns the cleaned (scope-applied) document verbatim.
 	if out, err := clean.Render(got, "html"); err != nil || out != got.HTML {

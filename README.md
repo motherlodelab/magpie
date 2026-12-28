@@ -199,7 +199,7 @@ magpie scrape https://example.com/app --suggest-api --page-format json   # list 
 | :-- | :-- | :-- |
 | `--schema` | file path or library name | Extract structured data with this JSON Schema (yaml/json file, or a name from the schema library — see [`magpie schema`](#magpie-schema)) |
 | `--render` | `auto\|static\|browser` | Fetch mode (`browser` launches real Chrome) |
-| `--page-format` | `markdown\|llm\|text\|json\|html\|raw\|screenshot` | Page output shape (default markdown) |
+| `--page-format` | `markdown\|llm\|text\|json\|html\|raw\|screenshot\|tables` | Page output shape (default markdown) |
 | `--browser` | `chrome\|firefox\|safari\|edge\|ios\|chrome_android\|random` | TLS-impersonating fingerprint (static fetch only) |
 | `--header-profile` | `default\|chrome\|firefox\|safari\|edge\|ios\|chrome_android` | Request header bundle (overrides the fingerprint's headers) |
 | `--cookies` | `"a=b; c=d"` | Raw Cookie header value |

@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/scrape"
@@ -1444,5 +1445,92 @@ func TestWatchCmd_BadSelectorExit2(t *testing.T) {
 				t.Errorf("HTTP requests = %d, want 0 (pre-I/O rejection)", n)
 			}
 		})
+	}
+}
+
+func TestScrapeCmd_PageFormatTables(t *testing.T) {
+	testEnv(t, "cache.db")
+	abs, err := filepath.Abs("../testdata/clean/article.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resetGlobals()
+	root := rootCmd()
+	root.SetArgs([]string{"scrape", "file://" + abs, "--render", "static", "--page-format", "tables"})
+	var runErr error
+	stdout, _ := captureOutput(t, func() {
+		runErr = root.Execute()
+	})
+	if runErr != nil {
+		t.Fatalf("scrape --page-format tables: %v", runErr)
+	}
+	var tables []clean.Table
+	if err := json.Unmarshal([]byte(stdout), &tables); err != nil {
+		t.Fatalf("stdout is not valid JSON table array: %v\n%s", err, stdout)
+	}
+	if len(tables) != 1 || len(tables[0].Headers) != 4 || tables[0].Headers[0] != "Model" || len(tables[0].Rows) != 3 {
+		t.Errorf("tables = %#v, want 1 table with 4 headers and 3 rows", tables)
+	}
+
+	// Table-free page outputs [] (never null).
+	noTablePath := filepath.Join(t.TempDir(), "plain.html")
+	plainHTML := `<html><head><title>Plain</title></head><body><article><p>` +
+		strings.Repeat("Honest prose without any tables at all. ", 20) +
+		`</p></article></body></html>`
+	if err := os.WriteFile(noTablePath, []byte(plainHTML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resetGlobals()
+	root2 := rootCmd()
+	root2.SetArgs([]string{"scrape", "file://" + noTablePath, "--render", "static", "--page-format", "tables"})
+	stdout2, _ := captureOutput(t, func() {
+		runErr = root2.Execute()
+	})
+	if runErr != nil {
+		t.Fatalf("scrape --page-format tables (empty): %v", runErr)
+	}
+	if strings.TrimSpace(stdout2) != "[]" {
+		t.Errorf("table-free stdout = %q, want []", stdout2)
+	}
+
+	// Local .csv file works via file:// with --page-format tables and default render=auto.
+	csvPath := filepath.Join(t.TempDir(), "items.csv")
+	if err := os.WriteFile(csvPath, []byte("Item,Cost\nBolt,1.50\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resetGlobals()
+	root3 := rootCmd()
+	root3.SetArgs([]string{"scrape", "file://" + csvPath, "--page-format", "tables"})
+	stdout3, _ := captureOutput(t, func() {
+		runErr = root3.Execute()
+	})
+	if runErr != nil {
+		t.Fatalf("scrape local csv: %v", runErr)
+	}
+	var csvTables []clean.Table
+	if err := json.Unmarshal([]byte(stdout3), &csvTables); err != nil {
+		t.Fatalf("csv stdout invalid JSON: %v\n%s", err, stdout3)
+	}
+	if len(csvTables) != 1 || csvTables[0].Headers[0] != "Item" || csvTables[0].Rows[0][1] != "1.50" {
+		t.Errorf("csvTables = %#v", csvTables)
+	}
+}
+
+func TestLocalFileContentType(t *testing.T) {
+	t.Parallel()
+	cases := map[string]string{
+		"a.csv":  "text/csv",
+		"a.xml":  "application/xml",
+		"a.rss":  "application/rss+xml",
+		"a.atom": "application/atom+xml",
+		"a.docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+		"a.xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+		"a.pdf":  "application/pdf",
+		"a.html": "",
+	}
+	for name, want := range cases {
+		if got := localFileContentType(name); got != want {
+			t.Errorf("localFileContentType(%q) = %q, want %q", name, got, want)
+		}
 	}
 }

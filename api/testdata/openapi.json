@@ -1086,7 +1086,7 @@
           },
           "page_format": {
             "type": "string",
-            "description": "markdown|llm|text|json|html|raw|screenshot (default markdown; screenshot returns base64 PNG in content)"
+            "description": "markdown|llm|text|json|html|raw|screenshot|tables (default markdown; screenshot returns base64 PNG in content; tables returns JSON array of extracted tables)"
           },
           "vertical": {
             "type": "string",

@@ -38,6 +38,11 @@ type CleanedPage struct {
 	// (styled-hidden elements, [hidden] elements, HTML comments) stripped
 	// from the HTML; 0 for clean pages and PDFs.
 	HiddenStripped int `json:"hidden_stripped,omitempty"`
+	// Tables holds structured tables extracted from HTML/DOCX/XLSX/CSV.
+	// Additive + omitempty so table-free JSON goldens stay byte-identical.
+	Tables []Table `json:"tables,omitempty"`
+	// DocKind records the detected document kind (html|pdf|docx|xlsx|csv|xml|feed).
+	DocKind string `json:"doc_kind,omitempty"`
 }
 
 // Cleaner cleans one page.
@@ -52,11 +57,23 @@ const MaxTokens = 8000
 // Quality never fails here: Classify attaches Quality and enforcement
 // happens in scrape.Run / crawl.
 func Clean(ctx context.Context, raw RawPage) (CleanedPage, error) {
-	// PDFs never reach trafilatura/goquery: binary bodies would score as
-	// empty shells. Magic prefix OR Content-Type, decided BEFORE scoping —
-	// the branch flag (never a byte re-test) drives Classify's pdf guards.
+	// Non-HTML documents never reach trafilatura/goquery: binary/XML/CSV
+	// bodies would score as empty shells. Magic prefix OR Content-Type
+	// (plus local extension for CSV/XML), decided BEFORE scoping.
 	if isPDF := isPDFBody(raw.HTML) || IsPDFContentType(raw.ContentType); isPDF {
 		return cleanPDF(raw)
+	}
+	if isZIPBody(raw.HTML) || isOOXMLContentType(raw.ContentType) {
+		return cleanZIP(raw)
+	}
+	if isFeedDoc(raw.HTML, raw.ContentType) {
+		return cleanFeed(raw)
+	}
+	if isXMLDoc(raw.HTML, raw.ContentType, sourceURLOf(raw)) {
+		return cleanXML(raw)
+	}
+	if isCSVDoc(raw.ContentType, sourceURLOf(raw)) {
+		return cleanCSV(raw)
 	}
 	htmlStr := string(raw.HTML)
 	if len(raw.Scope.Include)+len(raw.Scope.Exclude) > 0 {
@@ -88,6 +105,10 @@ func Clean(ctx context.Context, raw RawPage) (CleanedPage, error) {
 		}
 	}
 	meta := HarvestMetadata(raw.HTML, raw.FinalURL, md)
+	var tables []Table
+	if doc, derr := goquery.NewDocumentFromReader(strings.NewReader(htmlStr)); derr == nil {
+		tables = ExtractTables(doc)
+	}
 	out := CleanedPage{
 		Markdown:       md,
 		StructuredData: sidecar,
@@ -96,6 +117,8 @@ func Clean(ctx context.Context, raw RawPage) (CleanedPage, error) {
 		Metadata:       meta,
 		HTML:           htmlStr,
 		HiddenStripped: hiddenStripped,
+		Tables:         tables,
+		DocKind:        "html",
 	}
 	// Classify against the scoped document: scoping legitimately narrows
 	// content, so the pre-scope body must not count as "richer".
@@ -123,6 +146,7 @@ func cleanPDF(raw RawPage) (CleanedPage, error) {
 		Markdown: capTokens(md, MaxTokens),
 		Title:    title,
 		FinalURL: raw.FinalURL,
+		DocKind:  "pdf",
 	}
 	out.Quality = ClassifyPDF(out, raw.StatusCode)
 	return out, nil

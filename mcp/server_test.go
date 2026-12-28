@@ -365,6 +365,11 @@ func TestScrapeURL_PageFormat(t *testing.T) {
 	if _, ok := out["markdown"]; !ok {
 		t.Errorf("markdown dropped when page_format set (back-compat break): %v", out)
 	}
+	tablesOut := decodeOut(t, callTool(t, cs, "scrape_url", map[string]any{"url": seed, "page_format": "tables"}, ""))
+	tContent, _ := tablesOut["content"].(string)
+	if !strings.HasPrefix(strings.TrimSpace(tContent), "[") {
+		t.Errorf("page_format tables content = %q, want JSON array", tContent)
+	}
 }
 
 func TestScrapeURL_ScopeAndCookies(t *testing.T) {

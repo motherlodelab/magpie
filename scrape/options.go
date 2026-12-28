@@ -30,7 +30,7 @@ type Options struct {
 	Model      string
 	MaxCost    float64
 	UseCache   bool
-	PageFormat string // markdown|llm|text|json|html|raw|screenshot ("" = markdown)
+	PageFormat string // markdown|llm|text|json|html|raw|screenshot|tables ("" = markdown)
 	Scope      clean.Scope
 	Profile    string
 	Browser    string // TLS fingerprint: chrome|firefox|safari|edge|ios|chrome_android|random ("" = stock)
@@ -160,9 +160,9 @@ func ValidateOptions(o Options) error {
 		return &OptionsError{fmt.Sprintf("scrape: render %q must be auto|static|browser", render)}
 	}
 	switch o.PageFormat {
-	case "", "markdown", "llm", "text", "json", "html", "raw", "screenshot":
+	case "", "markdown", "llm", "text", "json", "html", "raw", "screenshot", "tables":
 	default:
-		return &OptionsError{fmt.Sprintf("scrape: page format %q must be markdown|llm|text|json|html|raw|screenshot", o.PageFormat)}
+		return &OptionsError{fmt.Sprintf("scrape: page format %q must be markdown|llm|text|json|html|raw|screenshot|tables", o.PageFormat)}
 	}
 	if o.PageFormat == "screenshot" && render == "static" {
 		return &OptionsError{"scrape: page format \"screenshot\" requires browser rendering (render auto|browser, not static)"}

@@ -1,12 +1,12 @@
 package vertical
 
 import (
-	"bytes"
 	"context"
-	"encoding/xml"
 	"fmt"
 	"net/url"
 	"strings"
+
+	"github.com/motherlodelab/magpie/clean"
 )
 
 func init() {
@@ -38,129 +38,33 @@ func matchFeed(u *url.URL) bool {
 // = since/limit parameters if a consumer ever needs deeper history.
 const rssItemCap = 50
 
-type rssDoc struct {
-	Channel struct {
-		Title       string   `xml:"title"`
-		Links       []string `xml:"link"` // plain <link> plus namespaced atom:link copies; first non-empty wins
-		Description string   `xml:"description"`
-		Items       []struct {
-			Title       string   `xml:"title"`
-			Links       []string `xml:"link"`
-			PubDate     string   `xml:"pubDate"`
-			Description string   `xml:"description"`
-		} `xml:"item"`
-	} `xml:"channel"`
-}
-
-type atomDoc struct {
-	Title    string     `xml:"title"`
-	Subtitle string     `xml:"subtitle"`
-	Links    []atomLink `xml:"link"`
-	Entries  []struct {
-		Title     string     `xml:"title"`
-		Links     []atomLink `xml:"link"`
-		Published string     `xml:"published"`
-		Updated   string     `xml:"updated"`
-		Summary   string     `xml:"summary"`
-	} `xml:"entry"`
-}
-
-type atomLink struct {
-	Href string `xml:"href,attr"`
-	Rel  string `xml:"rel,attr"`
-}
-
-// atomLinkHref picks a link: rel="alternate" first, then no-rel, then the
-// first link of any rel (self-only feeds still get a URL).
-func atomLinkHref(links []atomLink) string {
-	var noRel, anyRel string
-	for _, l := range links {
-		if l.Rel == "alternate" {
-			return l.Href
-		}
-		if l.Rel == "" && noRel == "" {
-			noRel = l.Href
-		}
-		if anyRel == "" {
-			anyRel = l.Href
-		}
-	}
-	if noRel != "" {
-		return noRel
-	}
-	return anyRel
-}
-
-// firstNonEmpty returns the first non-empty string. RSS <link> fields
-// collect namespaced copies (e.g. <atom:link rel="self">, which decodes
-// as empty chardata and would overwrite a plain string field).
-func firstNonEmpty(vals []string) string {
-	for _, v := range vals {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
-}
-
 func extractRSS(ctx context.Context, f Fetcher, u *url.URL) (map[string]any, error) {
 	body, err := fetchBytes(ctx, f, u.String())
 	if err != nil {
 		return nil, err
 	}
-	items := make([]any, 0, rssItemCap)
+	feed, err := clean.ParseFeed(body)
+	if err != nil {
+		return nil, fmt.Errorf("vertical: rss: not a feed at %s: %w", u.String(), err)
+	}
 	rec := map[string]any{}
-	switch rootElement(body) {
-	case "rss":
-		var doc rssDoc
-		if err := xml.Unmarshal(body, &doc); err != nil {
-			return nil, fmt.Errorf("vertical: rss: not a feed at %s", u.String())
+	if feed.Title != "" {
+		rec["title"] = feed.Title
+	}
+	if feed.Link != "" {
+		rec["link"] = feed.Link
+	}
+	if feed.Description != "" {
+		rec["description"] = feed.Description
+	}
+	items := make([]any, 0, min(len(feed.Items), rssItemCap))
+	for _, it := range feed.Items {
+		if len(items) == rssItemCap {
+			break
 		}
-		if v := strings.TrimSpace(doc.Channel.Title); v != "" {
-			rec["title"] = v
+		if m := feedItem(it.Title, it.Link, it.Published, it.Summary); m != nil {
+			items = append(items, m)
 		}
-		if v := firstNonEmpty(doc.Channel.Links); v != "" {
-			rec["link"] = v
-		}
-		if v := strings.TrimSpace(doc.Channel.Description); v != "" {
-			rec["description"] = v
-		}
-		for _, it := range doc.Channel.Items {
-			if len(items) == rssItemCap {
-				break
-			}
-			if m := feedItem(it.Title, firstNonEmpty(it.Links), it.PubDate, it.Description); m != nil {
-				items = append(items, m)
-			}
-		}
-	case "feed":
-		var doc atomDoc
-		if err := xml.Unmarshal(body, &doc); err != nil {
-			return nil, fmt.Errorf("vertical: rss: not a feed at %s", u.String())
-		}
-		if v := strings.TrimSpace(doc.Title); v != "" {
-			rec["title"] = v
-		}
-		if v := atomLinkHref(doc.Links); v != "" {
-			rec["link"] = v
-		}
-		if v := strings.TrimSpace(doc.Subtitle); v != "" {
-			rec["description"] = v
-		}
-		for _, e := range doc.Entries {
-			if len(items) == rssItemCap {
-				break
-			}
-			pub := e.Published
-			if pub == "" {
-				pub = e.Updated
-			}
-			if m := feedItem(e.Title, atomLinkHref(e.Links), pub, e.Summary); m != nil {
-				items = append(items, m)
-			}
-		}
-	default:
-		return nil, fmt.Errorf("vertical: rss: not a feed at %s", u.String())
 	}
 	rec["items"] = items
 	return rec, nil
@@ -186,20 +90,4 @@ func feedItem(title, link, published, summary string) map[string]any {
 		return nil
 	}
 	return m
-}
-
-// rootElement returns the first XML start-element local name — the
-// rss-vs-feed dialect sniff. The stdlib decoder handles the prolog,
-// comments and doctype (including '>' inside them).
-func rootElement(body []byte) string {
-	dec := xml.NewDecoder(bytes.NewReader(body))
-	for {
-		tok, err := dec.Token()
-		if err != nil {
-			return ""
-		}
-		if se, ok := tok.(xml.StartElement); ok {
-			return se.Name.Local
-		}
-	}
 }
