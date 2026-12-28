@@ -109,7 +109,14 @@ func synthesizeItems(ctx context.Context, samples []SynthSample, sch *extract.Sc
 		}
 		all := true
 		for _, f := range fields {
-			if _, ok := heuristicItemField(us, c, name, f, name+"."+f, sch); !ok {
+			key := name + "." + f
+			if hint, ok := sch.Hints.CSSHint[key]; ok && hint != "" {
+				sel := FieldSelector{Type: "css", Expr: hint, Regex: sch.Hints.Regex[key], Coerce: sch.Hints.Coerce[key]}
+				if itemFieldAgreement(us, c, key, f, sel, sch) >= need(len(us)) {
+					continue
+				}
+			}
+			if _, ok := heuristicItemField(us, c, name, f, key, sch); !ok {
 				all = false
 				break
 			}
@@ -131,13 +138,21 @@ func synthesizeItems(ctx context.Context, samples []SynthSample, sch *extract.Sc
 		return nil, nil
 	}
 
-	// 2. Item fields: emitForSel candidates over the nodes inside the first
-	//    container holding the first item's needle, validated scoped and
-	//    per item across every usable sample.
+	// 2. Item fields: css_hint first (mirroring synth.go), then emitForSel
+	//    candidates over the nodes inside the first container holding the
+	//    first item's needle, validated scoped and per item across every sample.
 	item := &ItemSelector{Container: container, Fields: map[string]FieldSelector{}, FieldFPs: map[string]ElementFP{}}
 	var missing []string
 	for _, f := range fields {
 		key := name + "." + f
+		if hint, ok := sch.Hints.CSSHint[key]; ok && hint != "" {
+			sel := FieldSelector{Type: "css", Expr: hint, Regex: sch.Hints.Regex[key], Coerce: sch.Hints.Coerce[key]}
+			if itemFieldAgreement(us, container, key, f, sel, sch) >= need(len(us)) {
+				item.Fields[key] = sel
+				continue
+			}
+			warnf("css_hint %q for item field %q failed validation; falling through to heuristic", hint, key)
+		}
 		if sel, ok := heuristicItemField(us, container, name, f, key, sch); ok {
 			item.Fields[key] = sel
 			continue
@@ -282,4 +297,34 @@ func trimmedContainer(first *goquery.Selection) string {
 // Nil when the schema is not a list or no container validates.
 func SynthesizeItems(ctx context.Context, samples []SynthSample, sch *extract.Schema, propose ProposeFunc) (*ItemSelector, error) {
 	return synthesizeItems(ctx, samples, sch, propose)
+}
+
+// ValidateHints compiles every CSS selector in sch.Hints (item_selector and
+// every css_hint) via clean.ValidateScope so callers fail loudly before I/O
+// or preview rather than letting goquery.Find silently match nothing.
+func ValidateHints(sch *extract.Schema) error {
+	if sch == nil {
+		return nil
+	}
+	var sels []string
+	if sch.Hints.ItemSelector != "" {
+		sels = append(sels, sch.Hints.ItemSelector)
+	}
+	keys := make([]string, 0, len(sch.Hints.CSSHint))
+	for k := range sch.Hints.CSSHint {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if sel := sch.Hints.CSSHint[k]; sel != "" {
+			sels = append(sels, sel)
+		}
+	}
+	if len(sels) == 0 {
+		return nil
+	}
+	if err := clean.ValidateScope(clean.Scope{Include: sels}); err != nil {
+		return fmt.Errorf("selector: invalid hint: %w", err)
+	}
+	return nil
 }
