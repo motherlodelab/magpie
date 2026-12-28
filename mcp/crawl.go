@@ -15,6 +15,7 @@ import (
 	"github.com/motherlodelab/magpie/crawl"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/scrape"
+	"github.com/motherlodelab/magpie/session"
 	"github.com/motherlodelab/magpie/store"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -47,6 +48,7 @@ type CrawlIn struct {
 	Vertical string     `json:"vertical,omitempty" jsonschema:"zero-LLM typed extractor for every page: auto or a name; replaces the selector path"`
 	Actions  StringList `json:"actions,omitempty" jsonschema:"browser action lines (rod), one per element: click <sel> | type <sel> <text> | scroll <n|top|bottom> | wait <ms> | wait-for <sel> | select <sel> <value> | press <key> | hover <sel> | wait-idle [ms] | paginate <next-sel> [max] | scroll-until-stable [max] | eval-js <expr>; every page through the browser; screenshot is CLI-only"`
 	Cookies  string     `json:"cookies,omitempty" jsonschema:"raw Cookie header value riding every page fetch"`
+	Session  string     `json:"session,omitempty" jsonschema:"saved login session domain (refused by default; set MAGPIE_ALLOW_SESSIONS=1 to opt in)"`
 	Header   StringList `json:"header,omitempty" jsonschema:"raw request headers, repeatable: Name: value (no control characters)"`
 	Render   string     `json:"render,omitempty" jsonschema:"auto, static, or browser page fetches"`
 	CDP      string     `json:"cdp_url,omitempty" jsonschema:"remote browser CDP endpoint (ws://, wss://, http(s)://); overrides MAGPIE_CDP_URL"`
@@ -129,6 +131,9 @@ func progressOf(req *sdk.CallToolRequest) func(done int) {
 // (records are the tool's reply, nothing is kept). Everything before —
 // schema, screenshot refusal, validation — is shared.
 func runCrawlSite(ctx context.Context, d Deps, in CrawlIn, req *sdk.CallToolRequest, progress func(done int)) (*sdk.CallToolResult, CrawlOut, error) {
+	if err := session.CheckHeadless(in.Session); err != nil {
+		return nil, CrawlOut{}, fmt.Errorf("mcp: crawl_site: %w", err)
+	}
 	sch, err := crawlSchema(map[string]any(in.Schema))
 	if err != nil {
 		return nil, CrawlOut{}, err
@@ -169,7 +174,7 @@ func runCrawlSite(ctx context.Context, d Deps, in CrawlIn, req *sdk.CallToolRequ
 			SitemapOnly: sitemapOnly, AutoThrottle: autoThrottle,
 			Format: format, Out: out, RunID: runID,
 			Browser:  in.Browser,
-			Vertical: in.Vertical, Actions: []string(in.Actions), Cookies: in.Cookies, Headers: []string(in.Header), CDP: in.CDP, Render: in.Render,
+			Vertical: in.Vertical, Actions: []string(in.Actions), Cookies: in.Cookies, Session: in.Session, Headers: []string(in.Header), CDP: in.CDP, Render: in.Render,
 			Provider: d.DefaultProvider, Model: d.DefaultModel, MaxCost: d.MaxCost,
 			DB: d.DB, Progress: progress,
 		}

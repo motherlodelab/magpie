@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<PubmedArticleSet>
+  <PubmedArticle>
+    <MedlineCitation Status="MEDLINE">
+      <PMID Version="1">33301246</PMID>
+      <Article>
+        <Journal>
+          <JournalIssue>
+            <PubDate>
+              <Year>2020</Year>
+              <Month>Dec</Month>
+              <Day>31</Day>
+            </PubDate>
+          </JournalIssue>
+          <Title>The New England journal of medicine</Title>
+        </Journal>
+        <ArticleTitle>Safety and Efficacy of the BNT162b2 mRNA Covid-19 Vaccine.</ArticleTitle>
+        <Abstract>
+          <AbstractText Label="BACKGROUND">Severe acute respiratory syndrome coronavirus 2 infection and the resulting coronavirus disease 2019 have afflicted tens of millions of people worldwide.</AbstractText>
+          <AbstractText Label="RESULTS">A two-dose regimen of BNT162b2 conferred 95% protection against Covid-19.</AbstractText>
+        </Abstract>
+        <AuthorList>
+          <Author>
+            <LastName>Polack</LastName>
+            <ForeName>Fernando P</ForeName>
+          </Author>
+          <Author>
+            <LastName>Thomas</LastName>
+            <ForeName>Stephen J</ForeName>
+          </Author>
+          <Author>
+            <CollectiveName>C4591001 Clinical Trial Group</CollectiveName>
+          </Author>
+        </AuthorList>
+      </Article>
+    </MedlineCitation>
+    <PubmedData>
+      <ArticleIdList>
+        <ArticleId IdType="pubmed">33301246</ArticleId>
+        <ArticleId IdType="doi">10.1056/NEJMoa2034577</ArticleId>
+      </ArticleIdList>
+    </PubmedData>
+  </PubmedArticle>
+</PubmedArticleSet>

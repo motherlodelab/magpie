@@ -17,7 +17,7 @@ fetch (static → challenge detect → optional real browser)
 
 **Highlights:** SSRF-guarded fetching · TLS impersonation · proxy pool
 with failover · bot-challenge detection · PDF support · sitemap mapping ·
-scoped crawling · zero-LLM verticals · schema library · 15-tool MCP server · WASM plugins.
+scoped crawling · zero-LLM verticals · schema library · 16-tool MCP server · WASM plugins.
 
 ## Table of Contents
 
@@ -199,7 +199,7 @@ magpie scrape https://example.com/app --suggest-api --page-format json   # list 
 | :-- | :-- | :-- |
 | `--schema` | file path or library name | Extract structured data with this JSON Schema (yaml/json file, or a name from the schema library — see [`magpie schema`](#magpie-schema)) |
 | `--render` | `auto\|static\|browser` | Fetch mode (`browser` launches real Chrome) |
-| `--page-format` | `markdown\|llm\|text\|json\|html\|raw\|screenshot` | Page output shape (default markdown) |
+| `--page-format` | `markdown\|llm\|text\|json\|html\|raw\|screenshot\|tables` | Page output shape (default markdown) |
 | `--browser` | `chrome\|firefox\|safari\|edge\|ios\|chrome_android\|random` | TLS-impersonating fingerprint (static fetch only) |
 | `--header-profile` | `default\|chrome\|firefox\|safari\|edge\|ios\|chrome_android` | Request header bundle (overrides the fingerprint's headers) |
 | `--cookies` | `"a=b; c=d"` | Raw Cookie header value |
@@ -368,13 +368,18 @@ Identical input prints nothing and exits 0. `--against` is required;
 magpie watch https://example.com/pricing --every 1h                 # loop, Ctrl-C exits 0
 magpie watch https://example.com/pricing --once                     # single check (cron mode)
 magpie watch https://example.com/pricing --every 5m --webhook https://hooks.local/magpie
+magpie watch https://example.com/pricing --every 1h --include '#price-box' --exclude '#ad-banner'
 ```
 
 Every check stores a snapshot in the cache DB; on change the word-diff
-prints (`changed=true old=… new=…`) and `--webhook` receives exactly one
+prints (`changed=true old=… new=…`) and `--webhook` receives one inline
 `POST {url, changed, old_hash, new_hash, diff}` (unsigned, with `webhook-id`
-— stable per change — and `webhook-timestamp` headers). Silence on no-change,
-exit 0 on change or not. `--once` is the cron/systemd-timer mode.
+— stable per change — and `webhook-timestamp` headers) and persists the
+delivery attempt in SQLite (`webhook_deliveries`). Silence on no-change,
+exit 0 on change or not. `--once` is the cron/systemd-timer mode; loop mode
+drains due pending deliveries between checks.
+The first scoped check on an existing watch reads as a change because the
+content hash now covers a narrower markdown snapshot.
 
 | Flag | Values / default | Action |
 | :-- | :-- | :-- |
@@ -383,6 +388,24 @@ exit 0 on change or not. `--once` is the cron/systemd-timer mode.
 | `--webhook` | URL | POSTed the JSON change payload (operator-chosen endpoint) |
 | `--render` | `auto\|static\|browser` | Fetch mode |
 | `--lang` | e.g. `fr-CA,fr;q=0.9` | Accept-Language override |
+| `--include` / `--exclude` | CSS selectors (repeatable/comma-separated) | Watch only matching subtrees / drop matching nodes (exclude wins) |
+
+#### `magpie webhook` — inspect, replay, and flush durable webhook deliveries
+
+```bash
+magpie webhook deliveries [--endpoint id] [--status pending|delivering|delivered|dead] [--limit 20] [--json]
+magpie webhook replay <id>
+magpie webhook flush [--wait 30s]
+```
+
+Every durable webhook delivery is recorded write-ahead in the SQLite cache
+DB (`webhook_deliveries`) with a stable `msg_id` (`webhook-id` header) and
+no stored signing secrets. `deliveries` lists rows newest-first; `replay`
+requeues a delivery with the exact same `webhook-id` and attempts it
+immediately; `flush` drains due deliveries up to `--wait` (printing
+`nothing due` when the queue is empty). Target payload formatters are
+available in the `webhook` library (`generic`, `slack`, `discord`, `teams`,
+`pagerduty`).
 
 #### List schemas — many records per page, zero LLM on warm cache
 
@@ -520,7 +543,7 @@ tool's output. Only flag is `--json`.
 #### `magpie vertical` — zero-LLM typed extraction
 
 ```bash
-magpie vertical --list                                   # all 27 extractors
+magpie vertical --list                                   # all 29 extractors
 magpie vertical https://arxiv.org/abs/1706.03762         # strict auto-dispatch
 magpie vertical https://shop.myshop.com/products/hoodie --name shopify_product
 magpie vertical https://example.com/anything --name og   # generic OG/meta, explicit only
@@ -534,11 +557,14 @@ magpie vertical https://example.com/anything --name og   # generic OG/meta, expl
 Built-in extractors: `arxiv`, `shopify_product`, `ecommerce_product`,
 `github_repo`, `pypi`, `npm`, `crates_io`, `reddit` (permalink comment
 trees via .json, depth 10 / 200 comments), `hackernews`, `youtube`,
-`stackoverflow`, `trustpilot`, `dockerhub`, `huggingface`, `og`,
-`upwork_job`, `job_posting`, `event`, `local_business`, `article`,
-`rss` (RSS 2.0 + Atom, cap 50), `etsy_listing`, `woocommerce_product`,
-`substack_post` (via the same-origin posts API, custom domains included),
-`dev_to_article`, `ebay_item` and `amazon_product` (buy-box DOM).
+`stackoverflow` (Stack Overflow + `*.stackexchange.com`, `superuser.com`,
+`serverfault.com`, `askubuntu.com`, `mathoverflow.net`), `trustpilot`,
+`dockerhub`, `huggingface`, `og`, `upwork_job`, `job_posting`, `event`,
+`local_business`, `article`, `rss` (RSS 2.0 + Atom, cap 50), `etsy_listing`,
+`woocommerce_product`, `substack_post` (via the same-origin posts API,
+custom domains included), `dev_to_article`, `ebay_item`, `amazon_product`
+(buy-box DOM on `.com`, `.co.uk`, `.de`, `.co.jp`), `wikipedia` (article
+summary + infobox) and `pubmed` (NCBI E-utilities XML).
 
 `og` — the permissive standards extractors `job_posting`, `event`,
 `local_business`, `article` and `rss` — and `woocommerce_product` (any
@@ -652,18 +678,20 @@ rows — pass the same `--seeds-file` on resume so the warning stays active
 (a single-URL `--resume` is a one-seed run and stays silent by design).
 Repeated lines and overlapping sitemaps are deduped.
 
-#### `magpie search <query>` — SERP search, optional scrape-through
+#### `magpie search <query>...` — SERP search, optional scrape-through
 
 ```bash
-magpie search "vector databases"                          # duckduckgo, zero-key
+magpie search "vector databases"                                              # duckduckgo, zero-key
 magpie search "pricing" --provider brave --limit 5
-magpie search "launch" --scrape-top 3 --out results.jsonl  # scrape first 3 hits
+magpie search "q1" "q2" --provider brave --provider exa --limit 50 --merge rrf # multi-query/engine fan-out
+magpie search "launch" --scrape-top 3 --out results.jsonl                     # scrape first 3 hits
 ```
 
 | Flag | Values / default | Action |
 | :-- | :-- | :-- |
-| `--provider` | `brave\|serper\|serpapi\|searxng\|exa\|duckduckgo` (default duckduckgo) | SERP backend |
-| `--limit` | int (default 10) | Max hits |
+| `--provider` | `brave\|serper\|serpapi\|searxng\|exa\|duckduckgo` (repeatable; default duckduckgo) | SERP backend(s) |
+| `--limit` | int `1..100` (default 10) | Max hits per query and provider (paginates supported backends past one page) |
+| `--merge` | `rrf\|interleave` (default `rrf`) | Merge strategy for multi-query/multi-provider search |
 | `--scrape-top` | int (default 0) | Scrape the first N hits through the normal pipeline (page records embedded) |
 | `--out` | path (default stdout) | Write hits to a file |
 
@@ -777,12 +805,30 @@ keys (keys and machine-local paths don't belong in a committed file).
 A key the kind does not own is an error, never a silent ignore. Deliberately
 **not** recipe keys: scrape/crawl `--actions` (file) — a recipe inlines
 `actions`; crawl `--resume` and `--status` (operational, not a description of
-the run); batch `--file` (the recipe *is* the URL list); research `--yes`
+the run); batch `--file` (the recipe *is* the URL list); watch `--include`
+and `--exclude` (recipe v1 is frozen); research `--yes`
 (implied — a recipe never prompts for its plan). Without `once`, a `watch`
 recipe loops until Ctrl-C like the CLI; scheduling is cron/systemd/GitHub
 Actions driving `once: true` (`every` is the loop interval, not a cron
 expression). `header_profile` and `as` are different flags (request header
 bundle vs saved credential profile) and keep their own names.
+
+#### `magpie archive` — search and manage the local full-text archive
+
+Every snapshot, crawl record, and finished research report is indexed into a
+local SQLite FTS5 archive (`unicode61` diacritics folding, offline, zero LLM).
+
+```bash
+magpie archive search "price drop" --kind snapshot --limit 25 --json
+magpie archive reindex --full
+magpie archive stats
+```
+
+| Subcommand | Flags | Action |
+| :-- | :-- | :-- |
+| `search <q>` | `--kind snapshot\|record\|report`, `--run <id>`, `--limit N`, `--json` | BM25-ranked full-text search; `--json` emits one `{kind,url,run_id,checked_at,title,snippet,rank}` object per line |
+| `reindex` | `--full` | Backfill pending documents to completion (`--full` rebuilds from scratch) |
+| `stats` | — | Print `docs indexed`, `pending`, and `db bytes` |
 
 #### `magpie serve` — serve the pipeline over MCP
 
@@ -811,7 +857,7 @@ bounded or use HTTP mode with generous client timeouts. Under `serve`,
 at once) and returns `{run_id, status: "queued"}` at once — poll that
 `run_id`. `--api` mounts the REST API beside `/mcp` (see
 [REST API](#rest-api-serve---api)); `--compat firecrawl` adds Firecrawl's
-v2 shapes under `/v2/*`. See [MCP server](#mcp-server) for the 15-tool list.
+v2 shapes under `/v2/*`. See [MCP server](#mcp-server) for the 16-tool list.
 
 #### REST API (`serve --api`)
 
@@ -918,7 +964,7 @@ magpie config show                             # resolved config, keys redacted
 | Subcommand | Action |
 | :-- | :-- |
 | `set-key <provider> [--stdin]` | Prompt (masked on TTY) or read stdin and store the provider key in the OS keyring |
-| `set <key> <value>` | Persist an allowlisted setting (`extract_provider`, `model`, `render`, `format`, `cache_db`, `max_cost`, `no_cache`, `serve_transport`, `serve_addr`, `exporter_cmd`) in `config.yaml` while preserving comments (refuses `api_key` and unknown keys) |
+| `set <key> <value>` | Persist an allowlisted setting (`extract_provider`, `model`, `render`, `format`, `cache_db`, `max_cost`, `no_cache`, `serve_transport`, `serve_addr`, `exporter_cmd`, `ollama_host`) in `config.yaml` while preserving comments (refuses `api_key` and unknown keys) |
 | `show` | Print resolved config (keys redacted) |
 
 #### `magpie version` — print version and build metadata
@@ -965,13 +1011,15 @@ working where it is — it is never moved. `cache_db` in `config.yaml`,
 | `MAGPIE_SERVE_TOKEN` | Bearer token for `serve --transport http` (overridden by `--token-file`; required for non-loopback binds) |
 | `MAGPIE_EXPORTER_CMD` | Default for crawl `--exporter-cmd` |
 | `MAGPIE_GOOGLE_ULTRA_CLIENT_ID` / `MAGPIE_GOOGLE_ULTRA_CLIENT_SECRET` | Optional Google Desktop OAuth client credentials for `google-ai-ultra` (env overrides build-time `-ldflags`; requires a Google-allowlisted Desktop app client for `generative-language.peruserquota`) |
-| `MAGPIE_BASE_URL` | Override provider base URL (e.g. local Ollama) |
+| `MAGPIE_OLLAMA_HOST` / `OLLAMA_HOST` | Remote Ollama host URL (e.g. `http://gpu-box:11434`; `/v1` appended automatically; precedence: `ollama_host` in `config.yaml` > `MAGPIE_OLLAMA_HOST` > `OLLAMA_HOST` > `MAGPIE_BASE_URL` > `http://127.0.0.1:11434/v1`) |
+| `MAGPIE_BASE_URL` | Global override for provider base URL (fallback for `ollama` only when no Ollama host is configured) |
 | `MAGPIE_PROXY` | Single proxy `http(s)://host:port` (becomes a 1-entry pool) |
 | `MAGPIE_PROXY_FILE` | Proxy pool file (wins over `MAGPIE_PROXY`) |
 | `MAGPIE_PROXY_STRATEGY` | `round-robin` (default) or `sticky-host` |
 | `MAGPIE_SEARXNG_URL` | Self-hosted SearXNG instance (localhost/LAN allowed) |
 | `MAGPIE_CDP_URL` | Remote browser CDP endpoint (`ws://`, `wss://`, `http(s)://`); `--cdp-url` wins when both are set |
 | `MAGPIE_ALLOW_FILE=1` | Allow `file://` URLs (otherwise exit 2) |
+| `MAGPIE_ALLOW_SESSIONS=1` | Opt-in for headless MCP (`scrape_url`, `crawl_site`, `batch`) and REST API (`POST /api/v1/scrape`, `/crawl`, `/batch`) requests carrying `session` (refused by default) |
 | `MAGPIE_STRICT_SSRF` | Stricter SSRF posture when set |
 | Standard `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` | Honored unless the MAGPIE proxy settings override/bypass |
 
@@ -985,12 +1033,12 @@ keyring > config file.
 | :-- | :-- |
 | 0 | ok |
 | 1 | runtime error |
-| 2 | usage error — incl. non-public/SSRF-rejected URLs, proxy-pool config errors, a `--schema <name>` that is neither a file nor a library entry, and a mis-shaped list schema (a bare top-level `array`, or more than one array of objects — the message says to wrap the array in an object property) |
+| 2 | usage error — incl. non-public/SSRF-rejected URLs, proxy-pool config errors, a `--schema <name>` that is neither a file nor a library entry, an empty `archive search` query, and a mis-shaped list schema (a bare top-level `array`, or more than one array of objects — the message says to wrap the array in an object property) |
 | 3 | all-failed (batch/crawl) — incl. a store with no catalog (`magpie shopify`) and `cache heal` with fewer than 2 usable samples |
 | 4 | partial success — incl. `crawl --status` with an unknown run_id |
 | 5 | robots-blocked — aborts a single-seed crawl; in a `--seeds-file` run only when **every** seed is blocked (blocked seeds are otherwise skipped with a warning) |
 | 6 | cost ceiling reached |
-| 7 | credentials missing or OAuth sign-in required/unconfigured (API-key hint or `magpie auth login google-ai-ultra`) |
+| 7 | credentials missing, OAuth sign-in required/unconfigured, or missing saved session (`session.ErrNoSession` — API-key hint, `magpie auth login google-ai-ultra`, or `magpie session ls`) |
 | 8 | quality-blocked — incl. a bot challenge that survives the warmup retry + browser escalation; the typed error names the vendor, e.g. `fetch: bot challenge (cloudflare) on … [status 403]` |
 
 ### Providers
@@ -1003,7 +1051,7 @@ CLI, MCP and desktop Settings never disagree).
 | Provider | Auth | Billing | Notes |
 | :-- | :-- | :-- | :-- |
 | `anthropic`, `openai` | API key | Metered, price table | Native structured output |
-| `ollama` | none (local) | Free | The OpenAI adapter pointed at the local daemon, `http://127.0.0.1:11434/v1`; `MAGPIE_BASE_URL` for a remote one |
+| `ollama` | none (local) | Free | The OpenAI adapter pointed at the local daemon (`http://127.0.0.1:11434/v1`); point at a remote daemon with `ollama_host` (`magpie config set ollama_host <url>`), `MAGPIE_OLLAMA_HOST`, or `OLLAMA_HOST` (`/v1` appended; falls back to `MAGPIE_BASE_URL`) |
 | `openrouter` | `MAGPIE_OPENROUTER_API_KEY` | Metered, costed from `usage.cost` | Sends `provider.require_parameters` + Referer/Title so the schema is enforced, not a hint |
 | `codex` | none — uses your logged-in Codex CLI | Your subscription | Shells out to `codex exec` (`--output-schema --ephemeral --ignore-user-config`); needs a current CLI, no API key, exempt from `--max-cost` |
 | `opencode-go` | `MAGPIE_OPENCODE_GO_API_KEY` | Flat plan, exempt from `--max-cost` | Flat-plan traffic is monitored for abuse — extraction is tiny, but if in doubt use Zen |
@@ -1147,8 +1195,22 @@ evidence and stands only with support from a second registrable domain
 cache DB (`research_runs`, `facts`, `snapshots`), and History shows one row
 per run. Research reads respect robots.txt: a disallowed page (or a host
 whose robots.txt is unreachable) is listed as unreadable `robots`, and no
-tool call is spent on it. Reading with a login (`sources.sessions` +
-`Job.Session`) is a library surface only — the CLI and MCP refuse it.
+tool call is spent on it.
+
+### Sessions
+
+The `session/` package provides sealed login-session storage (OS keyring
+primary with an AES-GCM `0600` `sessions.json` fallback) and RFC 6265
+host-scoped cookie attachment. Interactive login capture stays in Magpie
+Desktop; the CLI reads the same shared store via `magpie session ls` (metadata
+only — cookie values never print), `magpie session rm <domain>`, and
+`--session <domain>` on `scrape`, `crawl`, and `batch` (missing sessions exit 7
+with `session.ErrNoSession`). Cookies are strictly host-scoped and re-evaluated
+on redirect hops so a session for `example.com` never leaks to `other.com` or
+unmatched subdomains. Headless MCP (`scrape_url`, `crawl_site`, `batch`) and
+REST API routes refuse `session` by default unless `MAGPIE_ALLOW_SESSIONS=1` is
+set in the server environment. Research login reads (`sources.sessions` +
+`Job.Session`) remain a library surface.
 
 ### Vertical credentials
 
@@ -1195,7 +1257,7 @@ print the generic stanza:
 ```
 
 A ready-made agent skill lives in [`skill/SKILL.md`](skill/SKILL.md) — CLI verbs,
-the 15 tools below, and zero-LLM-first guidance for skill-compatible runners
+the 16 tools below, and zero-LLM-first guidance for skill-compatible runners
 (Claude Code, Cursor, …).
 
 | Tool | Action |
@@ -1215,6 +1277,7 @@ the 15 tools below, and zero-LLM-first guidance for skill-compatible runners
 | `search` | Search the web via BYOK/no-key SERP providers, optionally scrape the top hits |
 | `research` | Deep research: plan, search, read, verify every quote against a stored snapshot, write a cited report (`max_cost_usd` cap, at most the server's `--max-cost`, default $1; poll with `run_id` alone — the first progress message carries it) |
 | `probe_url` | Pre-flight a URL before `scrape_url`: quality, bot-challenge vendor, JS score, data islands, matching verticals, robots.txt, sitemap, cached selectors + the recommended strategy and `magpie scrape` command (zero LLM, zero browser; a fetch failure comes back as `strategy: "unreachable"`, never a tool error) |
+| `archive_search` | Full-text search stored snapshots, crawl records, and research reports in the local SQLite FTS5 archive (offline, zero LLM; optional `kind`, `run_id`, `limit`) |
 
 On a page that fails the quality gate, `scrape_url` with `suggest_api: true` still returns an error result (`isError`), carrying the endpoints as `suggested_api` (structured content) and as `suggested_api:` lines in the error text.
 
@@ -1248,7 +1311,7 @@ export `magpie_api_version` and `run`. Full ABI contract:
 go test ./...                                  # hermetic: no network, browser, or keys
 go test -tags browser ./fetch/ -run 'TestRodSmoke|TestUTLS'  # needs Chrome + network; skips otherwise
 go test ./clean/ -update                       # regenerate markdown goldens
-go test ./vertical/ -update                    # regenerate the 27 vertical schema goldens
+go test ./vertical/ -update                    # regenerate the 29 vertical schema goldens
 go test ./cli/ -run TestProbe_HumanGolden -update   # regenerate the probe human-output golden
 golangci-lint run ./... && go vet ./... && test -z "$(gofmt -l .)"
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...  # + linux/amd64, darwin/arm64

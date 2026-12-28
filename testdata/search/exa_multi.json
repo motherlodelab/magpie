@@ -1,0 +1,2 @@
+// recorded 2026-12-28 from https://docs.exa.ai/reference/search (single-request numResults up to 100 shape)
+{"results":[{"title":"Exa Multi Hit 1","url":"https://exa.example/multi-1","text":"Exa first hit."},{"title":"Exa Multi Hit 2","url":"https://exa.example/multi-2","text":"Exa second hit."},{"title":"Exa Multi Hit 3","url":"https://exa.example/multi-3","text":"Exa third hit."}]}

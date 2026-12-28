@@ -232,7 +232,11 @@ func columnsOf(obj map[string]any) []string {
 // emits {url,title,depth,markdown}; extracted mode {url,extracted}.
 func (w *writer) record(r core.PageResult) map[string]any {
 	if w.corpus {
-		return map[string]any{"url": r.Task.URL, "title": r.Title, "depth": r.Task.Depth, "markdown": r.Text}
+		m := map[string]any{"url": r.Task.URL, "title": r.Title, "depth": r.Task.Depth, "markdown": r.Text}
+		if len(r.Tables) > 0 {
+			m["tables"] = r.Tables
+		}
+		return m
 	}
 	return map[string]any{"url": r.Task.URL, "extracted": r.Record}
 }

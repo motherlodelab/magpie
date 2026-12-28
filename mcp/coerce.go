@@ -254,6 +254,7 @@ func (in *ScrapeIn) UnmarshalJSON(data []byte) error {
 		OnlyMainContent json.RawMessage `json:"only_main_content"`
 		Profile         string          `json:"profile"`
 		Cookies         string          `json:"cookies"`
+		Session         string          `json:"session"`
 		Actions         json.RawMessage `json:"actions"`
 		Lang            string          `json:"lang"`
 		Browser         string          `json:"browser"`
@@ -266,8 +267,8 @@ func (in *ScrapeIn) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &sh); err != nil {
 		return err
 	}
-	in.URL, in.Render, in.PageFormat, in.Profile, in.Cookies, in.Lang, in.Browser, in.CDP =
-		sh.URL, sh.Render, sh.PageFormat, sh.Profile, sh.Cookies, sh.Lang, sh.Browser, sh.CDP
+	in.URL, in.Render, in.PageFormat, in.Profile, in.Cookies, in.Session, in.Lang, in.Browser, in.CDP =
+		sh.URL, sh.Render, sh.PageFormat, sh.Profile, sh.Cookies, sh.Session, sh.Lang, sh.Browser, sh.CDP
 	if err := decodeFlexField("schema", sh.Schema, &in.Schema); err != nil {
 		return err
 	}
@@ -318,6 +319,7 @@ func (in *CrawlIn) UnmarshalJSON(data []byte) error {
 		Vertical     string          `json:"vertical"`
 		Actions      json.RawMessage `json:"actions"`
 		Cookies      string          `json:"cookies"`
+		Session      string          `json:"session"`
 		Header       json.RawMessage `json:"header"`
 		Render       string          `json:"render"`
 		CDP          string          `json:"cdp_url"`
@@ -327,7 +329,7 @@ func (in *CrawlIn) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	in.URL, in.RunID, in.PathPrefix, in.Browser = sh.URL, sh.RunID, sh.PathPrefix, sh.Browser
-	in.Vertical, in.Cookies, in.Render, in.CDP = sh.Vertical, sh.Cookies, sh.Render, sh.CDP
+	in.Vertical, in.Cookies, in.Session, in.Render, in.CDP = sh.Vertical, sh.Cookies, sh.Session, sh.Render, sh.CDP
 	if err := decodeFlexField("actions", sh.Actions, &in.Actions); err != nil {
 		return err
 	}
@@ -390,6 +392,7 @@ func (in *BatchIn) UnmarshalJSON(data []byte) error {
 		Render          string          `json:"render"`
 		Profile         string          `json:"profile"`
 		Cookies         string          `json:"cookies"`
+		Session         string          `json:"session"`
 		Include         json.RawMessage `json:"include"`
 		Exclude         json.RawMessage `json:"exclude"`
 		OnlyMainContent json.RawMessage `json:"only_main_content"`
@@ -403,7 +406,7 @@ func (in *BatchIn) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &sh); err != nil {
 		return err
 	}
-	in.Render, in.Profile, in.Cookies = sh.Render, sh.Profile, sh.Cookies
+	in.Render, in.Profile, in.Cookies, in.Session = sh.Render, sh.Profile, sh.Cookies, sh.Session
 	in.Vertical, in.Browser, in.Lang, in.CDP = sh.Vertical, sh.Browser, sh.Lang, sh.CDP
 	if err := decodeFlexField("schema", sh.Schema, &in.Schema); err != nil {
 		return err
@@ -439,4 +442,87 @@ func (in *SummarizeIn) UnmarshalJSON(data []byte) error {
 	}
 	in.URL, in.Provider, in.Model = sh.URL, sh.Provider, sh.Model
 	return decodeFlexField("max_sentences", sh.MaxSentences, &in.MaxSentences)
+}
+
+// UnmarshalJSON decodes ResearchIn with param-named flex errors.
+func (in *ResearchIn) UnmarshalJSON(data []byte) error {
+	var sh struct {
+		Question        string          `json:"question"`
+		Effort          string          `json:"effort"`
+		MaxCostUSD      float64         `json:"max_cost_usd"`
+		Provider        string          `json:"provider"`
+		Model           string          `json:"model"`
+		JudgeProvider   string          `json:"judge_provider"`
+		JudgeModel      string          `json:"judge_model"`
+		AllowDomains    json.RawMessage `json:"allow_domains"`
+		DenyDomains     json.RawMessage `json:"deny_domains"`
+		PreferDomains   json.RawMessage `json:"prefer_domains"`
+		From            string          `json:"from"`
+		To              string          `json:"to"`
+		SearchProviders json.RawMessage `json:"search_providers"`
+		CorpusDirs      json.RawMessage `json:"corpus_dirs"`
+		FromRun         string          `json:"from_run"`
+		RunID           string          `json:"run_id"`
+	}
+	if err := json.Unmarshal(data, &sh); err != nil {
+		return err
+	}
+	in.Question, in.Effort, in.MaxCostUSD = sh.Question, sh.Effort, sh.MaxCostUSD
+	in.Provider, in.Model, in.JudgeProvider, in.JudgeModel = sh.Provider, sh.Model, sh.JudgeProvider, sh.JudgeModel
+	in.From, in.To, in.FromRun, in.RunID = sh.From, sh.To, sh.FromRun, sh.RunID
+	if err := decodeFlexField("allow_domains", sh.AllowDomains, &in.AllowDomains); err != nil {
+		return err
+	}
+	if err := decodeFlexField("deny_domains", sh.DenyDomains, &in.DenyDomains); err != nil {
+		return err
+	}
+	if err := decodeFlexField("prefer_domains", sh.PreferDomains, &in.PreferDomains); err != nil {
+		return err
+	}
+	if err := decodeFlexField("search_providers", sh.SearchProviders, &in.SearchProviders); err != nil {
+		return err
+	}
+	return decodeFlexField("corpus_dirs", sh.CorpusDirs, &in.CorpusDirs)
+}
+
+// UnmarshalJSON decodes ArchiveSearchIn with param-named flex errors.
+func (in *ArchiveSearchIn) UnmarshalJSON(data []byte) error {
+	var sh struct {
+		Q     string          `json:"q"`
+		Kind  string          `json:"kind"`
+		RunID string          `json:"run_id"`
+		Limit json.RawMessage `json:"limit"`
+	}
+	if err := json.Unmarshal(data, &sh); err != nil {
+		return err
+	}
+	in.Q, in.Kind, in.RunID = sh.Q, sh.Kind, sh.RunID
+	return decodeFlexField("limit", sh.Limit, &in.Limit)
+}
+
+// UnmarshalJSON decodes SearchIn with param-named flex errors.
+func (in *SearchIn) UnmarshalJSON(data []byte) error {
+	var sh struct {
+		Query     string          `json:"query"`
+		Queries   json.RawMessage `json:"queries"`
+		Provider  string          `json:"provider"`
+		Engines   json.RawMessage `json:"engines"`
+		Limit     json.RawMessage `json:"limit"`
+		Merge     string          `json:"merge"`
+		ScrapeTop json.RawMessage `json:"scrape_top"`
+	}
+	if err := json.Unmarshal(data, &sh); err != nil {
+		return err
+	}
+	in.Query, in.Provider, in.Merge = sh.Query, sh.Provider, sh.Merge
+	if err := decodeFlexField("queries", sh.Queries, &in.Queries); err != nil {
+		return err
+	}
+	if err := decodeFlexField("engines", sh.Engines, &in.Engines); err != nil {
+		return err
+	}
+	if err := decodeFlexField("limit", sh.Limit, &in.Limit); err != nil {
+		return err
+	}
+	return decodeFlexField("scrape_top", sh.ScrapeTop, &in.ScrapeTop)
 }

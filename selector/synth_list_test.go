@@ -177,3 +177,65 @@ func TestSynthList_TopLevelScalarsStaySingleRecord(t *testing.T) {
 	}
 	assertCatalogDoc(t, doc)
 }
+
+func TestSynthList_ItemCSSHintWins(t *testing.T) {
+	t.Parallel()
+	html := `<html><body><section>
+		<article class="card"><div class="meta"><span>SKU-1</span></div><div class="price-box"><span>12.50</span></div></article>
+		<article class="card"><div class="meta"><span>SKU-2</span></div><div class="price-box"><span>25.00</span></div></article>
+	</section></body></html>`
+	schJSON := `{
+		"type": "object",
+		"properties": {
+			"items": {
+				"type": "array",
+				"x-magpie": {"item_selector": "article.card"},
+				"items": {
+					"type": "object",
+					"properties": {
+						"price": {"type": "number", "x-magpie": {"css_hint": ".price-box > span", "coerce": "float"}}
+					}
+				}
+			}
+		}
+	}`
+	sch, err := extract.ParseSchema([]byte(schJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	truth := map[string]any{
+		"items": []any{
+			map[string]any{"price": 12.5},
+			map[string]any{"price": 25.0},
+		},
+	}
+	samples := []selector.SynthSample{{HTML: html, Truth: truth}, {HTML: html, Truth: truth}}
+	doc, err := selector.Synthesize(context.Background(), samples, sch, nil, nil)
+	if err != nil {
+		t.Fatalf("Synthesize: %v", err)
+	}
+	if doc.Item == nil {
+		t.Fatal("Item is nil")
+	}
+	if got := doc.Item.Fields["items.price"].Expr; got != ".price-box > span" {
+		t.Errorf("items.price expr = %q, want %q", got, ".price-box > span")
+	}
+}
+
+func TestValidateHints(t *testing.T) {
+	t.Parallel()
+	good, err := extract.ParseSchema([]byte(`{"type":"object","properties":{"title":{"type":"string","x-magpie":{"css_hint":"h1.title"}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := selector.ValidateHints(good); err != nil {
+		t.Errorf("ValidateHints(good) = %v, want nil", err)
+	}
+	bad, err := extract.ParseSchema([]byte(`{"type":"object","properties":{"title":{"type":"string","x-magpie":{"css_hint":"a["}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := selector.ValidateHints(bad); err == nil {
+		t.Error("ValidateHints(bad) = nil, want error")
+	}
+}

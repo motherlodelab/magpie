@@ -24,6 +24,7 @@ import (
 	"github.com/motherlodelab/magpie/jobs"
 	"github.com/motherlodelab/magpie/research"
 	"github.com/motherlodelab/magpie/scrape"
+	"github.com/motherlodelab/magpie/session"
 	"github.com/motherlodelab/magpie/store"
 )
 
@@ -97,6 +98,9 @@ func (s *Server) validateCrawl(r *http.Request, req CrawlRequest) (*extract.Sche
 	if req.MaxPages < 0 {
 		return nil, badRequest("max_pages must not be negative")
 	}
+	if err := session.CheckHeadless(req.Session); err != nil {
+		return nil, validation(err)
+	}
 	if err := scrape.ValidateOptions(scrape.Options{Browser: req.Browser, Lang: req.Lang, Vertical: req.Vertical, Render: req.Render, Actions: req.Actions, Headers: req.Headers, CDP: req.CDP}); err != nil {
 		return nil, err
 	}
@@ -159,7 +163,7 @@ func (s *Server) runCrawlJob(ctx context.Context, job store.Job, req CrawlReques
 		AllowSubdomains: boolOf(req.AllowSubdomains), NoSitemap: boolOf(req.NoSitemap),
 		SitemapOnly: boolOf(req.SitemapOnly), AutoThrottle: boolOf(req.AutoThrottle),
 		Format: format, Out: out, RunID: job.RunID, IgnoreRobots: boolOf(req.IgnoreRobots),
-		Browser: req.Browser, Lang: req.Lang, Vertical: req.Vertical, Cookies: req.Cookies,
+		Browser: req.Browser, Lang: req.Lang, Vertical: req.Vertical, Cookies: req.Cookies, Session: req.Session,
 		Headers: req.Headers, CDP: req.CDP, Render: req.Render, Actions: req.Actions,
 		Provider: provider, Model: model, MaxCost: s.deps.MaxCost,
 		DB: s.deps.DB, Extractor: ex, OnRecord: onRecord,
@@ -366,6 +370,10 @@ func (s *Server) handleResearch(w http.ResponseWriter, r *http.Request) {
 		if opts.MaxCostUSD == 0 {
 			opts.MaxCostUSD = research.DefaultMaxCostUSD
 		}
+	}
+	if err := research.CheckHeadlessCorpus(opts.Corpus); err != nil {
+		writeError(w, r, validation(err))
+		return
 	}
 	norm, err := opts.Normalized()
 	if err != nil {

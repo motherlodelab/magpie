@@ -74,6 +74,9 @@ type Job struct {
 	// reads the page logged out, and robots.txt then applies. Its error
 	// must never carry a cookie value: it lands in the read ledger.
 	Session func(rawURL string) (cookies, userAgent string, ok bool, err error)
+	// Limiters, when non-nil, shares per-host rate limiters across concurrent
+	// research runs (e.g. desktop multi-run). nil builds per-run limiters.
+	Limiters *crawl.HostLimiters `json:"-"`
 }
 
 // Control steers a run in flight from any goroutine (desktop Steer /
@@ -125,14 +128,16 @@ type Event struct {
 
 // Report is a finished (or stopped/failed) run.
 type Report struct {
-	RunID      string
-	Status     string // done|stopped|failed (research_runs.status)
-	Plan       Plan
-	Markdown   string   // resolved; "" unless done
-	Facts      []Fact   // the whole ledger after verification, dropped rows included (the audit trail)
-	Cited      []string // fact IDs in footnote order
-	Unreadable []Unreadable
-	SpentUSD   float64
+	RunID           string
+	Status          string // done|stopped|failed (research_runs.status)
+	Plan            Plan
+	Markdown        string   // resolved; "" unless done
+	Facts           []Fact   // the whole ledger after verification, dropped rows included (the audit trail)
+	Cited           []string // fact IDs in footnote order
+	Unreadable      []Unreadable
+	UnreadableLocal []string `json:"unreadable_local,omitempty"`
+	SpentUSD        float64
+	Matrix          *Matrix `json:"matrix,omitempty"`
 }
 
 // Unreadable is one page the run couldn't read, and why.
@@ -162,18 +167,22 @@ type run struct {
 	evMu  sync.Mutex
 	spent float64
 
-	mu             sync.Mutex
-	issued         []string
-	visited        map[string]bool
-	pivots         map[string]*pivot
-	findings       []string
-	facts, usable  int
-	steer          string
-	live           bool // the research_runs row exists: Control applies
-	reads          int  // ledger rows before a resume (counted as tool calls)
-	judgeP, judgeM string
-	errStreak      int
-	extractors     map[exKey]extract.Extractor
+	mu              sync.Mutex
+	issued          []string
+	visited         map[string]bool
+	pivots          map[string]*pivot
+	findings        []string
+	facts, usable   int
+	steer           string
+	live            bool // the research_runs row exists: Control applies
+	reads           int  // ledger rows before a resume (counted as tool calls)
+	judgeP, judgeM  string
+	errStreak       int
+	extractors      map[exKey]extract.Extractor
+	localCount      int
+	localPins       map[string]time.Time
+	localTitles     map[string]string
+	unreadableLocal []string
 }
 
 // Run researches j.Question: scope (and Approve) → sub-researchers that
@@ -248,6 +257,11 @@ func Run(ctx context.Context, d scrape.Deps, j Job) (rep Report, err error) {
 			return rep, err
 		}
 	} else {
+		if len(r.o.Corpus) > 0 || r.o.FromRun != "" {
+			if err = r.ingestLocal(ctx); err != nil {
+				return rep, err
+			}
+		}
 		if r.plan, err = r.scope(ctx, question, j.Approve); err != nil {
 			var de declinedError
 			if declined = errors.As(err, &de); declined {
@@ -290,14 +304,23 @@ func Run(ctx context.Context, d scrape.Deps, j Job) (rep Report, err error) {
 		return rep, err
 	}
 	r.emit(Event{Stage: "write"})
-	md, cited, err := r.write(ctx, question)
+	md, cited, mat, err := r.write(ctx, question)
 	if err != nil {
 		return rep, err
+	}
+	if mat != nil {
+		mb, merr := json.Marshal(mat)
+		if merr != nil {
+			return rep, fmt.Errorf("research: encode matrix: %w", merr)
+		}
+		if err = d.DB.SetResearchMatrix(r.id, string(mb)); err != nil {
+			return rep, err
+		}
 	}
 	if err = d.DB.FinishResearchRun(r.id, "done", md); err != nil {
 		return rep, err
 	}
-	rep.Markdown, rep.Cited = md, cited
+	rep.Markdown, rep.Cited, rep.Matrix = md, cited, mat
 	return rep, nil
 }
 
@@ -329,9 +352,26 @@ func prepare(d scrape.Deps, j Job, question string) (*run, error) {
 	if len(o.Sources.Sessions) > 0 && j.Session == nil {
 		return nil, fmt.Errorf("research: sources.sessions: this surface has no session source")
 	}
+	lim := j.Limiters
+	if lim == nil {
+		lim = crawl.NewHostLimiters(limitRPS, limitBurst)
+	}
+	if o.FromRun != "" && d.DB != nil {
+		if _, err := d.DB.GetRun(o.FromRun); err != nil {
+			return nil, fmt.Errorf("research: from_run %q: run not found", o.FromRun)
+		}
+		n, err := d.DB.CountRecords(o.FromRun)
+		if err != nil {
+			return nil, fmt.Errorf("research: from_run %q: %w", o.FromRun, err)
+		}
+		if n == 0 {
+			return nil, fmt.Errorf("research: from_run %q: run has no records", o.FromRun)
+		}
+	}
 	r := &run{d: d, id: j.RunID, o: o, onEvent: j.OnEvent, ctl: j.Control, session: j.Session,
-		lim: crawl.NewHostLimiters(limitRPS, limitBurst), robots: crawl.NewChecker(), visited: map[string]bool{},
-		pivots: map[string]*pivot{}, extractors: map[exKey]extract.Extractor{}}
+		lim: lim, robots: crawl.NewChecker(), visited: map[string]bool{},
+		pivots: map[string]*pivot{}, extractors: map[exKey]extract.Extractor{},
+		localPins: map[string]time.Time{}, localTitles: map[string]string{}}
 	if d.Fetcher != nil {
 		r.robots.UseFetcher(d.Fetcher) // the run's egress and test fake, not a second client
 	}
@@ -409,6 +449,7 @@ func (r *run) scope(ctx context.Context, question string, approve func(Plan) (Pl
 			return Plan{}, err
 		}
 		p = tidyPlan(p, n)
+		p.Local = r.localCount
 		if err := p.Validate(r.o); err != nil {
 			return Plan{}, err
 		}
@@ -433,6 +474,7 @@ func (r *run) scope(ctx context.Context, question string, approve func(Plan) (Pl
 			return Plan{}, declinedError{err}
 		}
 		edited = tidyPlan(edited, n)
+		edited.Local = r.localCount
 		return edited, edited.Validate(r.o)
 	}
 }
@@ -468,6 +510,9 @@ func planLine(p Plan, resumed bool) string {
 		qs[i] = a.Question
 	}
 	s := fmt.Sprintf("%d angle(s): %s", len(p.Angles), strings.Join(qs, " · "))
+	if p.Local > 0 {
+		s = fmt.Sprintf("%s (local: %d)", s, p.Local)
+	}
 	if resumed {
 		s = "resumed — " + s
 	}
@@ -498,6 +543,9 @@ func (r *run) finish(ctx context.Context, rep Report, err error, hasRow, decline
 	}
 	rep.Unreadable, cerr = ListUnreadable(r.d.DB, r.id)
 	ferr = errors.Join(ferr, cerr)
+	if len(r.unreadableLocal) > 0 {
+		rep.UnreadableLocal = slices.Clone(r.unreadableLocal)
+	}
 	rep.SpentUSD, cerr = r.d.DB.RunCost(r.id)
 	ferr = errors.Join(ferr, cerr)
 	r.emit(Event{Stage: "done", Detail: status})

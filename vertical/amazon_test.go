@@ -2,6 +2,8 @@ package vertical_test
 
 import (
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -18,10 +20,14 @@ func TestAmazonProductMatch_Table(t *testing.T) {
 		"https://www.amazon.com/dp/B08N5WRWNW",
 		"https://amazon.com/dp/B08N5WRWNW",
 		"https://www.amazon.com/gp/product/B08N5WRWNW/ref=s9",
+		"https://www.amazon.co.uk/dp/B08N5WRWNW",
+		"https://amazon.co.uk/dp/B08N5WRWNW",
+		"https://www.amazon.de/dp/B08N5WRWNW",
+		"https://www.amazon.co.jp/dp/B08N5WRWNW",
 	}
 	no := []string{
 		"https://www.amazon.com/s?k=headphones", // search, not a product
-		"https://www.amazon.de/dp/B08N5WRWNW",   // regional TLD: ponytail ceiling
+		"https://www.amazon.fr/dp/B08N5WRWNW",   // regional TLD without a recorded fixture
 		"https://notamazon.com/dp/B08N5WRWNW",
 		"file:///tmp/dp/B08N5WRWNW",
 	}
@@ -110,7 +116,14 @@ func TestAmazonProductExtract_PriceStrings(t *testing.T) {
 					t.Errorf("amount = %v, want 1299", p["amount"])
 				}
 			}},
-		{"unknown currency kept amount", `<span id="productTitle">X</span><div class="a-price"><span class="a-offscreen">CHF 49.00</span></div>`,
+		{"chf iso currency parsed", `<span id="productTitle">X</span><div class="a-price"><span class="a-offscreen">CHF 49.00</span></div>`,
+			func(t *testing.T, rec map[string]any) {
+				p := rec["price"].(map[string]any)
+				if amt, _ := p["amount"].(float64); math.Abs(amt-49) > 1e-9 || p["currency"] != "CHF" {
+					t.Errorf("price = %#v, want {amount: 49, currency: CHF}", p)
+				}
+			}},
+		{"unknown currency kept amount", `<span id="productTitle">X</span><div class="a-price"><span class="a-offscreen">XYZ 49.00</span></div>`,
 			func(t *testing.T, rec map[string]any) {
 				p := rec["price"].(map[string]any)
 				if _, ok := p["currency"]; ok {
@@ -150,5 +163,86 @@ func TestAmazonProductExtract_ChallengeStub(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "vertical: amazon_product:") ||
 		!strings.Contains(err.Error(), page) {
 		t.Fatalf("err = %v, want typed no-product error naming the URL", err)
+	}
+}
+
+// TestAmazon_SiteAllowlistFixtureBacked reads the enabled TLD allowlist and
+// asserts every enabled regional site has a recorded buy-box fixture under
+// testdata/vertical/, matches /dp/{asin}, and extracts localized prices,
+// ratings, and review counts cleanly.
+func TestAmazon_SiteAllowlistFixtureBacked(t *testing.T) {
+	t.Parallel()
+	ex, ok := vertical.Lookup("amazon_product")
+	if !ok {
+		t.Fatal("amazon_product not registered")
+	}
+	allowlist := vertical.AmazonSiteAllowlist()
+	if len(allowlist) < 4 {
+		t.Fatalf("AmazonSiteAllowlist() has %d entries, want at least 4 (.com, .co.uk, .de, .co.jp)", len(allowlist))
+	}
+
+	wantRegional := map[string]struct {
+		price    float64
+		currency string
+		list     float64
+		rating   float64
+		reviews  float64
+	}{
+		"com":   {289.99, "USD", 349.99, 4.5, 8234},
+		"co.uk": {249.99, "GBP", 299.99, 4.6, 3412},
+		"de":    {1299.00, "EUR", 1499.00, 4.7, 2150},
+		"co.jp": {34800, "JPY", 41800, 4.5, 1280},
+	}
+
+	for tld, fixtureName := range allowlist {
+		t.Run(tld, func(t *testing.T) {
+			t.Parallel()
+			fixturePath := filepath.Join("..", "testdata", "vertical", fixtureName)
+			body, err := os.ReadFile(fixturePath)
+			if err != nil {
+				t.Fatalf("allowlisted Amazon TLD %q lacks fixture %s: %v", tld, fixturePath, err)
+			}
+			if len(body) == 0 {
+				t.Fatalf("fixture %s is empty", fixturePath)
+			}
+			pageURL := "https://www.amazon." + tld + "/dp/B08N5WRWNW"
+			if !ex.Match(mustURL(t, pageURL)) {
+				t.Fatalf("Match(%s) = false, want true", pageURL)
+			}
+			fx := &fakeVerticalFetcher{bodies: map[string]fakeResp{
+				"amazon." + tld + "/dp/": {body: body},
+			}}
+			rec, err := ex.Extract(t.Context(), fx, mustURL(t, pageURL))
+			if err != nil {
+				t.Fatalf("Extract(%s): %v", pageURL, err)
+			}
+			want, hasWant := wantRegional[tld]
+			if !hasWant {
+				return
+			}
+			price, ok := rec["price"].(map[string]any)
+			if !ok {
+				t.Fatalf("price = %#v, want map", rec["price"])
+			}
+			if amt, _ := price["amount"].(float64); math.Abs(amt-want.price) > 1e-9 {
+				t.Errorf("price.amount = %v, want %v", price["amount"], want.price)
+			}
+			if price["currency"] != want.currency {
+				t.Errorf("price.currency = %v, want %q", price["currency"], want.currency)
+			}
+			list, ok := rec["list_price"].(map[string]any)
+			if !ok {
+				t.Fatalf("list_price = %#v, want map", rec["list_price"])
+			}
+			if amt, _ := list["amount"].(float64); math.Abs(amt-want.list) > 1e-9 {
+				t.Errorf("list_price.amount = %v, want %v", list["amount"], want.list)
+			}
+			if r, _ := rec["rating"].(float64); math.Abs(r-want.rating) > 1e-9 {
+				t.Errorf("rating = %#v, want %v", rec["rating"], want.rating)
+			}
+			if rv, _ := rec["reviews"].(float64); math.Abs(rv-want.reviews) > 1e-9 {
+				t.Errorf("reviews = %#v, want %v", rec["reviews"], want.reviews)
+			}
+		})
 	}
 }

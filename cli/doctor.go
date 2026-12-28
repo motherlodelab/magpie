@@ -16,6 +16,7 @@ import (
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/mcp/clients"
+	"github.com/motherlodelab/magpie/scrape"
 	"github.com/motherlodelab/magpie/store"
 
 	"github.com/spf13/cobra"
@@ -319,11 +320,15 @@ func checkCacheDB(deps doctorDeps, cfg config.Config) doctorCheck {
 		}
 	}
 
-	detail := fmt.Sprintf("%s (ok)", dbPath)
+	archiveNote := ""
+	if st, serr := db.ArchiveStats(); serr == nil {
+		archiveNote = fmt.Sprintf("; archive index: %d of %d documents", st.Indexed, st.Indexed+st.Pending)
+	}
+	detail := fmt.Sprintf("%s (ok%s)", dbPath, archiveNote)
 	legacy := deps.legacyDBPath()
 	dataDB := deps.dataDBPath()
 	if legacy != "" && filepath.Clean(dbPath) == filepath.Clean(legacy) && dataDB != "" && filepath.Clean(dataDB) != filepath.Clean(legacy) {
-		detail = fmt.Sprintf("%s (ok; legacy cache path — new installs use %s)", dbPath, dataDB)
+		detail = fmt.Sprintf("%s (ok; legacy cache path — new installs use %s%s)", dbPath, dataDB, archiveNote)
 	}
 	return doctorCheck{
 		Name:   "cache_db",
@@ -401,6 +406,17 @@ func checkAuth(deps doctorDeps, cfg config.Config) doctorCheck {
 	switch {
 	case provider == "auto":
 		return doctorCheck{Name: "auth", Status: "ok", Detail: "provider auto"}
+	case provider == "ollama":
+		u, err := scrape.EffectiveOllamaURL(cfg.OllamaHost)
+		if err != nil {
+			return doctorCheck{
+				Name:   "auth",
+				Status: "fail",
+				Detail: fmt.Sprintf("provider ollama: %v", err),
+				Fix:    "set ollama_host, MAGPIE_OLLAMA_HOST, or OLLAMA_HOST to host root or /v1",
+			}
+		}
+		return doctorCheck{Name: "auth", Status: "ok", Detail: fmt.Sprintf("provider ollama (keyless; %s)", u)}
 	case extract.NeedsOAuth(provider):
 		return doctorCheck{Name: "auth", Status: "ok", Detail: fmt.Sprintf("provider %s (OAuth credential present)", provider)}
 	case !extract.NeedsAPIKey(provider):

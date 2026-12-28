@@ -7,6 +7,8 @@ import (
 	"github.com/motherlodelab/magpie/crawl"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
+	"github.com/motherlodelab/magpie/session"
+	"github.com/motherlodelab/magpie/store"
 	"github.com/motherlodelab/magpie/vertical"
 )
 
@@ -27,7 +29,8 @@ func ExitCode(err error) int {
 	case errors.Is(err, ErrMissingKey),
 		errors.Is(err, extract.ErrOAuthNotConfigured),
 		errors.Is(err, extract.ErrNotSignedIn),
-		errors.Is(err, extract.ErrOAuthReauth):
+		errors.Is(err, extract.ErrOAuthReauth),
+		errors.Is(err, session.ErrNoSession):
 		code = 7
 	case errors.As(err, &che):
 		// A surviving bot challenge is a page-usability failure, grouped
@@ -54,7 +57,9 @@ func ExitCode(err error) int {
 		errors.Is(err, fetch.ErrPrivateAddress),
 		errors.Is(err, fetch.ErrProxyConfig),
 		errors.Is(err, crawl.ErrBadScope),
-		errors.Is(err, extract.ErrListShape):
+		errors.Is(err, extract.ErrListShape),
+		errors.Is(err, extract.ErrInvalidOllamaHost),
+		errors.Is(err, store.ErrEmptyArchiveQuery):
 		code = 2
 	}
 	return code

@@ -23,7 +23,7 @@ import (
 )
 
 func newBatchCmd() *cobra.Command {
-	var file, format, render, profile, cookies, browser, lang, schema, verticalName, asProfile, cdpURL, out, provider, model string
+	var file, format, render, profile, cookies, browser, lang, schema, verticalName, asProfile, sessionDomain, cdpURL, out, provider, model string
 	var concurrency int
 	var include, exclude, headers []string
 	var onlyMainContent bool
@@ -41,7 +41,7 @@ per-URL errors go to stderr. Zero LLM unless a schema needs it.`,
 				File: file, Format: format, Concurrency: concurrency, Out: out,
 				Render: render, Profile: profile, Cookies: cookies, Browser: browser, Lang: lang,
 				Include: include, Exclude: exclude, OnlyMainContent: onlyMainContent,
-				Schema: schema, Vertical: verticalName, Headers: headers, AsProfile: asProfile, CDP: cdpURL,
+				Schema: schema, Vertical: verticalName, Headers: headers, AsProfile: asProfile, Session: sessionDomain, CDP: cdpURL,
 				Provider: provider, Model: model,
 			})
 		},
@@ -62,6 +62,7 @@ per-URL errors go to stderr. Zero LLM unless a schema needs it.`,
 	cmd.Flags().StringVar(&model, "model", "", "model name")
 	cmd.Flags().StringVar(&verticalName, "vertical", "", "zero-LLM typed extractor: auto or a name (`magpie vertical --list`) — records mode")
 	cmd.Flags().StringVar(&asProfile, "as", "", "use a saved credential profile (magpie profile save); explicit --cookies/--header win field-by-field")
+	cmd.Flags().StringVar(&sessionDomain, "session", "", "use a saved login session domain (see `magpie session ls`); host-scoped, explicit --cookies wins")
 	cmd.Flags().StringSliceVar(&headers, "header", nil, "raw request header, repeatable: \"Name: value\" (no control characters; wins over profile defaults)")
 	cmd.Flags().StringVar(&cdpURL, "cdp-url", "", "remote browser CDP endpoint (ws://, wss://, http(s)://); overrides MAGPIE_CDP_URL — never launches a local browser")
 	cmd.Flags().StringVar(&out, "out", "", "output path (default stdout)")
@@ -85,6 +86,7 @@ type batchOptions struct {
 	Vertical        string
 	Headers         []string
 	AsProfile       string
+	Session         string
 	CDP             string
 	Provider        string
 	Model           string
@@ -146,6 +148,11 @@ func validateBatch(urls []string, o batchOptions) (batchInputs, error) {
 	}
 	if err := scrape.ValidateOptions(scrape.Options{Browser: o.Browser, Lang: o.Lang, Vertical: o.Vertical, Render: o.Render, Headers: headers, CDP: o.CDP}); err != nil {
 		return in, err
+	}
+	if o.Schema != "" && strings.EqualFold(cfg.ExtractProvider, "ollama") {
+		if _, err := scrape.ResolveOllamaHost(cfg.OllamaHost); err != nil {
+			return in, err
+		}
 	}
 	return batchInputs{cfg: cfg, urls: urls, format: format, cookies: cookies, headers: headers, extraction: extraction}, nil
 }
@@ -217,7 +224,7 @@ func runBatch(ctx context.Context, urls []string, o batchOptions) error {
 	}()
 	opts := scrape.BatchOptions{
 		Concurrency: o.Concurrency, Render: o.Render, Profile: o.Profile,
-		Browser: o.Browser, Cookies: cookies, Lang: o.Lang, Headers: headers, CDP: o.CDP,
+		Browser: o.Browser, Cookies: cookies, Session: o.Session, Lang: o.Lang, Headers: headers, CDP: o.CDP,
 		Scope:  clean.Scope{Include: o.Include, Exclude: o.Exclude, OnlyMainContent: o.OnlyMainContent},
 		Schema: sch, Vertical: o.Vertical,
 		Provider: cfg.ExtractProvider, Model: cfg.Model, MaxCost: cfg.MaxCost,
@@ -267,7 +274,7 @@ func runBatchMarkdown(ctx context.Context, db *store.DB, cfg config.Config, urls
 	}
 	opts := scrape.BatchOptions{
 		Concurrency: o.Concurrency, Render: o.Render, Profile: o.Profile,
-		Browser: o.Browser, Cookies: o.Cookies, Lang: o.Lang,
+		Browser: o.Browser, Cookies: o.Cookies, Session: o.Session, Lang: o.Lang,
 		Scope: clean.Scope{Include: o.Include, Exclude: o.Exclude, OnlyMainContent: o.OnlyMainContent},
 	}
 	if err := scrape.BatchStream(ctx, scrapeDeps(db, cfg), urls, opts, sink); err != nil {

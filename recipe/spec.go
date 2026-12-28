@@ -15,7 +15,7 @@ type ScrapeSpec struct {
 	Schema          string   `yaml:"schema"`      // file path or library name; a path resolves against the recipe's directory
 	Vertical        string   `yaml:"vertical"`    // auto or a name
 	Render          string   `yaml:"render"`      // auto|static|browser
-	PageFormat      string   `yaml:"page_format"` // markdown|llm|text|json|html|raw|screenshot
+	PageFormat      string   `yaml:"page_format"` // markdown|llm|text|json|html|raw|screenshot|tables
 	Format          string   `yaml:"format"`      // json|jsonl
 	Out             string   `yaml:"out"`         // against the cwd
 	NoCache         bool     `yaml:"no_cache"`

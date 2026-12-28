@@ -12,9 +12,10 @@ import (
 // Returns (score, hasEmbeddedData). Embedded __NEXT_DATA__/__NUXT__ JSON means
 // the caller harvests inline and skips the browser entirely.
 func ScoreJSRequired(page []byte, headers http.Header) (score int, hasEmbeddedData bool) {
-	// PDF bytes are final content, not an SPA shell: never escalate to rod
-	// (covers scrape and crawl callers). Clean extracts them page-by-page.
-	if bytes.HasPrefix(page, []byte("%PDF-")) {
+	// Non-HTML document bytes (PDF, DOCX/XLSX zip, CSV, XML, feeds) are final
+	// content, never an SPA shell: never escalate to rod (covers scrape and
+	// crawl callers). Clean extracts them directly.
+	if isNonHTMLDocument(page, headers) {
 		return 0, false
 	}
 	s := string(page)
@@ -65,6 +66,32 @@ func ScoreJSRequired(page []byte, headers http.Header) (score int, hasEmbeddedDa
 
 // NeedsBrowser escalates iff score >= 2.
 func NeedsBrowser(score int) bool { return score >= 2 }
+
+func isNonHTMLDocument(page []byte, headers http.Header) bool {
+	if bytes.HasPrefix(page, []byte("%PDF-")) || bytes.HasPrefix(page, []byte{'P', 'K', 0x03, 0x04}) {
+		return true
+	}
+	if headers != nil {
+		ct, _, _ := strings.Cut(headers.Get("Content-Type"), ";")
+		switch strings.ToLower(strings.TrimSpace(ct)) {
+		case "application/pdf",
+			"text/csv",
+			"application/xml", "text/xml",
+			"application/rss+xml", "application/atom+xml",
+			"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+			"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":
+			return true
+		}
+	}
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(page, []byte{0xEF, 0xBB, 0xBF}))
+	if bytes.HasPrefix(trimmed, []byte("<rss")) || bytes.HasPrefix(trimmed, []byte("<feed")) {
+		return true
+	}
+	if bytes.HasPrefix(trimmed, []byte("<?xml")) && !bytes.Contains(bytes.ToLower(trimmed[:min(len(trimmed), 512)]), []byte("<html")) {
+		return true
+	}
+	return false
+}
 
 func hasSPAMount(lower string) bool {
 	for _, m := range []string{

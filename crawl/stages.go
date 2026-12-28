@@ -50,7 +50,7 @@ func (c *crawlContext) fetchPage(ctx context.Context, task core.FetchTask) (core
 	// its own incognito context), actions run in order, pagination
 	// snapshots riding the response. One path for the two cases.
 	if c.opts.Render == "browser" || len(c.actions) > 0 {
-		bresp, berr := browserFetch(ctx, c.opts.CDP, c.opts.Proxy, fetch.FetchRequest{URL: task.URL, Lang: c.opts.Lang, Cookies: c.opts.Cookies, Headers: c.opts.Headers}, c.actions)
+		bresp, berr := browserFetch(ctx, c.opts.CDP, c.opts.Proxy, fetch.FetchRequest{URL: task.URL, Lang: c.opts.Lang, Cookies: c.opts.Cookies, Session: c.session, Headers: c.opts.Headers}, c.actions)
 		if berr != nil {
 			if qerr := qualityErr(ctx, task, bresp); qerr != nil {
 				return core.FetchedPage{Task: task, Err: qerr}, nil
@@ -63,7 +63,7 @@ func (c *crawlContext) fetchPage(ctx context.Context, task core.FetchTask) (core
 		return core.FetchedPage{Task: task, Resp: bresp}, nil
 	}
 	resp, err := FetchWithRetry(ctx, func() (*fetch.FetchResponse, error) {
-		r, ferr := c.static.Fetch(ctx, fetch.FetchRequest{URL: task.URL, Browser: c.opts.Browser, Lang: c.opts.Lang, Proxy: c.opts.Proxy, Cookies: c.opts.Cookies, Headers: c.opts.Headers})
+		r, ferr := c.static.Fetch(ctx, fetch.FetchRequest{URL: task.URL, Browser: c.opts.Browser, Lang: c.opts.Lang, Proxy: c.opts.Proxy, Cookies: c.opts.Cookies, Session: c.session, Headers: c.opts.Headers})
 		// Reset on transport failure: qualityErr must classify the
 		// terminal outcome, never a stale response from an earlier try.
 		last = r
@@ -102,7 +102,7 @@ func (c *crawlContext) fetchPage(ctx context.Context, task core.FetchTask) (core
 				// the old throwaway's isolation at none of its launch cost.
 				rod := fetch.Session("", c.opts.Proxy)
 				defer func() { _ = rod.Close() }() //nolint:errcheck // teardown unactionable
-				return rod.Fetch(ctx, fetch.FetchRequest{URL: task.URL, Lang: c.opts.Lang, Cookies: c.opts.Cookies, Headers: c.opts.Headers})
+				return rod.Fetch(ctx, fetch.FetchRequest{URL: task.URL, Lang: c.opts.Lang, Cookies: c.opts.Cookies, Session: c.session, Headers: c.opts.Headers})
 			}()
 			if berr != nil {
 				return core.FetchedPage{Task: task, Err: berr}, nil
@@ -197,7 +197,7 @@ func (c *crawlContext) extractPage(ctx context.Context, cl core.Cleaned) (core.P
 	// Corpus mode: the cleaned markdown IS the record — no selectors, no
 	// heal, no domain state.
 	if c.opts.Corpus {
-		return core.PageResult{Task: cl.Task, Err: cl.Err, Title: cl.Page.Title, Text: cl.Page.Markdown}, nil
+		return core.PageResult{Task: cl.Task, Err: cl.Err, Title: cl.Page.Title, Text: cl.Page.Markdown, Tables: cl.Page.Tables}, nil
 	}
 	// Vertical dispatch (F-11): a typed zero-LLM extractor replaces the
 	// selector path for the dispatched pages — no cache interaction, as in

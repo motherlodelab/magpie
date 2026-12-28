@@ -236,4 +236,14 @@ var schemas = map[string]map[string]any{
 		"title": tString(), "author": tString(), "description": tString(),
 		"views": tNumber(), "duration_s": tNumber(), "url": tString(),
 	}),
+	"wikipedia": verticalSchema("Wikipedia", map[string]any{
+		"url": tString(), "lang": tString(), "title": tString(), "summary": tString(),
+		"infobox":    map[string]any{"type": "object", "additionalProperties": tString()},
+		"categories": tStrings(),
+	}),
+	"pubmed": verticalSchema("PubMed", map[string]any{
+		"pmid": tString(), "title": tString(), "authors": tStrings(),
+		"abstract": tString(), "journal": tString(), "published": tString(),
+		"doi": tString(), "url": tString(),
+	}),
 }

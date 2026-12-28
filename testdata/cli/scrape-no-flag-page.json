@@ -14,6 +14,37 @@
   },
   "page_format": "json",
   "structured_data": null,
+  "tables": [
+    {
+      "caption": "",
+      "headers": [
+        "Model",
+        "Region",
+        "Price",
+        "Stock"
+      ],
+      "rows": [
+        [
+          "Widget Basic",
+          "EU",
+          "12.99",
+          "120"
+        ],
+        [
+          "Widget Pro bundle (EU)",
+          "Widget Pro bundle (EU)",
+          "49.99",
+          "35"
+        ],
+        [
+          "Widget Max",
+          "US",
+          "99.00",
+          "7"
+        ]
+      ]
+    }
+  ],
   "title": "Test Article on Widget Prices",
   "url": "file://<FIXTURE>",
   "word_count": 120

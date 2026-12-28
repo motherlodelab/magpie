@@ -107,7 +107,7 @@ func runDiff(ctx context.Context, rawURL string, o diffOptions) error {
 	res, err := scrape.Run(ctx, scrape.Deps{
 		DB: db,
 		ExtractorFor: func(p, key, m string, s *extract.Schema, runID string) (extract.Extractor, error) {
-			return newExtractor(p, key, m, s, db, runID)
+			return newExtractor(p, key, m, s, db, runID, cfg.OllamaHost)
 		},
 		APIKeyFor: cfg.APIKey,
 	}, rawURL, scrape.Options{})

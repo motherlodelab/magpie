@@ -30,7 +30,7 @@ func newScrapeCmd() *cobra.Command {
 	var suggestAPI bool
 	var cdpURL string
 	var headers []string
-	var asProfile string
+	var asProfile, sessionDomain string
 	var blockAssets, fullPage bool
 	cmd := &cobra.Command{
 		Use:   "scrape <url>",
@@ -56,7 +56,7 @@ func newScrapeCmd() *cobra.Command {
 				Schema: schema, Render: render, Provider: provider, Model: model,
 				Out: out, Format: format, NoCache: noCache,
 				PageFormat: pageFormat, Include: include, Exclude: exclude,
-				OnlyMainContent: onlyMainContent, HeaderProfile: headerProfile, Cookies: cookies,
+				OnlyMainContent: onlyMainContent, HeaderProfile: headerProfile, Cookies: cookies, Session: sessionDomain,
 				Browser: browser, Vertical: verticalName, Viewport: viewport,
 				Actions: actions, Lang: lang,
 				Headers:    headers,
@@ -73,7 +73,7 @@ func newScrapeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&out, "out", "", "output path (default stdout)")
 	cmd.Flags().StringVar(&format, "format", "", "json|jsonl (csv|sqlite are crawl and batch formats)")
 	cmd.Flags().BoolVar(&noCache, "no-cache", false, "bypass selector cache")
-	cmd.Flags().StringVar(&pageFormat, "page-format", "", "page output format: markdown|llm|text|json|html|raw|screenshot")
+	cmd.Flags().StringVar(&pageFormat, "page-format", "", "page output format: markdown|llm|text|json|html|raw|screenshot|tables")
 	cmd.Flags().StringSliceVar(&include, "include", nil, "comma-separated CSS selectors: scrape only matching subtrees")
 	cmd.Flags().StringSliceVar(&exclude, "exclude", nil, "comma-separated CSS selectors: drop matching nodes")
 	cmd.Flags().BoolVar(&onlyMainContent, "only-main-content", false, "main-content only (trafilatura already does this)")
@@ -87,6 +87,7 @@ func newScrapeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&lang, "lang", "", "Accept-Language header value, e.g. fr-CA,fr;q=0.9 (no control characters)")
 	cmd.Flags().StringSliceVar(&headers, "header", nil, "raw request header, repeatable: \"Name: value\" (no control characters; wins over profile defaults)")
 	cmd.Flags().StringVar(&asProfile, "as", "", "use a saved credential profile (magpie profile save); explicit --cookies/--header win field-by-field")
+	cmd.Flags().StringVar(&sessionDomain, "session", "", "use a saved login session domain (see `magpie session ls`); host-scoped, explicit --cookies wins")
 	cmd.Flags().StringSliceVar(&captureXHR, "capture-xhr", nil, "Go regexp: capture matching XHR/fetch response bodies (repeatable; browser rendering only)")
 	cmd.Flags().BoolVar(&suggestAPI, "suggest-api", false, "rank XHR/fetch responses and suggest the JSON API endpoints behind the page (browser rendering only)")
 	cmd.Flags().StringVar(&cdpURL, "cdp-url", "", "remote browser CDP endpoint (ws://, wss://, http(s)://); overrides MAGPIE_CDP_URL — never launches a local browser")
@@ -122,6 +123,7 @@ type scrapeOptions struct {
 	OnlyMainContent bool
 	HeaderProfile   string
 	Cookies         string
+	Session         string
 	Browser         string
 	Viewport        string
 	// Vertical is flag-only (auto|name, default off): validated pre-I/O.
@@ -169,6 +171,7 @@ func validateScrape(o scrapeOptions) (config.Config, error) {
 	// exit 2 via exitFor.
 	if err := scrape.ValidateOptions(scrape.Options{
 		Render: cfg.Render, PageFormat: o.PageFormat,
+		Provider: cfg.ExtractProvider, OllamaHost: cfg.OllamaHost,
 		Browser: o.Browser, Vertical: o.Vertical,
 		Actions: o.Actions, Lang: o.Lang,
 		Headers:    o.Headers,
@@ -211,10 +214,11 @@ func runScrape(ctx context.Context, rawURL string, o scrapeOptions) error {
 
 	res, err := scrape.Run(ctx, scrapeDeps(db, cfg), rawURL, scrape.Options{
 		Schema: sch, Render: cfg.Render, Provider: provider, Model: model,
-		MaxCost: cfg.MaxCost, UseCache: !cfg.NoCache,
+		OllamaHost: cfg.OllamaHost,
+		MaxCost:    cfg.MaxCost, UseCache: !cfg.NoCache,
 		PageFormat: o.PageFormat,
 		Scope:      clean.Scope{Include: o.Include, Exclude: o.Exclude, OnlyMainContent: o.OnlyMainContent},
-		Profile:    o.HeaderProfile, Cookies: o.Cookies, Browser: o.Browser,
+		Profile:    o.HeaderProfile, Cookies: o.Cookies, Session: o.Session, Browser: o.Browser,
 		Vertical: o.Vertical, Viewport: o.Viewport,
 		Actions: o.Actions, Lang: o.Lang,
 		Headers:    o.Headers,
@@ -264,7 +268,7 @@ func runScrape(ctx context.Context, rawURL string, o scrapeOptions) error {
 				return merr
 			}
 			return writeOut(cfg.Out, doc)
-		case "llm", "text", "html", "raw":
+		case "llm", "text", "html", "raw", "tables":
 			return writeOut(cfg.Out, res.Rendered)
 		}
 		mdoc, merr := markdownDoc(res)
@@ -325,7 +329,8 @@ func markdownDoc(r scrape.Result) (string, error) {
 	return marshalOut(markdownOut{
 		URL: r.URL, FinalURL: r.FinalURL, Title: r.Title,
 		Markdown: r.Markdown, StructuredData: orEmpty(r.StructuredData),
-		XHR: r.XHR, SuggestedAPI: r.SuggestedEndpoints,
+		Tables: r.Cleaned.Tables,
+		XHR:    r.XHR, SuggestedAPI: r.SuggestedEndpoints,
 		Records: r.Records, RecordCount: len(r.Records),
 	}, "scrape")
 }

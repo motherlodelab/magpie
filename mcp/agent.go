@@ -1,7 +1,8 @@
 package mcp
 
 // Agent-surface tools (Phase C): batch, map, summarize, diff, brand,
-// list_extractors, vertical_scrape; plus get_vertical_schema (F-06).
+// list_extractors, vertical_scrape; plus get_vertical_schema (F-06) and
+// archive_search (F-42a).
 // Handlers are thin shims over scrape/,
 // crawl/, clean/, and vertical/ — same as tools.go. Item errors are data,
 // never whole-tool aborts.
@@ -17,6 +18,7 @@ import (
 	"github.com/motherlodelab/magpie/crawl"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/scrape"
+	"github.com/motherlodelab/magpie/session"
 	"github.com/motherlodelab/magpie/store"
 	"github.com/motherlodelab/magpie/vertical"
 
@@ -32,6 +34,7 @@ type BatchIn struct {
 	Render          string     `json:"render,omitempty" jsonschema:"auto, static, or browser"`
 	Profile         string     `json:"profile,omitempty" jsonschema:"header profile: default, chrome, firefox, safari, edge, ios, or chrome_android"`
 	Cookies         string     `json:"cookies,omitempty" jsonschema:"raw Cookie header value"`
+	Session         string     `json:"session,omitempty" jsonschema:"saved login session domain (refused by default; set MAGPIE_ALLOW_SESSIONS=1 to opt in)"`
 	Include         StringList `json:"include,omitempty" jsonschema:"CSS selectors: scrape only matching subtrees"`
 	Exclude         StringList `json:"exclude,omitempty" jsonschema:"CSS selectors: drop matching nodes"`
 	OnlyMainContent *FlexBool  `json:"only_main_content,omitempty" jsonschema:"main-content only"`
@@ -64,6 +67,9 @@ type BatchOut struct {
 
 func handleBatch(d Deps) func(context.Context, *sdk.CallToolRequest, BatchIn) (*sdk.CallToolResult, BatchOut, error) {
 	return func(ctx context.Context, _ *sdk.CallToolRequest, in BatchIn) (*sdk.CallToolResult, BatchOut, error) {
+		if err := session.CheckHeadless(in.Session); err != nil {
+			return nil, BatchOut{}, fmt.Errorf("mcp: batch: %w", err)
+		}
 		conc := int(in.Concurrency)
 		if conc == 0 {
 			conc = scrape.DefaultBatchConcurrency
@@ -87,7 +93,7 @@ func handleBatch(d Deps) func(context.Context, *sdk.CallToolRequest, BatchIn) (*
 			return nil, BatchOut{}, fmt.Errorf("mcp: batch: %w", verr)
 		}
 		items, err := scrape.Batch(ctx, d.ScrapeDeps, []string(in.URLs), scrape.BatchOptions{
-			Concurrency: conc, Render: in.Render, Profile: in.Profile, Cookies: in.Cookies,
+			Concurrency: conc, Render: in.Render, Profile: in.Profile, Cookies: in.Cookies, Session: in.Session,
 			Scope:  clean.Scope{Include: []string(in.Include), Exclude: []string(in.Exclude), OnlyMainContent: onlyMain},
 			Schema: sch, Vertical: in.Vertical, Browser: in.Browser, Lang: in.Lang, Headers: []string(in.Header), CDP: in.CDP,
 			Provider: d.DefaultProvider, Model: d.DefaultModel, MaxCost: d.MaxCost,
@@ -381,33 +387,128 @@ func extractPrompt(ctx context.Context, d Deps, in ExtractIn) (*sdk.CallToolResu
 
 // --- search ---
 
-// SearchIn is the search input: a SERP query via a BYOK/no-key backend,
-// optionally scraping the top hits through the normal pipeline.
+// SearchIn is the search input: one or more SERP queries via one or more
+// BYOK/no-key backends, optionally scraping the top hits through the normal
+// pipeline. Provide either query or queries (mutually exclusive).
 type SearchIn struct {
-	Query     string  `json:"query" jsonschema:"search query"`
-	Provider  string  `json:"provider,omitempty" jsonschema:"brave, serper, serpapi, searxng, exa, or duckduckgo (default duckduckgo — zero-key)"`
-	Limit     FlexInt `json:"limit,omitempty" jsonschema:"max hits (default 10)"`
-	ScrapeTop FlexInt `json:"scrape_top,omitempty" jsonschema:"scrape the first N hits through the normal pipeline"`
+	Query     string     `json:"query,omitempty" jsonschema:"single search query (mutually exclusive with queries)"`
+	Queries   StringList `json:"queries,omitempty" jsonschema:"multiple search queries to fan out and merge (mutually exclusive with query)"`
+	Provider  string     `json:"provider,omitempty" jsonschema:"brave, serper, serpapi, searxng, exa, or duckduckgo (default duckduckgo — zero-key; mutually exclusive with engines)"`
+	Engines   StringList `json:"engines,omitempty" jsonschema:"multiple search providers to fan out across: brave, serper, serpapi, searxng, exa, duckduckgo (mutually exclusive with provider)"`
+	Limit     FlexInt    `json:"limit,omitempty" jsonschema:"max hits per query and provider (default 10, 1..100)"`
+	Merge     string     `json:"merge,omitempty" jsonschema:"merge strategy for multi-query/multi-engine search: rrf (default) or interleave"`
+	ScrapeTop FlexInt    `json:"scrape_top,omitempty" jsonschema:"scrape the first N hits through the normal pipeline"`
 }
 
 // SearchOut is the search output: hits in position order, each with an
 // optional page record when scrape_top reached it.
 type SearchOut struct {
-	Query string                `json:"query" jsonschema:"the query"`
-	Hits  []scrape.SearchRecord `json:"hits" jsonschema:"hits in position order; page carries the scraped record when scrape_top ran"`
+	Query   string                `json:"query,omitempty" jsonschema:"the query (single-query mode)"`
+	Queries []string              `json:"queries,omitempty" jsonschema:"the queries (multi-query/multi-engine mode)"`
+	Hits    []scrape.SearchRecord `json:"hits" jsonschema:"hits in position order; page carries the scraped record when scrape_top ran"`
+	Capped  []scrape.SearchCap    `json:"capped,omitempty" jsonschema:"cells capped by a provider without pagination"`
 }
 
 func handleSearch(d Deps) func(context.Context, *sdk.CallToolRequest, SearchIn) (*sdk.CallToolResult, SearchOut, error) {
 	return func(ctx context.Context, _ *sdk.CallToolRequest, in SearchIn) (*sdk.CallToolResult, SearchOut, error) {
-		records, err := scrape.Search(ctx, d.ScrapeDeps, in.Query, scrape.SearchOptions{
-			Provider: in.Provider, Limit: int(in.Limit), ScrapeTop: int(in.ScrapeTop),
+		if in.Query != "" && len(in.Queries) > 0 {
+			return nil, SearchOut{}, fmt.Errorf("mcp: search: query and queries are mutually exclusive")
+		}
+		if in.Provider != "" && len(in.Engines) > 0 {
+			return nil, SearchOut{}, fmt.Errorf("mcp: search: provider and engines are mutually exclusive")
+		}
+		if in.Query == "" && len(in.Queries) == 0 {
+			return nil, SearchOut{}, fmt.Errorf("mcp: search: query or queries is required")
+		}
+		if int(in.Limit) < 0 || int(in.Limit) > scrape.MaxSearchLimit {
+			return nil, SearchOut{}, fmt.Errorf("mcp: search: limit %d must be between 1 and %d", int(in.Limit), scrape.MaxSearchLimit)
+		}
+		if len(in.Queries) == 0 && len(in.Engines) == 0 && in.Merge == "" {
+			records, err := scrape.Search(ctx, d.ScrapeDeps, in.Query, scrape.SearchOptions{
+				Provider: in.Provider, Limit: int(in.Limit), ScrapeTop: int(in.ScrapeTop),
+			})
+			if err != nil {
+				return nil, SearchOut{}, fmt.Errorf("mcp: search: %w", err)
+			}
+			if records == nil {
+				records = []scrape.SearchRecord{}
+			}
+			return nil, SearchOut{Query: in.Query, Hits: records}, nil
+		}
+		queries := []string(in.Queries)
+		if len(queries) == 0 {
+			queries = []string{in.Query}
+		}
+		providers := []string(in.Engines)
+		if len(providers) == 0 && in.Provider != "" {
+			providers = []string{in.Provider}
+		}
+		res, err := scrape.SearchMulti(ctx, d.ScrapeDeps, queries, providers, scrape.SearchMultiOptions{
+			Limit: int(in.Limit), Merge: in.Merge, ScrapeTop: int(in.ScrapeTop),
 		})
 		if err != nil {
 			return nil, SearchOut{}, fmt.Errorf("mcp: search: %w", err)
 		}
+		records := res.Records
 		if records == nil {
 			records = []scrape.SearchRecord{}
 		}
-		return nil, SearchOut{Query: in.Query, Hits: records}, nil
+		return nil, SearchOut{Queries: queries, Hits: records, Capped: res.Capped}, nil
+	}
+}
+
+// --- archive_search ---
+
+// ArchiveSearchIn is the archive_search input: full-text query over the local
+// SQLite FTS5 archive index (snapshots, crawl records, research reports).
+type ArchiveSearchIn struct {
+	Q     string  `json:"q" jsonschema:"search query words (matched against stored snapshots, records, and research reports)"`
+	Kind  string  `json:"kind,omitempty" jsonschema:"optional kind filter: snapshot, record, or report"`
+	RunID string  `json:"run_id,omitempty" jsonschema:"optional run_id filter"`
+	Limit FlexInt `json:"limit,omitempty" jsonschema:"max hits to return (default 25, max 100)"`
+}
+
+// ArchiveHitOut is one ranked match returned by archive_search.
+type ArchiveHitOut struct {
+	Kind      string  `json:"kind" jsonschema:"document kind: snapshot, record, or report"`
+	URL       string  `json:"url" jsonschema:"source URL (empty for research reports)"`
+	RunID     string  `json:"run_id" jsonschema:"run_id (when scoped to a run)"`
+	CheckedAt string  `json:"checked_at" jsonschema:"timestamp of the indexed document"`
+	Title     string  `json:"title" jsonschema:"document title or host"`
+	Snippet   string  `json:"snippet" jsonschema:"matching excerpt from the document body"`
+	Rank      float64 `json:"rank" jsonschema:"BM25 relevance score (lower is better)"`
+}
+
+// ArchiveSearchOut is the archive_search output.
+type ArchiveSearchOut struct {
+	Hits []ArchiveHitOut `json:"hits" jsonschema:"matching archive hits ordered by BM25 relevance"`
+}
+
+func handleArchiveSearch(d Deps) func(context.Context, *sdk.CallToolRequest, ArchiveSearchIn) (*sdk.CallToolResult, ArchiveSearchOut, error) {
+	return func(_ context.Context, _ *sdk.CallToolRequest, in ArchiveSearchIn) (*sdk.CallToolResult, ArchiveSearchOut, error) {
+		if d.DB == nil {
+			return nil, ArchiveSearchOut{}, fmt.Errorf("mcp: archive_search: store not configured")
+		}
+		hits, err := d.DB.SearchArchive(in.Q, store.ArchiveQuery{
+			Kind:  in.Kind,
+			RunID: in.RunID,
+			Limit: int(in.Limit),
+		})
+		if err != nil {
+			return nil, ArchiveSearchOut{}, fmt.Errorf("mcp: archive_search: %w", err)
+		}
+		out := make([]ArchiveHitOut, 0, len(hits))
+		for _, h := range hits {
+			out = append(out, ArchiveHitOut{
+				Kind:      h.Kind,
+				URL:       h.URL,
+				RunID:     h.RunID,
+				CheckedAt: h.CheckedAt,
+				Title:     h.Title,
+				Snippet:   h.Snippet,
+				Rank:      h.Rank,
+			})
+		}
+		return nil, ArchiveSearchOut{Hits: out}, nil
 	}
 }

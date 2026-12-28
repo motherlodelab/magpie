@@ -120,7 +120,7 @@ func TestCompletions_EnumFlags(t *testing.T) {
 		{
 			name: "scrape --page-format",
 			args: []string{"scrape", "--page-format", ""},
-			want: []string{"markdown", "llm", "text", "json", "html", "raw", "screenshot"},
+			want: []string{"markdown", "llm", "text", "json", "html", "raw", "screenshot", "tables"},
 		},
 		{
 			name: "scrape --render",
@@ -151,6 +151,16 @@ func TestCompletions_EnumFlags(t *testing.T) {
 			name: "serve --compat",
 			args: []string{"serve", "--compat", ""},
 			want: []string{"firecrawl"},
+		},
+		{
+			name: "archive search --kind",
+			args: []string{"archive", "search", "--kind", ""},
+			want: []string{"snapshot", "record", "report"},
+		},
+		{
+			name: "webhook deliveries --status",
+			args: []string{"webhook", "deliveries", "--status", ""},
+			want: []string{"pending", "delivering", "delivered", "dead"},
 		},
 	}
 

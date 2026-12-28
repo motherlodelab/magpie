@@ -19,6 +19,7 @@ type ResearchRun struct {
 	Status     string // running|writing|done|failed|stopped
 	Steer      string // latest steering message (resume reads it)
 	Report     string // final markdown; "" unless done
+	Matrix     string // structured Matrix JSON; "" when no --matrix was requested
 	StartedAt  time.Time
 	FinishedAt time.Time // zero while in flight
 }
@@ -96,8 +97,20 @@ func (d *DB) SetResearchOptions(runID, options string) error {
 		options, runID)
 }
 
+// SetResearchMatrix stores the structured comparison matrix JSON beside a
+// research run's report. Empty string clears it; non-empty input must be valid JSON.
+func (d *DB) SetResearchMatrix(runID, matrixJSON string) error {
+	if matrixJSON != "" && !json.Valid([]byte(matrixJSON)) {
+		return fmt.Errorf("store: set research matrix: run %q: matrix is not JSON", runID)
+	}
+	return d.execOne("set research matrix", fmt.Sprintf("unknown research run %q", runID),
+		`UPDATE research_runs SET matrix=? WHERE run_id=?`,
+		matrixJSON, runID)
+}
+
 // FinishResearchRun ends an in-flight run as done, failed or stopped. A
-// report is stored iff the status is done.
+// report is stored iff the status is done, and indexed in archive_docs in the
+// same transaction.
 func (d *DB) FinishResearchRun(runID, status, report string) error {
 	if !researchFinishes[status] {
 		return fmt.Errorf("store: finish research run: status %q is not done|failed|stopped", status)
@@ -109,9 +122,30 @@ func (d *DB) FinishResearchRun(runID, status, report string) error {
 	if report != "" {
 		rep = report
 	}
-	return d.execOne("finish research run", fmt.Sprintf("run %q unknown or not in flight", runID),
-		`UPDATE research_runs SET status=?, report=?, finished_at=? WHERE run_id=? AND status IN ('running','writing')`,
-		status, rep, time.Now().UTC().Format(time.RFC3339), runID)
+	finishedAt := time.Now().UTC().Format(time.RFC3339)
+	tx, err := d.db.Begin()
+	if err != nil {
+		return fmt.Errorf("store: finish research run: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() //nolint:errcheck // Rollback after Commit is a no-op
+	var question string
+	err = tx.QueryRow(`UPDATE research_runs SET status=?, report=?, finished_at=? WHERE run_id=? AND status IN ('running','writing') RETURNING question`,
+		status, rep, finishedAt, runID).Scan(&question)
+	if err == sql.ErrNoRows {
+		return fmt.Errorf("store: finish research run: run %q unknown or not in flight", runID)
+	}
+	if err != nil {
+		return fmt.Errorf("store: finish research run: %w", err)
+	}
+	if status == "done" {
+		if err := indexArchiveDocTx(tx, "report", runID, "", runID, finishedAt, question, report); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: finish research run: %w", err)
+	}
+	return nil
 }
 
 // GetResearchRun reads one run; unknown ids error loudly.
@@ -119,9 +153,9 @@ func (d *DB) GetResearchRun(runID string) (ResearchRun, error) {
 	r := ResearchRun{RunID: runID}
 	var started string
 	var finished sql.NullString
-	err := d.db.QueryRow(`SELECT question, plan, options, status, steer, COALESCE(report,''), started_at, finished_at
+	err := d.db.QueryRow(`SELECT question, plan, options, status, steer, COALESCE(report,''), COALESCE(matrix,''), started_at, finished_at
 		FROM research_runs WHERE run_id=?`, runID).
-		Scan(&r.Question, &r.Plan, &r.Options, &r.Status, &r.Steer, &r.Report, &started, &finished)
+		Scan(&r.Question, &r.Plan, &r.Options, &r.Status, &r.Steer, &r.Report, &r.Matrix, &started, &finished)
 	if err == sql.ErrNoRows {
 		return ResearchRun{}, fmt.Errorf("store: unknown research run %q", runID)
 	}
@@ -317,6 +351,13 @@ func (d *DB) DeleteResearchRun(runID string) (int64, error) {
 	if _, err := exec(`DELETE FROM facts WHERE run_id=?`, runID); err != nil {
 		return 0, err
 	}
+	if _, err := exec(`DELETE FROM archive_docs WHERE kind='snapshot' AND source_key IN (
+		SELECT rs.url_hash || ':' || rs.checked_at FROM run_snapshots rs
+		WHERE rs.run_id=?
+		AND NOT EXISTS (SELECT 1 FROM facts f WHERE f.url_hash=rs.url_hash AND f.checked_at=rs.checked_at)
+	)`, runID); err != nil {
+		return 0, err
+	}
 	res, err := exec(`DELETE FROM snapshots WHERE (url_hash, checked_at) IN
 		(SELECT url_hash, checked_at FROM run_snapshots WHERE run_id=?)
 		AND NOT EXISTS (SELECT 1 FROM facts f WHERE f.url_hash=snapshots.url_hash AND f.checked_at=snapshots.checked_at)`, runID)
@@ -328,6 +369,8 @@ func (d *DB) DeleteResearchRun(runID string) (int64, error) {
 		return 0, fmt.Errorf("store: forget run: %w", err)
 	}
 	for _, q := range []string{
+		`DELETE FROM archive_docs WHERE run_id=?`,
+		`DELETE FROM records WHERE run_id=?`,
 		`DELETE FROM run_snapshots WHERE run_id=?`,
 		`DELETE FROM crawl_state WHERE run_id=?`,
 		`DELETE FROM dedup WHERE run_id=?`,

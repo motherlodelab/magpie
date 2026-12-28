@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -36,6 +37,7 @@ type Config struct {
 	ServeTransport  string  `yaml:"serve_transport" json:"serve_transport"`
 	ServeAddr       string  `yaml:"serve_addr" json:"serve_addr"`
 	ExporterCmd     string  `yaml:"exporter_cmd" json:"exporter_cmd"`
+	OllamaHost      string  `yaml:"ollama_host,omitempty" json:"ollama_host,omitempty"`
 
 	// flag-provided API key (never persisted, never logged)
 	APIKeyFlag string `yaml:"-" json:"-"`
@@ -199,6 +201,7 @@ var settableKeys = []string{
 	"serve_transport",
 	"serve_addr",
 	"exporter_cmd",
+	"ollama_host",
 }
 
 // SettableKeys returns a copy of the allowlisted config.yaml keys accepted by Set.
@@ -274,6 +277,26 @@ func applyKey(c *Config, key, value string) error {
 		c.ServeAddr = value
 	case "exporter_cmd":
 		c.ExporterCmd = value
+	case "ollama_host":
+		v := strings.TrimSpace(value)
+		if v != "" {
+			u, err := url.Parse(v)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				return fmt.Errorf("%w: ollama_host %q must be an http:// or https:// URL with a host", ErrInvalid, value)
+			}
+			if u.User != nil {
+				return fmt.Errorf("%w: ollama_host must not include userinfo credentials", ErrInvalid)
+			}
+			if u.RawQuery != "" || u.Fragment != "" {
+				return fmt.Errorf("%w: ollama_host %q must not include a query or fragment", ErrInvalid, value)
+			}
+			switch u.Path {
+			case "", "/", "/v1", "/v1/":
+			default:
+				return fmt.Errorf("%w: ollama_host %q has unexpected path %q (pass host root or /v1 only)", ErrInvalid, value, u.Path)
+			}
+		}
+		c.OllamaHost = v
 	case "api_key":
 		return fmt.Errorf("%w: api_key cannot be stored in config.yaml; use `magpie config set-key <provider>` or env vars", ErrInvalid)
 	default:
@@ -376,6 +399,9 @@ func syncMappingFields(root *yaml.Node, before, after Config, forceKey string) {
 	}
 	if after.ExporterCmd != before.ExporterCmd || forceKey == "exporter_cmd" {
 		setMappingScalar(root, "exporter_cmd", "!!str", after.ExporterCmd)
+	}
+	if after.OllamaHost != before.OllamaHost || forceKey == "ollama_host" {
+		setMappingScalar(root, "ollama_host", "!!str", after.OllamaHost)
 	}
 }
 
@@ -487,6 +513,9 @@ func (c *Config) overlay(o Config) {
 	}
 	if o.ExporterCmd != "" {
 		c.ExporterCmd = o.ExporterCmd
+	}
+	if o.OllamaHost != "" {
+		c.OllamaHost = o.OllamaHost
 	}
 }
 
@@ -680,6 +709,7 @@ func (c Config) Redacted() map[string]any {
 		"serve_transport":  c.ServeTransport,
 		"serve_addr":       c.ServeAddr,
 		"exporter_cmd":     c.ExporterCmd,
+		"ollama_host":      c.OllamaHost,
 		"api_key":          key,
 		"config_file":      c.filePath,
 	}

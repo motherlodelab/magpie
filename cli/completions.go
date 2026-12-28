@@ -13,7 +13,7 @@ import (
 // registerCompletions attaches dynamic shell completions to known enum flags
 // by walking root's subcommands centrally so command files stay untouched.
 func registerCompletions(root *cobra.Command) {
-	pageFormats := completeValues("markdown", "llm", "text", "json", "html", "raw", "screenshot")
+	pageFormats := completeValues("markdown", "llm", "text", "json", "html", "raw", "screenshot", "tables")
 	renders := completeValues("auto", "static", "browser")
 	llmProviders := completeDynamic(extract.ProviderNames)
 	llmProvidersWithAuto := completeDynamic(func() []string {
@@ -27,6 +27,7 @@ func registerCompletions(root *cobra.Command) {
 		switch cmd.Name() {
 		case "search":
 			registerFlagCompletion(cmd, "provider", completeValues("brave", "serper", "serpapi", "searxng", "exa", "duckduckgo"))
+			registerFlagCompletion(cmd, "merge", completeValues("rrf", "interleave"))
 		case "extract", "summarize":
 			registerFlagCompletion(cmd, "provider", llmProvidersWithAuto)
 		case "scrape":
@@ -37,6 +38,7 @@ func registerCompletions(root *cobra.Command) {
 			registerFlagCompletion(cmd, "format", completeValues("jsonl", "json", "csv", "sqlite", "xlsx", "parquet"))
 		case "research":
 			registerFlagCompletion(cmd, "provider", llmProviders)
+			registerFlagCompletion(cmd, "export", completeValues("md", "csv", "bib", "ris", "docx", "pdf"))
 		case "batch":
 			registerFlagCompletion(cmd, "format", completeValues("jsonl", "json", "csv", "sqlite"))
 		case "shopify":
@@ -58,6 +60,14 @@ func registerCompletions(root *cobra.Command) {
 		case "serve":
 			registerFlagCompletion(cmd, "transport", completeValues("stdio", "http"))
 			registerFlagCompletion(cmd, "compat", completeValues("firecrawl"))
+		case "archive":
+			for _, sub := range cmd.Commands() {
+				registerFlagCompletion(sub, "kind", completeValues("snapshot", "record", "report"))
+			}
+		case "webhook":
+			for _, sub := range cmd.Commands() {
+				registerFlagCompletion(sub, "status", completeValues("pending", "delivering", "delivered", "dead"))
+			}
 		}
 	}
 }

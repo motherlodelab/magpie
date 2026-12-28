@@ -665,6 +665,7 @@ custom_unknown: {keep: true}
 		c.ServeTransport = "http"
 		c.ServeAddr = "127.0.0.1:9090"
 		c.ExporterCmd = "jq -c ."
+		c.OllamaHost = "http://gpu-box:11434"
 		return nil
 	})
 	if err != nil {
@@ -696,8 +697,54 @@ custom_unknown: {keep: true}
 		!cfg.NoCache ||
 		cfg.ServeTransport != "http" ||
 		cfg.ServeAddr != "127.0.0.1:9090" ||
-		cfg.ExporterCmd != "jq -c ." {
+		cfg.ExporterCmd != "jq -c ." ||
+		cfg.OllamaHost != "http://gpu-box:11434" {
 		t.Errorf("round-trip mismatch: got %+v", cfg)
+	}
+}
+
+func TestSet_OllamaHost(t *testing.T) {
+	dir := isolatedXDG(t)
+	initial := "# operator comment\nextract_provider: ollama\n"
+	path := writeInitial(t, dir, initial)
+
+	if err := config.Set(path, "ollama_host", "http://h:11434"); err != nil {
+		t.Fatalf("Set(ollama_host): %v", err)
+	}
+	after := mustRead(t, path)
+	want := initial + "ollama_host: http://h:11434\n"
+	if after != want {
+		t.Errorf("file diff mismatch:\ngot:\n%q\nwant:\n%q", after, want)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.OllamaHost != "http://h:11434" {
+		t.Errorf("OllamaHost = %q, want http://h:11434", cfg.OllamaHost)
+	}
+	if red := cfg.Redacted(); red["ollama_host"] != "http://h:11434" {
+		t.Errorf("Redacted()[ollama_host] = %v, want http://h:11434", red["ollama_host"])
+	}
+
+	// Bad path or scheme rejected without mutating file.
+	for _, bad := range []string{"http://h/custom", "ftp://h:11434", "not-a-url"} {
+		err := config.Set(path, "ollama_host", bad)
+		if !errors.Is(err, config.ErrInvalid) {
+			t.Errorf("Set(ollama_host, %q) err = %v, want ErrInvalid", bad, err)
+		}
+		if got := mustRead(t, path); got != after {
+			t.Fatalf("Set(ollama_host, %q) mutated file:\nbefore=%q\nafter=%q", bad, after, got)
+		}
+	}
+
+	// Explicit empty clears it.
+	if err := config.Set(path, "ollama_host", ""); err != nil {
+		t.Fatalf("Set(ollama_host, \"\"): %v", err)
+	}
+	cfg, err = config.Load(path)
+	if err != nil || cfg.OllamaHost != "" {
+		t.Errorf("after clear: OllamaHost=%q err=%v, want empty", cfg.OllamaHost, err)
 	}
 }
 

@@ -13,10 +13,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/extract"
+	"github.com/motherlodelab/magpie/scrape"
 
 	"github.com/spf13/cobra"
 	"github.com/zalando/go-keyring"
@@ -1033,12 +1036,153 @@ func TestSearchCmd_Validation(t *testing.T) {
 			t.Errorf("help: %v", err)
 		}
 	})
-	for _, want := range []string{"--provider", "--limit", "--scrape-top", "--out"} {
+	for _, want := range []string{"--provider", "--limit", "--merge", "--scrape-top", "--out"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("help missing %q", want)
 		}
 	}
 	resetGlobals()
+}
+
+// TestSearchCmd_OneQueryByteIdentical locks single-query search stdout to
+// today's exact JSONL bytes (no engine/query keys when single query +
+// single provider + default merge).
+func TestSearchCmd_OneQueryByteIdentical(t *testing.T) {
+	testEnv(t, "cache.db")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/search" || r.URL.Query().Get("q") != "golang" {
+			t.Errorf("unexpected request %s", r.URL.String())
+		}
+		if _, err := w.Write([]byte(`{"results":[{"title":"Go One","url":"https://example.com/one","content":"First snippet."},{"title":"Go Two","url":"https://example.com/two","content":"Second snippet."}]}`)); err != nil {
+			t.Errorf("write: %v", err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("MAGPIE_SEARXNG_URL", srv.URL)
+
+	resetGlobals()
+	root := rootCmd()
+	root.SetArgs([]string{"search", "golang", "--provider", "searxng", "--limit", "10"})
+	var err error
+	stdout, _ := captureOutput(t, func() {
+		err = root.Execute()
+	})
+	resetGlobals()
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	want := "{\"position\":1,\"title\":\"Go One\",\"url\":\"https://example.com/one\",\"snippet\":\"First snippet.\"}\n" +
+		"{\"position\":2,\"title\":\"Go Two\",\"url\":\"https://example.com/two\",\"snippet\":\"Second snippet.\"}\n"
+	if stdout != want {
+		t.Errorf("stdout mismatch:\ngot:  %q\nwant: %q", stdout, want)
+	}
+}
+
+// TestSearchCmd_Multi exercises positional multi-query, repeatable
+// --provider, --limit 50, and --merge rrf|interleave.
+func TestSearchCmd_Multi(t *testing.T) {
+	testEnv(t, "cache.db")
+	t.Setenv("MAGPIE_BRAVE_API_KEY", "")
+	t.Setenv("MAGPIE_EXA_API_KEY", "")
+	t.Setenv("MAGPIE_API_KEY", "")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("q")
+		var body string
+		switch q {
+		case "q1":
+			body = `{"results":[{"title":"Only Q1","url":"https://example.com/q1","content":"c1"},{"title":"Shared","url":"https://example.com/shared?utm_source=s1","content":"cs"}]}`
+		case "q2":
+			body = `{"results":[{"title":"Shared","url":"https://example.com/shared","content":"cs"},{"title":"Only Q2","url":"https://example.com/q2","content":"c2"}]}`
+		default:
+			body = `{"results":[]}`
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Errorf("write: %v", err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("MAGPIE_SEARXNG_URL", srv.URL)
+
+	// Multi-query RRF: shared URL appears in both queries and ranks #1.
+	resetGlobals()
+	root := rootCmd()
+	root.SetArgs([]string{"search", "q1", "q2", "--provider", "searxng", "--limit", "10", "--merge", "rrf"})
+	var err error
+	stdout, _ := captureOutput(t, func() {
+		err = root.Execute()
+	})
+	resetGlobals()
+	if err != nil {
+		t.Fatalf("multi search rrf: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(stdout), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("lines = %d (%s), want 3 deduplicated records", len(lines), stdout)
+	}
+	var first map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &first); err != nil {
+		t.Fatal(err)
+	}
+	if first["url"] != "https://example.com/shared" || first["engine"] != "searxng" || first["query"] == "" {
+		t.Errorf("first record = %v, want shared URL tagged with engine & query", first)
+	}
+
+	// Repeatable --provider brave --provider exa --limit 50 --merge rrf parses
+	// cleanly and fails on missing brave key (exit 7) rather than flag parsing.
+	resetGlobals()
+	root2 := rootCmd()
+	root2.SetArgs([]string{"search", "q1", "q2", "--provider", "brave", "--provider", "exa", "--limit", "50", "--merge", "rrf"})
+	_, stderr2 := captureOutput(t, func() {
+		_, err = executeFor(root2)
+	})
+	resetGlobals()
+	if codeOf(err) != 7 {
+		t.Errorf("repeatable providers missing key exit = %d, want 7 (err=%v)", codeOf(err), err)
+	}
+	if !strings.Contains(stderr2, "MAGPIE_BRAVE_API_KEY") {
+		t.Errorf("stderr = %q, want brave key hint", stderr2)
+	}
+}
+
+// TestSearchCmd_LimitRange verifies --limit outside 1..100 and unknown
+// --merge exit 2 pre-I/O.
+func TestSearchCmd_LimitRange(t *testing.T) {
+	testEnv(t, "cache.db")
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"limit 0", []string{"search", "q", "--limit", "0"}},
+		{"limit -1", []string{"search", "q", "--limit", "-1"}},
+		{"limit 101", []string{"search", "q", "--limit", "101"}},
+		{"bad merge", []string{"search", "q", "--merge", "zip"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetGlobals()
+			root := rootCmd()
+			root.SetArgs(tc.args)
+			var err error
+			captureOutput(t, func() {
+				err = root.Execute()
+			})
+			resetGlobals()
+			if codeOf(err) != 2 {
+				t.Errorf("%s: exit = %d, want 2 (err=%v)", tc.name, codeOf(err), err)
+			}
+		})
+	}
+	resetGlobals()
+	root := rootCmd()
+	root.SetArgs([]string{"search"})
+	var err error
+	captureOutput(t, func() {
+		err = root.Execute()
+	})
+	resetGlobals()
+	if err == nil {
+		t.Error("search with 0 args must fail")
+	}
 }
 
 // --- Phase I: corpus mode (schema-less RAG ingestion) ---
@@ -1309,5 +1453,225 @@ func TestVersion_CmdAndFlag(t *testing.T) {
 	}
 	if !strings.Contains(out2, "magpie 0.2.0-test (") {
 		t.Errorf("version output = %q, want magpie 0.2.0-test (...)", out2)
+	}
+}
+
+// TestWatchCmd_IncludeExclude — US-T18-1: watch --once with --include and
+// repeatable --exclude exits 0, ignores outside-scope churn, and prints the
+// exact same line shape as an unscoped change when in-scope content moves.
+func TestWatchCmd_IncludeExclude(t *testing.T) {
+	var version atomic.Int32
+	version.Store(1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		ts, banner, price := "10:00 UTC", "Spring Sale Alpha", "10"
+		switch version.Load() {
+		case 2:
+			ts, banner = "10:05 UTC", "Summer Sale Beta"
+		case 3:
+			ts, banner, price = "10:10 UTC", "Autumn Sale Gamma", "20"
+		}
+		w.Header().Set("Content-Type", "text/html")
+		page := `<html><head><title>Scoped Watch</title></head><body><article>` +
+			`<header><h2 class="timestamp">Updated ` + ts + `</h2></header>` +
+			`<blockquote id="ad-banner"><p>Featured promotion: ` + banner + ` across every participating warehouse this week.</p></blockquote>` +
+			`<section id="price-box"><h2>Pricing</h2><p>The price is ` + price + ` dollars today. ` +
+			strings.Repeat("Honest filler prose keeps the gate satisfied. ", 8) +
+			`</p></section></article></body></html>`
+		_, _ = w.Write([]byte(page)) //nolint:errcheck // httptest local
+	}))
+	t.Cleanup(srv.Close)
+
+	runWatchOnce := func(t *testing.T, extra ...string) (int, string, string, error) {
+		t.Helper()
+		resetGlobals()
+		root := rootCmd()
+		args := append([]string{"watch", srv.URL, "--every", "30m", "--once", "--render", "static"}, extra...)
+		var code int
+		var err error
+		stdout, stderr := captureOutput(t, func() {
+			root.SetArgs(args)
+			code, err = executeFor(root)
+		})
+		return code, stdout, stderr, err
+	}
+
+	assertLineShape := func(t *testing.T, stdout string) {
+		t.Helper()
+		firstLine, rest, ok := strings.Cut(stdout, "\n")
+		if !ok || !strings.HasPrefix(firstLine, "changed=true old=") || !strings.Contains(firstLine, " new=") {
+			t.Errorf("change stdout line shape mismatch: %q", stdout)
+		}
+		if !strings.Contains(rest, "+ 20") {
+			t.Errorf("change diff missing + 20: %q", rest)
+		}
+	}
+
+	t.Run("include scopes watch and matches unscoped line shape", func(t *testing.T) {
+		testEnv(t, "watch-inc.db")
+		version.Store(1)
+		if code, out, stderr, err := runWatchOnce(t, "--include", "#price-box"); code != 0 || err != nil || out != "" {
+			t.Fatalf("baseline: code=%d err=%v out=%q stderr=%q", code, err, out, stderr)
+		}
+		version.Store(2)
+		if code, out, stderr, err := runWatchOnce(t, "--include", "#price-box"); code != 0 || err != nil || out != "" {
+			t.Fatalf("outside-scope churn: code=%d err=%v out=%q stderr=%q, want silence", code, err, out, stderr)
+		}
+		version.Store(3)
+		code, out, stderr, err := runWatchOnce(t, "--include", "#price-box")
+		if code != 0 || err != nil {
+			t.Fatalf("in-scope change: code=%d err=%v stderr=%q", code, err, stderr)
+		}
+		assertLineShape(t, out)
+	})
+
+	t.Run("repeatable exclude ignores churn and alerts on price change", func(t *testing.T) {
+		testEnv(t, "watch-exc.db")
+		version.Store(1)
+		flags := []string{"--exclude", "header .timestamp", "--exclude", "#ad-banner"}
+		if code, out, stderr, err := runWatchOnce(t, flags...); code != 0 || err != nil || out != "" {
+			t.Fatalf("baseline: code=%d err=%v out=%q stderr=%q", code, err, out, stderr)
+		}
+		version.Store(2)
+		if code, out, stderr, err := runWatchOnce(t, flags...); code != 0 || err != nil || out != "" {
+			t.Fatalf("excluded churn: code=%d err=%v out=%q stderr=%q, want silence", code, err, out, stderr)
+		}
+		version.Store(3)
+		code, out, stderr, err := runWatchOnce(t, flags...)
+		if code != 0 || err != nil {
+			t.Fatalf("in-scope change: code=%d err=%v stderr=%q", code, err, stderr)
+		}
+		assertLineShape(t, out)
+	})
+}
+
+// TestWatchCmd_BadSelectorExit2 — US-T18-1: malformed CSS selectors on watch
+// exit 2 pre-I/O with scrape's OptionsError sentence and zero HTTP requests.
+func TestWatchCmd_BadSelectorExit2(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+
+	for _, tc := range []struct {
+		name string
+		flag string
+		sel  string
+	}{
+		{"bad include", "--include", "a["},
+		{"bad exclude", "--exclude", "div["},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testEnv(t, "watch-bad-sel.db")
+			resetGlobals()
+			root := rootCmd()
+			var code int
+			var err error
+			_, stderr := captureOutput(t, func() {
+				root.SetArgs([]string{"watch", srv.URL, "--every", "30m", "--once", "--render", "static", tc.flag, tc.sel})
+				code, err = executeFor(root)
+			})
+			if code != 2 {
+				t.Fatalf("exit = %d (err=%v, stderr=%q), want 2", code, err, stderr)
+			}
+			var oe *scrape.OptionsError
+			if !errors.As(err, &oe) {
+				t.Errorf("err = %T (%v), want *scrape.OptionsError", err, err)
+			}
+			if !strings.Contains(stderr, "scrape:") || !strings.Contains(stderr, tc.sel) {
+				t.Errorf("stderr = %q, want OptionsError sentence naming %q", stderr, tc.sel)
+			}
+			if n := hits.Load(); n != 0 {
+				t.Errorf("HTTP requests = %d, want 0 (pre-I/O rejection)", n)
+			}
+		})
+	}
+}
+
+func TestScrapeCmd_PageFormatTables(t *testing.T) {
+	testEnv(t, "cache.db")
+	abs, err := filepath.Abs("../testdata/clean/article.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resetGlobals()
+	root := rootCmd()
+	root.SetArgs([]string{"scrape", "file://" + abs, "--render", "static", "--page-format", "tables"})
+	var runErr error
+	stdout, _ := captureOutput(t, func() {
+		runErr = root.Execute()
+	})
+	if runErr != nil {
+		t.Fatalf("scrape --page-format tables: %v", runErr)
+	}
+	var tables []clean.Table
+	if err := json.Unmarshal([]byte(stdout), &tables); err != nil {
+		t.Fatalf("stdout is not valid JSON table array: %v\n%s", err, stdout)
+	}
+	if len(tables) != 1 || len(tables[0].Headers) != 4 || tables[0].Headers[0] != "Model" || len(tables[0].Rows) != 3 {
+		t.Errorf("tables = %#v, want 1 table with 4 headers and 3 rows", tables)
+	}
+
+	// Table-free page outputs [] (never null).
+	noTablePath := filepath.Join(t.TempDir(), "plain.html")
+	plainHTML := `<html><head><title>Plain</title></head><body><article><p>` +
+		strings.Repeat("Honest prose without any tables at all. ", 20) +
+		`</p></article></body></html>`
+	if err := os.WriteFile(noTablePath, []byte(plainHTML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resetGlobals()
+	root2 := rootCmd()
+	root2.SetArgs([]string{"scrape", "file://" + noTablePath, "--render", "static", "--page-format", "tables"})
+	stdout2, _ := captureOutput(t, func() {
+		runErr = root2.Execute()
+	})
+	if runErr != nil {
+		t.Fatalf("scrape --page-format tables (empty): %v", runErr)
+	}
+	if strings.TrimSpace(stdout2) != "[]" {
+		t.Errorf("table-free stdout = %q, want []", stdout2)
+	}
+
+	// Local .csv file works via file:// with --page-format tables and default render=auto.
+	csvPath := filepath.Join(t.TempDir(), "items.csv")
+	if err := os.WriteFile(csvPath, []byte("Item,Cost\nBolt,1.50\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resetGlobals()
+	root3 := rootCmd()
+	root3.SetArgs([]string{"scrape", "file://" + csvPath, "--page-format", "tables"})
+	stdout3, _ := captureOutput(t, func() {
+		runErr = root3.Execute()
+	})
+	if runErr != nil {
+		t.Fatalf("scrape local csv: %v", runErr)
+	}
+	var csvTables []clean.Table
+	if err := json.Unmarshal([]byte(stdout3), &csvTables); err != nil {
+		t.Fatalf("csv stdout invalid JSON: %v\n%s", err, stdout3)
+	}
+	if len(csvTables) != 1 || csvTables[0].Headers[0] != "Item" || csvTables[0].Rows[0][1] != "1.50" {
+		t.Errorf("csvTables = %#v", csvTables)
+	}
+}
+
+func TestLocalFileContentType(t *testing.T) {
+	t.Parallel()
+	cases := map[string]string{
+		"a.csv":  "text/csv",
+		"a.xml":  "application/xml",
+		"a.rss":  "application/rss+xml",
+		"a.atom": "application/atom+xml",
+		"a.docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+		"a.xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+		"a.pdf":  "application/pdf",
+		"a.html": "",
+	}
+	for name, want := range cases {
+		if got := localFileContentType(name); got != want {
+			t.Errorf("localFileContentType(%q) = %q, want %q", name, got, want)
+		}
 	}
 }

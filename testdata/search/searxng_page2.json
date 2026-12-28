@@ -1,0 +1,2 @@
+// recorded 2026-12-28 from https://docs.searxng.org/dev/search_api.html (paginated pageno=2 response shape)
+{"query":"golang scraping","number_of_results":40,"results":[{"title":"SearXNG Page 2 Hit 1","url":"https://searx.example/p2-1","content":"SearXNG second page first result."},{"title":"SearXNG Page 2 Hit 2","url":"https://searx.example/p2-2","content":"SearXNG second page second result."}]}

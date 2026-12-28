@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -158,6 +159,66 @@ CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
 -- applied at Open so ListRecords/CountRecords have a table to read.
 CREATE TABLE IF NOT EXISTS records(run_id TEXT NOT NULL, url TEXT NOT NULL, record_json TEXT NOT NULL, ts TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_records_run ON records(run_id, ts, url);
+
+-- archive_docs + archive_fts: local full-text archive index (F-42a).
+-- Additive: schemaVersion stays 1 so v0.3.1 binaries still open the store.
+-- External-content triggers live strictly on archive_docs, never on source tables.
+CREATE TABLE IF NOT EXISTS archive_docs (
+    aid        INTEGER PRIMARY KEY,
+    kind       TEXT NOT NULL,
+    source_key TEXT NOT NULL,
+    url        TEXT NOT NULL DEFAULT '',
+    run_id     TEXT NOT NULL DEFAULT '',
+    checked_at TEXT NOT NULL DEFAULT '',
+    title      TEXT NOT NULL DEFAULT '',
+    body       TEXT NOT NULL,
+    indexed_at TEXT NOT NULL,
+    UNIQUE(kind, source_key)
+);
+CREATE INDEX IF NOT EXISTS idx_archive_run ON archive_docs(run_id);
+CREATE INDEX IF NOT EXISTS idx_archive_kind_url ON archive_docs(kind, url);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS archive_fts USING fts5(
+    title,
+    body,
+    content='archive_docs',
+    content_rowid='aid',
+    tokenize='unicode61 remove_diacritics 2'
+);
+
+CREATE TRIGGER IF NOT EXISTS archive_docs_ai AFTER INSERT ON archive_docs BEGIN
+    INSERT INTO archive_fts(rowid, title, body) VALUES (new.aid, new.title, new.body);
+END;
+
+CREATE TRIGGER IF NOT EXISTS archive_docs_ad AFTER DELETE ON archive_docs BEGIN
+    INSERT INTO archive_fts(archive_fts, rowid, title, body) VALUES('delete', old.aid, old.title, old.body);
+END;
+
+CREATE TRIGGER IF NOT EXISTS archive_docs_au AFTER UPDATE ON archive_docs BEGIN
+    INSERT INTO archive_fts(archive_fts, rowid, title, body) VALUES('delete', old.aid, old.title, old.body);
+    INSERT INTO archive_fts(rowid, title, body) VALUES (new.aid, new.title, new.body);
+END;
+
+-- webhook_deliveries is the durable write-ahead webhook queue (F-21).
+-- Additive: schemaVersion stays 1 so old and new binaries share a store.
+-- Rows never store signing secrets; endpoint holds an endpoint ID (resolved
+-- by the caller at delivery time) or an unsigned raw URL.
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+    id            TEXT PRIMARY KEY,
+    endpoint      TEXT NOT NULL,
+    event         TEXT NOT NULL,
+    msg_id        TEXT NOT NULL,
+    payload       TEXT NOT NULL,
+    status        TEXT NOT NULL CHECK(status IN ('pending','delivering','delivered','dead')),
+    http_code     INTEGER NOT NULL DEFAULT 0,
+    latency_ms    INTEGER NOT NULL DEFAULT 0,
+    error         TEXT,
+    attempts      INTEGER NOT NULL DEFAULT 0,
+    next_retry_at TEXT NOT NULL,
+    created_at    TEXT NOT NULL,
+    finished_at   TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_webhook_due ON webhook_deliveries(status, next_retry_at);
 `
 
 // schemaVersion is bumped only by a NON-additive change (a dropped or
@@ -226,11 +287,19 @@ func Open(path string) (*DB, error) {
 		_ = db.Close() //nolint:errcheck // error path; close failure would mask the real error
 		return nil, err
 	}
+	if err := wdb.addMissingColumns("research_runs", matrixColumn); err != nil {
+		_ = db.Close() //nolint:errcheck // error path; close failure would mask the real error
+		return nil, err
+	}
 	if version < schemaVersion {
 		if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 			_ = db.Close() //nolint:errcheck // error path; close failure would mask the real error
 			return nil, fmt.Errorf("store: stamp schema version: %w", err)
 		}
+	}
+	if _, err := wdb.BackfillArchive(context.Background(), defaultBackfillLimit); err != nil {
+		_ = db.Close() //nolint:errcheck // error path; close failure would mask the real error
+		return nil, err
 	}
 	_ = os.Chmod(path, 0o600) //nolint:errcheck // best effort: a store from before QA §3 may be 0644
 	return wdb, nil
@@ -244,6 +313,10 @@ var fetchColumns = []struct{ name, def string }{
 	{"fetch_bytes", "INTEGER NOT NULL DEFAULT 0"},
 	{"fetch_ms", "INTEGER NOT NULL DEFAULT 0"},
 	{"proxy", "TEXT NOT NULL DEFAULT ''"},
+}
+
+var matrixColumn = []struct{ name, def string }{
+	{"matrix", "TEXT NOT NULL DEFAULT ''"},
 }
 
 // errorColumns record why a failed run failed (desktop D8's Failures
@@ -863,17 +936,19 @@ GROUP BY domain ORDER BY domain`)
 
 // allowlisted tables for the TableCount test helper.
 var tables = map[string]bool{
-	"selector_cache": true,
-	"crawl_state":    true,
-	"dedup":          true,
-	"run_history":    true,
-	"llm_calls":      true,
-	"snapshots":      true,
-	"research_runs":  true,
-	"facts":          true,
-	"run_snapshots":  true,
-	"jobs":           true, // async Job Registry (serve --api)
-	"records":        true, // crawl records behind GET /runs/{id}/records
+	"selector_cache":     true,
+	"crawl_state":        true,
+	"dedup":              true,
+	"run_history":        true,
+	"llm_calls":          true,
+	"snapshots":          true,
+	"research_runs":      true,
+	"facts":              true,
+	"run_snapshots":      true,
+	"jobs":               true, // async Job Registry (serve --api)
+	"records":            true, // crawl records behind GET /runs/{id}/records
+	"archive_docs":       true, // F-42a full-text archive index
+	"webhook_deliveries": true, // durable webhook queue (F-21)
 }
 
 // TableCount counts rows in a table (test helper).

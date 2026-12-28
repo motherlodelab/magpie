@@ -176,7 +176,7 @@ func TestSSE_SlowReaderNeverBlocks(t *testing.T) {
 	// Subscribe and stop reading for the whole crawl.
 	rd, conn := openSSE(t, ts.URL, acc.EventsURL)
 	start = time.Now()
-	done := pollJob(t, ts, acc.ID, "completed")
+	done := pollJobWithin(t, ts, acc.ID, "completed", max(10*time.Second, 2*base+5*time.Second))
 	elapsed := time.Since(start)
 	if elapsed > 2*base+3*time.Second {
 		t.Errorf("observed crawl took %v, unobserved %v: the slow reader slowed it", elapsed, base)

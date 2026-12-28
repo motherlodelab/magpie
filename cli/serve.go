@@ -52,7 +52,7 @@ func newServeCmd() *cobra.Command {
 
 Tools: scrape_url, crawl_site, extract_structured, get_cached_selectors,
 batch, map, summarize, diff, brand, list_extractors, vertical_scrape,
-search, research, probe_url, get_vertical_schema.
+search, research, probe_url, get_vertical_schema, archive_search.
 
 crawl_site runs synchronously to completion by default: keep MaxPages
 bounded or pass async:true, which starts the crawl in the background
@@ -186,7 +186,7 @@ func runServe(ctx context.Context, o serveOptions) error {
 		ScrapeDeps: scrape.Deps{
 			DB: db,
 			ExtractorFor: func(p, key, m string, sch *extract.Schema, runID string) (extract.Extractor, error) {
-				return newExtractor(p, key, m, sch, db, runID)
+				return newExtractor(p, key, m, sch, db, runID, cfg.OllamaHost)
 			},
 			APIKeyFor: cfg.APIKey,
 		},
@@ -201,7 +201,7 @@ func runServe(ctx context.Context, o serveOptions) error {
 				ScrapeDeps: scrape.Deps{
 					DB: db,
 					ExtractorFor: func(p, key, m string, sch *extract.Schema, runID string) (extract.Extractor, error) {
-						return newExtractor(p, key, m, sch, db, runID)
+						return newExtractor(p, key, m, sch, db, runID, cfg.OllamaHost)
 					},
 					APIKeyFor: cfg.APIKey,
 				},

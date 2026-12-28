@@ -67,7 +67,10 @@ var verticalPages = map[string]struct {
 	subs    map[string]string
 	noMatch bool // OptIn-only vertical: no strict extractor matches
 }{
+	"amazon-product-de.html":     {url: "https://www.amazon.de/dp/B0CAPTURE"},
+	"amazon-product-jp.html":     {url: "https://www.amazon.co.jp/dp/B0CAPTURE"},
 	"amazon-product-live.html":   {url: "https://www.amazon.com/dp/B0CAPTURE"},
+	"amazon-product-uk.html":     {url: "https://www.amazon.co.uk/dp/B0CAPTURE"},
 	"amazon-product.html":        {url: "https://www.amazon.com/dp/B0CAPTURE"},
 	"article-live.html":          {url: "https://news.example/x", noMatch: true},
 	"article.html":               {url: "https://news.example/post", noMatch: true},
@@ -98,6 +101,7 @@ var verticalPages = map[string]struct {
 	"npm.json":                   {url: "https://www.npmjs.com/package/demo-npm", subs: map[string]string{"registry.npmjs.org": "npm.json"}},
 	"og.html":                    {url: "https://example.com/og-fixture", noMatch: true},
 	"product-jsonld.html":        {url: "https://shop.example/widget", noMatch: true},
+	"pubmed.xml":                 {url: "https://pubmed.ncbi.nlm.nih.gov/33301246/", subs: map[string]string{"eutils.ncbi.nlm.nih.gov": "pubmed.xml"}},
 	"pypi.json":                  {url: "https://pypi.org/project/demo-pkg/", subs: map[string]string{"pypi.org/pypi": "pypi.json"}},
 	"reddit-post.html":           {url: "https://www.reddit.com/r/demo/comments/abc123/demo_post/", subs: map[string]string{"old.reddit.com": "reddit-post.html"}},
 	"reddit-post.json":           {url: "https://www.reddit.com/r/demo/", subs: map[string]string{"old.reddit.com": "reddit-post.json"}},
@@ -111,6 +115,7 @@ var verticalPages = map[string]struct {
 	"substack-post.json":         {url: "https://demo.substack.com/p/x", subs: map[string]string{"demo.substack.com/api/v1/posts/": "substack-post.json"}},
 	"trustpilot.html":            {url: "https://www.trustpilot.com/review/acme.com"},
 	"upwork_job.html":            {url: "https://www.upwork.com/jobs/senior-go-scraper~01a2b3c4"},
+	"wikipedia.html":             {url: "https://en.wikipedia.org/wiki/Go_(programming_language)"},
 	"woo-product-dom.html":       {url: "https://northwind.example/product/x", noMatch: true},
 	"woo-product-live.html":      {url: "https://shop.example/product/capture", noMatch: true},
 	"woo-product.html":           {url: "https://anyhost.example/product/merino-beanie", noMatch: true},

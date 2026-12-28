@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -16,6 +15,7 @@ import (
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/selector"
+	"github.com/motherlodelab/magpie/session"
 	"github.com/motherlodelab/magpie/store"
 )
 
@@ -72,6 +72,7 @@ type crawlContext struct {
 	duplicates int
 	// actions is opts.Actions parsed once (nil = none).
 	actions []fetch.Action
+	session *session.Session
 }
 
 // seedList is the run's seed set — the one home for "which seeds":
@@ -181,7 +182,15 @@ func newCrawlContext(opts Options) (*crawlContext, error) {
 	if opts.Render == "static" && len(acts) > 0 {
 		return nil, fmt.Errorf("crawl: actions require browser rendering (render auto|browser, not static)")
 	}
-	cc := &crawlContext{db: opts.DB, opts: opts, proxy: proxy, actions: acts}
+	seedForSession := opts.SeedURL
+	if seedForSession == "" && len(opts.Seeds) > 0 {
+		seedForSession = opts.Seeds[0]
+	}
+	loadedSess, err := loadCrawlSession(opts.Session, seedForSession)
+	if err != nil {
+		return nil, err
+	}
+	cc := &crawlContext{db: opts.DB, opts: opts, proxy: proxy, actions: acts, session: loadedSess}
 	cc.dedup = newDedup(dedupKeyFor(opts.DedupKey, opts.Schema))
 	cc.maxPages = opts.MaxPages
 	if cc.maxPages <= 0 {
@@ -455,33 +464,6 @@ func (c *crawlContext) finish(ctx context.Context, w *writer, sinkErr error, pum
 		return Result{RunID: c.runID}, ferr
 	}
 	return res, nil
-}
-
-func domainOf(rawURL string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return "invalid"
-	}
-	if u.Host == "" {
-		return "file"
-	}
-	return strings.ToLower(u.Host)
-}
-
-func hostOf(rawURL string) (string, error) {
-	u, err := url.Parse(rawURL)
-	if err != nil || u.Host == "" {
-		return "", err
-	}
-	return strings.ToLower(u.Host), nil
-}
-
-func isHTTP(rawURL string) bool {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return false
-	}
-	return u.Scheme == "http" || u.Scheme == "https"
 }
 
 func hashTask(t core.FetchTask) string {

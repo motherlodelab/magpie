@@ -34,6 +34,10 @@
             "type": "string",
             "description": "raw Cookie header value"
           },
+          "session": {
+            "type": "string",
+            "description": "saved login session domain (refused unless MAGPIE_ALLOW_SESSIONS=1)"
+          },
           "lang": {
             "type": "string",
             "description": "Accept-Language header value (no control characters)"
@@ -285,6 +289,10 @@
           "cookies": {
             "type": "string",
             "description": "raw Cookie header value riding every page fetch"
+          },
+          "session": {
+            "type": "string",
+            "description": "saved login session domain (refused unless MAGPIE_ALLOW_SESSIONS=1)"
           },
           "headers": {
             "type": [
@@ -1046,6 +1054,27 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "matrix": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "corpus": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "from_run": {
+                "type": "string"
               }
             },
             "description": "provider, model, judge_provider, judge_model, max_cost_usd, max_tool_calls, effort (quick|standard|deep), sources{allow[],deny[],prefer[]}, search[]",
@@ -1086,7 +1115,7 @@
           },
           "page_format": {
             "type": "string",
-            "description": "markdown|llm|text|json|html|raw|screenshot (default markdown; screenshot returns base64 PNG in content)"
+            "description": "markdown|llm|text|json|html|raw|screenshot|tables (default markdown; screenshot returns base64 PNG in content; tables returns JSON array of extracted tables)"
           },
           "vertical": {
             "type": "string",
@@ -1119,6 +1148,10 @@
           "cookies": {
             "type": "string",
             "description": "raw Cookie header value, e.g. \"a=b; c=d\""
+          },
+          "session": {
+            "type": "string",
+            "description": "saved login session domain (refused unless MAGPIE_ALLOW_SESSIONS=1)"
           },
           "browser": {
             "type": "string",
@@ -1184,6 +1217,51 @@
           },
           "structured_data": {
             "description": "JSON-LD / OpenGraph / microdata the cleaner found (markdown-only runs)"
+          },
+          "tables": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "caption": {
+                  "type": "string"
+                },
+                "headers": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "rows": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": [
+                      "null",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "required": [
+                "caption",
+                "headers",
+                "rows"
+              ],
+              "additionalProperties": false
+            },
+            "description": "structured tables extracted from the page"
           },
           "extracted": {
             "type": "object",
@@ -1342,24 +1420,45 @@
         "properties": {
           "query": {
             "type": "string",
-            "description": "search query"
+            "description": "single search query (mutually exclusive with queries)"
+          },
+          "queries": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "multiple search queries to fan out and merge (mutually exclusive with query)"
           },
           "provider": {
             "type": "string",
-            "description": "brave, serper, serpapi, searxng, exa or duckduckgo (default duckduckgo; keyed backends need their key, searxng needs MAGPIE_SEARXNG_URL)"
+            "description": "brave, serper, serpapi, searxng, exa or duckduckgo (default duckduckgo; keyed backends need their key, searxng needs MAGPIE_SEARXNG_URL; mutually exclusive with engines)"
+          },
+          "engines": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "multiple search providers to fan out across: brave, serper, serpapi, searxng, exa, duckduckgo (mutually exclusive with provider)"
           },
           "limit": {
             "type": "integer",
-            "description": "max hits (default 10)"
+            "description": "max hits per query and provider (default 10, 1..100)"
+          },
+          "merge": {
+            "type": "string",
+            "description": "merge strategy for multi-query/multi-engine search: rrf (default) or interleave"
           },
           "scrape_top": {
             "type": "integer",
             "description": "scrape the first N hits through the pipeline; each hit then carries page"
           }
         },
-        "required": [
-          "query"
-        ],
         "additionalProperties": false
       },
       "SearchResponse": {
@@ -1367,6 +1466,15 @@
         "properties": {
           "query": {
             "type": "string"
+          },
+          "queries": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
           },
           "hits": {
             "type": [
@@ -1386,6 +1494,12 @@
                   "type": "string"
                 },
                 "snippet": {
+                  "type": "string"
+                },
+                "engine": {
+                  "type": "string"
+                },
+                "query": {
                   "type": "string"
                 },
                 "page": {
@@ -1439,10 +1553,36 @@
               "additionalProperties": false
             },
             "description": "hits in position order; page carries the scraped record when scrape_top reached it"
+          },
+          "capped": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "query": {
+                  "type": "string"
+                },
+                "engine": {
+                  "type": "string"
+                },
+                "count": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "query",
+                "engine",
+                "count"
+              ],
+              "additionalProperties": false
+            },
+            "description": "cells capped by a provider without pagination"
           }
         },
         "required": [
-          "query",
           "hits"
         ],
         "additionalProperties": false

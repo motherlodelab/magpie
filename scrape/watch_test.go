@@ -18,10 +18,10 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/motherlodelab/magpie/store"
-
+	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/scrape"
+	"github.com/motherlodelab/magpie/store"
 )
 
 // webhookSink records POST bodies; the answer status is atomically
@@ -481,5 +481,184 @@ func TestCheckForChange_RowIsWatch(t *testing.T) {
 	}
 	if n != 2 || len(listed) != 1 || listed[0].Command != "scrape" {
 		t.Errorf("rows = %d, listed = %+v; want 2 rows, only the scrape listed", n, listed)
+	}
+}
+
+// scopedWatchPage builds a quality-gate-clean page with churn regions
+// outside #price-box (header .timestamp and #ad-banner) plus a stable
+// #price-box whose price token can be flipped independently.
+func scopedWatchPage(ts, banner, price string) string {
+	return `<html><head><title>Scoped Watch</title></head><body>` +
+		`<article>` +
+		`<header><h2 class="timestamp">Updated ` + ts + `</h2></header>` +
+		`<blockquote id="ad-banner"><p>Featured promotion: ` + banner + ` across every participating warehouse this week.</p></blockquote>` +
+		`<section id="price-box"><h2>Pricing</h2><p>The price is ` + price + ` dollars today. ` +
+		strings.Repeat("Honest filler prose keeps the gate satisfied. ", 8) +
+		`</p></section>` +
+		`</article></body></html>`
+}
+
+// TestWatch_ScopedCheckIgnoresOutsideScope — US-T18-1: two versions
+// differing only in header .timestamp and #ad-banner trigger Changed==true
+// when unscoped, but Changed==false under Scope{Include: ["#price-box"]}
+// with baseline snapshots stored as source="watch". Vacuity guard: a
+// change inside #price-box DOES report Changed==true.
+func TestWatch_ScopedCheckIgnoresOutsideScope(t *testing.T) {
+	v1 := scopedWatchPage("10:00 UTC", "Spring Sale Alpha", "10")
+	v2 := scopedWatchPage("10:05 UTC", "Summer Sale Beta", "10")
+	v3 := scopedWatchPage("10:10 UTC", "Autumn Sale Gamma", "20")
+
+	// Unscoped: churn outside #price-box reports Changed == true.
+	unscopedDB := openScrapeDB(t)
+	unscopedWF := &watchFetcher{body: v1}
+	unscopedDeps := scrape.Deps{DB: unscopedDB, Fetcher: unscopedWF}
+	const targetURL = "https://shop.example.com/scoped"
+
+	res, err := scrape.CheckForChange(context.Background(), unscopedDeps, targetURL, scrape.Options{Render: "static"})
+	if err != nil || res.Changed {
+		t.Fatalf("unscoped baseline = (%+v, %v), want changed=false", res, err)
+	}
+	unscopedWF.set(v2)
+	res, err = scrape.CheckForChange(context.Background(), unscopedDeps, targetURL, scrape.Options{Render: "static"})
+	if err != nil {
+		t.Fatalf("unscoped v2: %v", err)
+	}
+	if !res.Changed || !strings.Contains(res.Diff, "10:05") || !strings.Contains(res.Diff, "Summer") {
+		t.Fatalf("unscoped check did not detect both header .timestamp and #ad-banner churn (vacuous fixture): changed=%v diff=%q", res.Changed, res.Diff)
+	}
+
+	// Scoped to #price-box: identical churn outside scope reports Changed == false,
+	// storing baseline snapshots with source = "watch".
+	scopedDB := openScrapeDB(t)
+	scopedWF := &watchFetcher{body: v1}
+	scopedDeps := scrape.Deps{DB: scopedDB, Fetcher: scopedWF}
+	scopedOpts := scrape.Options{
+		Render: "static",
+		Scope:  clean.Scope{Include: []string{"#price-box"}},
+	}
+
+	baseRes, err := scrape.CheckForChange(context.Background(), scopedDeps, targetURL, scopedOpts)
+	if err != nil || baseRes.Changed {
+		t.Fatalf("scoped baseline = (%+v, %v), want changed=false", baseRes, err)
+	}
+	snap, ok, err := scopedDB.LatestWatchSnapshot(targetURL)
+	if err != nil || !ok {
+		t.Fatalf("LatestWatchSnapshot after baseline = (%+v, %v, %v), want stored row", snap, ok, err)
+	}
+	if snap.Source != "watch" {
+		t.Errorf("baseline snapshot source = %q, want %q", snap.Source, "watch")
+	}
+
+	scopedWF.set(v2)
+	res, err = scrape.CheckForChange(context.Background(), scopedDeps, targetURL, scopedOpts)
+	if err != nil {
+		t.Fatalf("scoped v2: %v", err)
+	}
+	if res.Changed {
+		t.Errorf("scoped check reported change for outside-scope churn: diff=%q", res.Diff)
+	}
+
+	// Vacuity guard: a change inside #price-box MUST report Changed == true.
+	scopedWF.set(v3)
+	res, err = scrape.CheckForChange(context.Background(), scopedDeps, targetURL, scopedOpts)
+	if err != nil {
+		t.Fatalf("scoped v3: %v", err)
+	}
+	if !res.Changed || !strings.Contains(res.Diff, "+ 20") {
+		t.Errorf("scoped change inside #price-box = changed %v diff %q, want changed=true with + 20", res.Changed, res.Diff)
+	}
+}
+
+// TestWatch_ScopedFirstCheckAfterUnscopedIsChange — US-T18-1 (D-I):
+// Pinned, documented contract from README.md:
+// "The first scoped check on an existing watch reads as a change because
+// the content hash now covers a narrower markdown snapshot."
+func TestWatch_ScopedFirstCheckAfterUnscopedIsChange(t *testing.T) {
+	db := openScrapeDB(t)
+	page := scopedWatchPage("10:00 UTC", "Spring Sale Alpha", "10")
+	wf := &watchFetcher{body: page}
+	deps := scrape.Deps{DB: db, Fetcher: wf}
+	const targetURL = "https://shop.example.com/scoped-transition"
+
+	// Existing unscoped baseline.
+	res, err := scrape.CheckForChange(context.Background(), deps, targetURL, scrape.Options{Render: "static"})
+	if err != nil || res.Changed {
+		t.Fatalf("unscoped baseline = (%+v, %v), want changed=false", res, err)
+	}
+
+	// First scoped check against the exact same HTML reads as a change.
+	scopedOpts := scrape.Options{
+		Render: "static",
+		Scope:  clean.Scope{Include: []string{"#price-box"}},
+	}
+	res, err = scrape.CheckForChange(context.Background(), deps, targetURL, scopedOpts)
+	if err != nil {
+		t.Fatalf("first scoped check: %v", err)
+	}
+	if !res.Changed || res.OldHash == res.NewHash {
+		t.Fatalf("first scoped check after unscoped baseline = changed %v old=%s new=%s, want changed=true with distinct hash", res.Changed, res.OldHash, res.NewHash)
+	}
+
+	// Subsequent scoped check on the same HTML is now silent.
+	res, err = scrape.CheckForChange(context.Background(), deps, targetURL, scopedOpts)
+	if err != nil {
+		t.Fatalf("second scoped check: %v", err)
+	}
+	if res.Changed {
+		t.Errorf("second scoped check on unchanged page reported changed=true: diff=%q", res.Diff)
+	}
+}
+
+func TestWatch_OncePersistsDeliveryRow(t *testing.T) {
+	cases := []struct {
+		name       string
+		statusCode int32
+		wantStatus string
+		wantPrefix string
+	}{
+		{"delivered 200", 200, store.DeliveryDelivered, "sent"},
+		{"retryable 500", 500, store.DeliveryPending, "failed:"},
+		{"non-retryable 400", 400, store.DeliveryDead, "failed:"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openScrapeDB(t)
+			wf := &watchFetcher{body: pricePage("10")}
+			sink := newWebhookSink(t)
+			atomic.StoreInt32(&sink.status, tc.statusCode)
+			deps := scrape.Deps{DB: db, Fetcher: wf}
+			rawURL := "https://shop.example.com/persist"
+
+			if _, err := scrape.CheckForChange(context.Background(), deps, rawURL, scrape.Options{Render: "static", Webhook: sink.srv.URL}); err != nil {
+				t.Fatalf("baseline: %v", err)
+			}
+			wf.set(pricePage("20"))
+			res, err := scrape.CheckForChange(context.Background(), deps, rawURL, scrape.Options{Render: "static", Webhook: sink.srv.URL})
+			if err != nil {
+				t.Fatalf("change: %v", err)
+			}
+			if !strings.HasPrefix(res.WebhookStatus, tc.wantPrefix) {
+				t.Errorf("WebhookStatus = %q, want prefix %q", res.WebhookStatus, tc.wantPrefix)
+			}
+
+			rows, err := db.ListDeliveries("", "", 10)
+			if err != nil {
+				t.Fatalf("ListDeliveries: %v", err)
+			}
+			if len(rows) != 1 {
+				t.Fatalf("webhook_deliveries rows = %d, want 1", len(rows))
+			}
+			row := rows[0]
+			wantMsgID := "msg_" + res.NewHash[:24]
+			if row.MsgID != wantMsgID {
+				t.Errorf("msg_id = %q, want %q", row.MsgID, wantMsgID)
+			}
+			if row.Status != tc.wantStatus {
+				t.Errorf("status = %q, want %q", row.Status, tc.wantStatus)
+			}
+			if row.Endpoint != sink.srv.URL || row.Event != "watch.changed" || row.Attempts != 1 || row.HTTPCode != int(tc.statusCode) {
+				t.Errorf("row = %+v, want endpoint=%s event=watch.changed attempts=1 http_code=%d", row, sink.srv.URL, tc.statusCode)
+			}
+		})
 	}
 }

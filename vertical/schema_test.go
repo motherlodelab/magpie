@@ -70,6 +70,10 @@ var schemaCases = map[string][]schemaCase{
 			"api.stackexchange.com/2.3/questions/123456?": "stackoverflow.json",
 			"api.stackexchange.com/2.3/questions/123456/": "stackoverflow-answers.json",
 		}, nil},
+		{"math stackexchange", "https://math.stackexchange.com/questions/123456/x", map[string]string{
+			"api.stackexchange.com/2.3/questions/123456?site=math": "stackoverflow.json",
+			"api.stackexchange.com/2.3/questions/123456/answers":   "stackoverflow-answers.json",
+		}, nil},
 	},
 	"reddit": {
 		{"permalink thread (.json)", "https://www.reddit.com/r/demo/comments/abc123/x/", map[string]string{".json$": "reddit-thread.json"}, nil},
@@ -87,7 +91,10 @@ var schemaCases = map[string][]schemaCase{
 		{"product json-ld", "https://shop.example/widget", map[string]string{"shop.example": "product-jsonld.html"}, nil},
 	},
 	"amazon_product": {
-		{"buy-box dom", "https://www.amazon.com/dp/B08N5WRWNW", map[string]string{"amazon.com/dp/": "amazon-product.html"}, nil},
+		{"buy-box dom (.com)", "https://www.amazon.com/dp/B08N5WRWNW", map[string]string{"amazon.com/dp/": "amazon-product.html"}, nil},
+		{"buy-box dom (.co.uk)", "https://www.amazon.co.uk/dp/B08N5WRWNW", map[string]string{"amazon.co.uk/dp/": "amazon-product-uk.html"}, nil},
+		{"buy-box dom (.de)", "https://www.amazon.de/dp/B08N5WRWNW", map[string]string{"amazon.de/dp/": "amazon-product-de.html"}, nil},
+		{"buy-box dom (.co.jp)", "https://www.amazon.co.jp/dp/B08N5WRWNW", map[string]string{"amazon.co.jp/dp/": "amazon-product-jp.html"}, nil},
 	},
 	"ebay_item": {
 		{"json-ld", "https://www.ebay.com/itm/1234567890", map[string]string{"ebay.com/itm/": "ebay-item.html"}, nil},
@@ -139,6 +146,12 @@ var schemaCases = map[string][]schemaCase{
 			"youtube.com/oembed": string(mustFixture("youtube-oembed.json")),
 		}},
 	},
+	"wikipedia": {
+		{"article infobox", "https://en.wikipedia.org/wiki/Go_(programming_language)", map[string]string{"en.wikipedia.org/wiki/": "wikipedia.html"}, nil},
+	},
+	"pubmed": {
+		{"efetch xml", "https://pubmed.ncbi.nlm.nih.gov/33301246/", map[string]string{"eutils.ncbi.nlm.nih.gov": "pubmed.xml"}, nil},
+	},
 }
 
 // registeredNames returns vertical.List() names in registry order.
@@ -148,8 +161,8 @@ func registeredNames(t *testing.T) []string {
 	for _, info := range vertical.List() {
 		names = append(names, info.Name)
 	}
-	if len(names) != 27 {
-		t.Fatalf("vertical.List() = %d extractors (%v), want the 27 this contract was written against", len(names), names)
+	if len(names) != 29 {
+		t.Fatalf("vertical.List() = %d extractors (%v), want the 29 this contract was written against", len(names), names)
 	}
 	return names
 }

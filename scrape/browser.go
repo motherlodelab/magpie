@@ -93,7 +93,7 @@ func fetchBrowser(ctx context.Context, rawURL string, o Options) (*fetch.FetchRe
 func browserRequest(rawURL string, o Options) fetch.FetchRequest {
 	return fetch.FetchRequest{
 		URL: rawURL, Lang: o.Lang, CaptureXHR: o.CaptureXHR, SuggestAPI: o.SuggestAPI,
-		Headers: o.Headers, Cookies: o.Cookies,
+		Headers: o.Headers, Cookies: o.Cookies, Session: o.loadedSession,
 		BlockAssets: o.BlockAssets, FullPage: o.FullPage, Timeout: o.Timeout,
 	}
 }

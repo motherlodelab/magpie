@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,7 +10,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -95,6 +99,8 @@ func TestResearchCmd_Validation(t *testing.T) {
 		{"bad date", []string{"--from", "2026-13-01"}, false, true, 2, "--from"},
 		{"from after to", []string{"--from", "2026-02-01", "--to", "2026-01-01"}, false, true, 2, "sources.from"},
 		{"unknown search backend", []string{"--search-provider", "bing"}, false, true, 2, "search"},
+		{"unknown export format", []string{"--export", "rtf"}, false, true, 2, "rtf"},
+		{"export and json conflict", []string{"--export", "md", "--json"}, false, true, 2, "--export"},
 		{"no --yes without a terminal", nil, true, true, 2, "--yes is required"},
 		{"missing key", nil, false, false, 7, "missing API key"},
 	} {
@@ -190,6 +196,103 @@ func TestResearchCmd_Happy(t *testing.T) {
 	}
 }
 
+func TestResearchCmd_MatrixAndExport(t *testing.T) {
+	testEnv(t, "cache.db")
+	const quote = "The alpha index rose 12 percent in 2025"
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, researchPage(t, quote+" across all surveyed regions, the annual report found.")) //nolint:errcheck // test server
+	}))
+	t.Cleanup(site.Close)
+	searx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"results":[{"title":"a","url":"%s/alpha","content":""}]}`, site.URL) //nolint:errcheck // test server
+	}))
+	t.Cleanup(searx.Close)
+	t.Setenv("MAGPIE_SEARXNG_URL", searx.URL)
+	t.Setenv("MAGPIE_OPENAI_API_KEY", "test-key")
+
+	newTaskProvider(t, func(task, body string) string {
+		switch task {
+		case "plan":
+			return `{"brief":"Compare options.","angles":[{"question":"How did alpha move?","queries":["alpha index"]}]}`
+		case "extract":
+			return `{"facts":[{"claim":"The alpha index rose 12% in 2025.","quote":"` + quote + `","published":"2025-12-01","confidence":0.9,"pivotal":false,"counter_query":""}],"gaps":[],"stance":"none"}`
+		case "judge":
+			id := regexp.MustCompile(`(f\d+) \| `).FindStringSubmatch(body)
+			return `{"verdicts":[{"id":"` + id[1] + `","verdict":"supported","claim":"","reason":"stated"}]}`
+		case "replan":
+			return `{"done":true,"reason":"answered","angles":[]}`
+		case "write":
+			id := regexp.MustCompile(`\[(f\d+)\] verified`).FindStringSubmatch(body)
+			return "Alpha rose 12% [" + id[1] + "]."
+		case "matrix":
+			id := regexp.MustCompile(`\[(f\d+)\] verified`).FindStringSubmatch(body)
+			return `{"rows":[{"option":"Alpha","cells":[{"column":"Growth","text":"12% in 2025","facts":["` + id[1] + `"]},{"column":"Pricing","text":"","facts":[]}]}]}`
+		}
+		return "{}"
+	})
+
+	dir := t.TempDir()
+	risPath := filepath.Join(dir, "report.ris")
+	_, stderr, err := runRoot(t, "research", "--yes", "--effort", "quick",
+		"--search-provider", "searxng", "--provider", "openai", "--model", "gpt-4o-mini",
+		"--matrix", "Growth", "--matrix", "Pricing",
+		"--export", "ris", "--out", risPath,
+		"Compare Alpha options")
+	if err != nil {
+		t.Fatalf("research --export ris: %v\nstderr:\n%s", err, stderr)
+	}
+	risBytes, err := os.ReadFile(risPath)
+	if err != nil {
+		t.Fatalf("read ris: %v", err)
+	}
+	if s := string(risBytes); !strings.Contains(s, "TY  - ELEC") || !strings.Contains(s, "ER  - ") || !strings.Contains(s, site.URL+"/alpha") {
+		t.Errorf("ris output unexpected:\n%s", s)
+	}
+
+	docxPath := filepath.Join(dir, "report.docx")
+	_, stderr, err = runRoot(t, "research", "--yes", "--effort", "quick",
+		"--search-provider", "searxng", "--provider", "openai", "--model", "gpt-4o-mini",
+		"--matrix", "Growth,Pricing",
+		"--export", "docx", "--out", docxPath,
+		"Compare Alpha options")
+	if err != nil {
+		t.Fatalf("research --export docx: %v\nstderr:\n%s", err, stderr)
+	}
+	docxBytes, err := os.ReadFile(docxPath)
+	if err != nil {
+		t.Fatalf("read docx: %v", err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(docxBytes), int64(len(docxBytes)))
+	if err != nil {
+		t.Fatalf("open docx zip: %v", err)
+	}
+	foundDoc := false
+	for _, f := range zr.File {
+		if f.Name == "word/document.xml" {
+			foundDoc = true
+		}
+	}
+	if !foundDoc {
+		t.Errorf("docx missing word/document.xml")
+	}
+
+	stdout, stderr, err := runRoot(t, "research", "--yes", "--json", "--effort", "quick",
+		"--search-provider", "searxng", "--provider", "openai", "--model", "gpt-4o-mini",
+		"--matrix", "Growth,Pricing",
+		"Compare Alpha options")
+	if err != nil {
+		t.Fatalf("research --matrix --json: %v\nstderr:\n%s", err, stderr)
+	}
+	var rep research.Report
+	if err := json.Unmarshal([]byte(stdout), &rep); err != nil {
+		t.Fatalf("unmarshal Report: %v\n%s", err, stdout)
+	}
+	if rep.Matrix == nil || !slices.Equal(rep.Matrix.Columns, []string{"Growth", "Pricing"}) {
+		t.Errorf("Matrix = %+v, want columns [Growth Pricing]", rep.Matrix)
+	}
+}
+
 // TestApprovePlan: a Ctrl-C while the plan was drafted or at the prompt
 // declines it; --yes or "y" runs it (review of #60: the prompt must not
 // turn a Ctrl-C into write-now).
@@ -237,4 +340,100 @@ func TestApprovePlan(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestResearchCmd_CorpusAndFromRun(t *testing.T) {
+	t.Run("missing corpus-dir exits 2", func(t *testing.T) {
+		testEnv(t, "cache.db")
+		tp := newTaskProvider(t, func(string, string) string { return "{}" })
+		t.Setenv("MAGPIE_OPENAI_API_KEY", "test-key")
+		missing := filepath.Join(t.TempDir(), "nope")
+		_, _, err := runRoot(t, "research", "--yes", "--provider", "openai", "--search-provider", "duckduckgo",
+			"--corpus-dir", missing, "what changed?")
+		if got := codeOf(err); got != 2 || err == nil || !strings.Contains(err.Error(), "corpus") {
+			t.Errorf("exit %d (%v), want 2 naming corpus", got, err)
+		}
+		if len(tp.calls()) != 0 {
+			t.Errorf("made %d model requests on bad --corpus-dir", len(tp.calls()))
+		}
+	})
+
+	t.Run("unknown from-run errors naming id", func(t *testing.T) {
+		testEnv(t, "cache.db")
+		tp := newTaskProvider(t, func(string, string) string { return "{}" })
+		t.Setenv("MAGPIE_OPENAI_API_KEY", "test-key")
+		_, _, err := runRoot(t, "research", "--yes", "--provider", "openai", "--search-provider", "duckduckgo",
+			"--from-run", "ghost-run-99", "what changed?")
+		if err == nil || !strings.Contains(err.Error(), "ghost-run-99") {
+			t.Errorf("err = %v, want error naming ghost-run-99", err)
+		}
+		if len(tp.calls()) != 0 {
+			t.Errorf("made %d model requests on unknown --from-run", len(tp.calls()))
+		}
+	})
+
+	t.Run("repeatable corpus-dir grounds report", func(t *testing.T) {
+		testEnv(t, "cache.db")
+		dirA := t.TempDir()
+		dirB := t.TempDir()
+		const quote = "Local CLI corpus recorded 31 percent throughput growth"
+		if err := os.WriteFile(filepath.Join(dirA, "a.md"), []byte("# Notes A\n\n"+quote+" in 2025.\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dirB, "b.md"), []byte("# Notes B\n\nSupplementary benchmark notes.\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		badZip := filepath.Join(dirB, "extra.zip")
+		if err := os.WriteFile(badZip, []byte("PK\x03\x04not-a-doc"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		searx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"results":[]}`) //nolint:errcheck // test server
+		}))
+		t.Cleanup(searx.Close)
+		t.Setenv("MAGPIE_SEARXNG_URL", searx.URL)
+
+		newTaskProvider(t, func(task, body string) string {
+			switch task {
+			case "plan":
+				return `{"brief":"Review throughput growth.","angles":[{"question":"What throughput growth was recorded?","queries":["throughput growth"]}]}`
+			case "extract":
+				if strings.Contains(body, quote) {
+					return `{"facts":[{"claim":"Throughput grew 31% in 2025.","quote":"` + quote + `","published":"","confidence":0.9,"pivotal":false,"counter_query":""}],"gaps":[],"stance":"none"}`
+				}
+				return `{"facts":[],"gaps":[],"stance":"none"}`
+			case "judge":
+				id := regexp.MustCompile(`(f\d+) \| `).FindStringSubmatch(body)
+				return `{"verdicts":[{"id":"` + id[1] + `","verdict":"supported","claim":"","reason":"stated"}]}`
+			case "replan":
+				return `{"done":true,"reason":"answered","angles":[]}`
+			case "write":
+				id := regexp.MustCompile(`\[(f\d+)\] verified`).FindStringSubmatch(body)
+				return "Throughput grew 31% [" + id[1] + "]."
+			}
+			return "{}"
+		})
+		t.Setenv("MAGPIE_OPENAI_API_KEY", "test-key")
+
+		stdout, stderr, err := runRoot(t, "research", "--yes", "--json", "--search-provider", "searxng", "--effort", "quick",
+			"--provider", "openai", "--model", "gpt-4o-mini",
+			"--corpus-dir", dirA, "--corpus-dir", dirB, "What throughput growth was recorded?")
+		if err != nil {
+			t.Fatalf("research --corpus-dir: %v\nstderr:\n%s", err, stderr)
+		}
+		var rep research.Report
+		if err := json.Unmarshal([]byte(stdout), &rep); err != nil {
+			t.Fatalf("unmarshal report: %v\n%s", err, stdout)
+		}
+		if rep.Status != "done" || rep.Plan.Local != 2 {
+			t.Errorf("status=%q local=%d, want done / 2", rep.Status, rep.Plan.Local)
+		}
+		if !strings.Contains(rep.Markdown, "file://") {
+			t.Errorf("report missing file:// citation:\n%s", rep.Markdown)
+		}
+		if !slices.Contains(rep.UnreadableLocal, badZip) {
+			t.Errorf("UnreadableLocal = %v, want %q", rep.UnreadableLocal, badZip)
+		}
+	})
 }

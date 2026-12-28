@@ -35,7 +35,7 @@ func newCrawlCmd() *cobra.Command {
 	var include, exclude []string
 	var allowSubdomains, noSitemap, sitemapOnly, autoThrottle bool
 	var browser, lang string
-	var verticalName, cookies, asProfile, cdpURL, render string
+	var verticalName, cookies, asProfile, sessionDomain, cdpURL, render string
 	var headers []string
 	var actionLines []string
 	var actionsFile string
@@ -87,7 +87,7 @@ func newCrawlCmd() *cobra.Command {
 				AllowSubdomains: allowSubdomains, NoSitemap: noSitemap, Browser: browser,
 				Lang: lang, Corpus: corpus, SitemapOnly: sitemapOnly, AutoThrottle: autoThrottle,
 				Chunk: chunk, ChunkTokens: chunkTokens, ChunkOverlap: chunkOverlap,
-				Vertical: verticalName, Cookies: cookies, Headers: headers, AsProfile: asProfile, CDP: cdpURL, Render: render,
+				Vertical: verticalName, Cookies: cookies, Headers: headers, AsProfile: asProfile, Session: sessionDomain, CDP: cdpURL, Render: render,
 				Actions: actionLines, ActionsFile: actionsFile,
 			})
 		},
@@ -118,6 +118,7 @@ func newCrawlCmd() *cobra.Command {
 	cmd.Flags().StringVar(&cookies, "cookies", "", "raw Cookie header value, e.g. \"a=b; c=d\"")
 	cmd.Flags().StringSliceVar(&headers, "header", nil, "raw request header, repeatable: \"Name: value\" (no control characters; wins over profile defaults)")
 	cmd.Flags().StringVar(&asProfile, "as", "", "use a saved credential profile (magpie profile save); explicit --cookies/--header win field-by-field")
+	cmd.Flags().StringVar(&sessionDomain, "session", "", "use a saved login session domain (see `magpie session ls`); host-scoped, explicit --cookies wins")
 	cmd.Flags().StringVar(&cdpURL, "cdp-url", "", "remote browser CDP endpoint (ws://, wss://, http(s)://); overrides MAGPIE_CDP_URL — never launches a local browser")
 	cmd.Flags().StringSliceVar(&actionLines, "action", nil, "browser action line, repeatable: "+fetch.ActionVerbsHelp)
 	cmd.Flags().StringVar(&actionsFile, "actions", "", "action file: one action per line, # comments, rest-of-line args need no quoting")
@@ -168,6 +169,7 @@ type crawlCLIOptions struct {
 	Cookies     string
 	Headers     []string
 	AsProfile   string
+	Session     string
 	CDP         string
 	Render      string
 	Actions     []string
@@ -395,6 +397,11 @@ func validateCrawl(o crawlCLIOptions) (crawlInputs, error) {
 		if err := preflightProviderAuth(provider, key); err != nil {
 			return in, err
 		}
+		if strings.EqualFold(provider, "ollama") {
+			if _, err := scrape.ResolveOllamaHost(cfg.OllamaHost); err != nil {
+				return in, err
+			}
+		}
 	}
 	if o.ExporterCmd != "" {
 		cfg.ExporterCmd = o.ExporterCmd
@@ -429,7 +436,7 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 	var ex extract.Extractor
 	var propose selector.ProposeFunc
 	if !keyless {
-		ex, propose, err = wireExtractor(provider, key, model, sch, db, runID, cfg.MaxCost)
+		ex, propose, err = wireExtractor(provider, key, model, sch, db, runID, cfg.MaxCost, cfg.OllamaHost)
 		if err != nil {
 			return err
 		}
@@ -465,7 +472,7 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 		Resume: resuming, ResumeID: o.Resume, IgnoreRobots: o.IgnoreRobots,
 		Browser: o.Browser, Lang: o.Lang, Corpus: o.Corpus,
 		Chunk: o.Chunk, ChunkTokens: o.ChunkTokens, ChunkOverlap: o.ChunkOverlap,
-		Vertical: o.Vertical, Cookies: cookies, Headers: headers, CDP: o.CDP, Render: o.Render, Actions: actions,
+		Vertical: o.Vertical, Cookies: cookies, Session: o.Session, Headers: headers, CDP: o.CDP, Render: o.Render, Actions: actions,
 		Provider: provider, Model: model, MaxCost: cfg.MaxCost,
 		DB: db, Extractor: ex, Propose: propose, OnRecord: onRecord,
 	})
@@ -496,8 +503,8 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 // wireExtractor builds the per-run LLM extractor and the selector-proposal
 // step (synthesis) — one cohesive unit: both exist only in extracted mode,
 // and corpus mode passes nil/nil all the way to crawl.Run.
-func wireExtractor(provider, key, model string, sch *extract.Schema, db *store.DB, runID string, maxCost float64) (extract.Extractor, selector.ProposeFunc, error) {
-	ex, err := newExtractor(provider, key, model, sch, db, runID)
+func wireExtractor(provider, key, model string, sch *extract.Schema, db *store.DB, runID string, maxCost float64, ollamaHost string) (extract.Extractor, selector.ProposeFunc, error) {
+	ex, err := newExtractor(provider, key, model, sch, db, runID, ollamaHost)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -517,7 +524,7 @@ func wireExtractor(provider, key, model string, sch *extract.Schema, db *store.D
 		if merr != nil {
 			return nil, merr
 		}
-		pex, err := newExtractor(provider, key, model, asch, db, runID)
+		pex, err := newExtractor(provider, key, model, asch, db, runID, ollamaHost)
 		if err != nil {
 			return nil, err
 		}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/motherlodelab/magpie/clean"
@@ -93,7 +94,12 @@ func runExtract(ctx context.Context, o extractOptions) error {
 
 	var cleaned clean.CleanedPage
 	if o.ContentType == "html" {
-		cleaned, err = clean.Clean(ctx, clean.RawPage{HTML: input})
+		raw := clean.RawPage{HTML: input}
+		if o.File != "" {
+			raw.URL = o.File
+			raw.ContentType = localFileContentType(o.File)
+		}
+		cleaned, err = clean.Clean(ctx, raw)
 		if err != nil {
 			return err
 		}
@@ -117,6 +123,11 @@ func runExtract(ctx context.Context, o extractOptions) error {
 	if err := preflightProviderAuth(provider, key); err != nil {
 		return err
 	}
+	if strings.EqualFold(provider, "ollama") {
+		if _, err := scrape.ResolveOllamaHost(cfg.OllamaHost); err != nil {
+			return err
+		}
+	}
 
 	db, err := openCmdDB(cfg)
 	if err != nil {
@@ -137,7 +148,7 @@ func runExtract(ctx context.Context, o extractOptions) error {
 		return runExtractPrompt(ctx, db, runID, cfg, o, provider, model, cleaned)
 	}
 
-	ex, err := newExtractor(provider, key, model, sch, db, runID)
+	ex, err := newExtractor(provider, key, model, sch, db, runID, cfg.OllamaHost)
 	if err != nil {
 		return err
 	}
@@ -187,4 +198,27 @@ func runExtractPrompt(ctx context.Context, db *store.DB, runID string, cfg confi
 	}
 	finish(1, 0, "finished")
 	return writeOut(o.Out, pr.Text)
+}
+
+// localFileContentType maps local document file extensions to MIME types so
+// clean.Clean routes CSV/XML/OOXML/PDF files without relying on /etc/mime.types.
+func localFileContentType(path string) string {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".csv":
+		return "text/csv"
+	case ".xml":
+		return "application/xml"
+	case ".rss":
+		return "application/rss+xml"
+	case ".atom":
+		return "application/atom+xml"
+	case ".docx":
+		return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	case ".xlsx":
+		return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	case ".pdf":
+		return "application/pdf"
+	default:
+		return ""
+	}
 }

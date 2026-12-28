@@ -15,13 +15,16 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
 	magpiemcp "github.com/motherlodelab/magpie/mcp"
 	"github.com/motherlodelab/magpie/scrape"
 	"github.com/motherlodelab/magpie/selector"
+	"github.com/motherlodelab/magpie/session"
 	"github.com/motherlodelab/magpie/store"
 	"github.com/motherlodelab/magpie/vertical"
+	"github.com/zalando/go-keyring"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -167,7 +170,7 @@ func TestToolCatalog(t *testing.T) {
 		got = append(got, tl.Name)
 	}
 	want := []string{"scrape_url", "crawl_site", "extract_structured", "get_cached_selectors",
-		"batch", "map", "summarize", "diff", "brand", "list_extractors", "vertical_scrape", "search", "research", "probe_url", "get_vertical_schema"}
+		"batch", "map", "summarize", "diff", "brand", "list_extractors", "vertical_scrape", "search", "research", "probe_url", "get_vertical_schema", "archive_search"}
 	if len(got) != len(want) {
 		t.Fatalf("tool count = %d (%v), want %d", len(got), got, len(want))
 	}
@@ -184,7 +187,9 @@ func TestToolCatalog(t *testing.T) {
 
 // TestMCPServer_ToolCount is the ONE place the tool count is asserted;
 // the lane that lands a tool updates it (14 after probe_url, 15 after
-// F-06's get_vertical_schema — now 15).
+// F-06's get_vertical_schema, 16 after F-42a's archive_search — now 16).
+// Also locks README.md's MCP section and skill/SKILL.md to the same number
+// so docs never drift behind the server (US-T17-4).
 func TestMCPServer_ToolCount(t *testing.T) {
 	db := openMCPDB(t)
 	cs := dialInMemory(t, testMCPServer(t, db, &fakeExtractor{}), nil)
@@ -192,12 +197,91 @@ func TestMCPServer_ToolCount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	if len(tools.Tools) != 15 {
+	if len(tools.Tools) != 16 {
 		var names []string
 		for _, tl := range tools.Tools {
 			names = append(names, tl.Name)
 		}
-		t.Errorf("tool count = %d (%v), want 15", len(tools.Tools), names)
+		t.Errorf("tool count = %d (%v), want 16", len(tools.Tools), names)
+	}
+	readmeRaw, err := os.ReadFile(filepath.Join("..", "README.md"))
+	if err != nil {
+		t.Fatalf("read README.md: %v", err)
+	}
+	readme := string(readmeRaw)
+	_, mcpSec, ok := strings.Cut(readme, "## MCP server")
+	if !ok {
+		t.Fatal("README.md missing '## MCP server' section")
+	}
+	if !strings.Contains(mcpSec, "16") || !strings.Contains(mcpSec, "archive_search") {
+		t.Errorf("README.md MCP section must mention 16 tools and archive_search")
+	}
+	skillRaw, err := os.ReadFile(filepath.Join("..", "skill", "SKILL.md"))
+	if err != nil {
+		t.Fatalf("read skill/SKILL.md: %v", err)
+	}
+	skill := string(skillRaw)
+	if !strings.Contains(skill, "16") || !strings.Contains(skill, "archive_search") {
+		t.Errorf("skill/SKILL.md must mention 16 tools and archive_search")
+	}
+}
+
+func TestArchiveSearch_Tool(t *testing.T) {
+	db := openMCPDB(t)
+	if _, err := db.PutSnapshot("https://mcp.test/page", "h1", "# Espresso\n\nPrice drop on beans.", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.BeginRun("run-mcp", "crawl"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.InsertRecord("run-mcp", "https://mcp.test/item", `{"Title":"Price Drop Bean","Price":14}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.BeginRun("res-mcp", "research"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutResearchRun(store.ResearchRun{RunID: "res-mcp", Question: "Bean prices", Plan: "{}", Options: "{}"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.FinishResearchRun("res-mcp", "done", "# Report\n\nConfirmed price drop on coffee beans."); err != nil {
+		t.Fatal(err)
+	}
+
+	cs := dialInMemory(t, testMCPServer(t, db, &fakeExtractor{}), nil)
+
+	// Unfiltered search returns all 3 hits as JSON text.
+	out := decodeOut(t, callTool(t, cs, "archive_search", map[string]any{"q": "price drop"}, ""))
+	hits, ok := out["hits"].([]any)
+	if !ok || len(hits) != 3 {
+		t.Fatalf("archive_search hits = %#v, want 3 hits", out["hits"])
+	}
+
+	// Filtered search with stringy limit ("5") proves widenedTool + FlexInt.
+	filtered := decodeOut(t, callTool(t, cs, "archive_search", map[string]any{
+		"q":      "price drop",
+		"kind":   "record",
+		"run_id": "run-mcp",
+		"limit":  "5",
+	}, ""))
+	fhits, ok := filtered["hits"].([]any)
+	if !ok || len(fhits) != 1 {
+		t.Fatalf("filtered archive_search hits = %#v, want 1 hit", filtered["hits"])
+	}
+	first := fhits[0].(map[string]any)
+	if first["kind"] != "record" || first["run_id"] != "run-mcp" {
+		t.Errorf("first hit = %#v, want kind=record run_id=run-mcp", first)
+	}
+
+	// Empty query returns tool error.
+	res, err := cs.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "archive_search",
+		Arguments: map[string]any{"q": "   "},
+	})
+	if err != nil {
+		t.Fatalf("CallTool transport err: %v", err)
+	}
+	if !res.IsError {
+		t.Errorf("empty query expected IsError=true, got %+v", res)
 	}
 }
 
@@ -652,8 +736,8 @@ func TestVertical_MCP(t *testing.T) {
 
 	list := decodeOut(t, callTool(t, cs, "list_extractors", map[string]any{}, ""))
 	exs, ok := list["extractors"].([]any)
-	if !ok || len(exs) != 27 {
-		t.Fatalf("extractors = %#v, want exactly 27 (10 pre-H + 5 Phase H + upwork_job + 5 Phase V + 6 Phase W)", list["extractors"])
+	if !ok || len(exs) != 29 {
+		t.Fatalf("extractors = %#v, want exactly 29 (10 pre-H + 5 Phase H + upwork_job + 5 Phase V + 6 Phase W + 2 H2 F-14)", list["extractors"])
 	}
 	names := map[string]bool{}
 	for _, e := range exs {
@@ -1123,7 +1207,7 @@ func TestMCP_PageFormatUnion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"html", "raw", "screenshot"} {
+	for _, want := range []string{"html", "raw", "screenshot", "tables"} {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("content %s missing %q", raw, want)
 		}
@@ -1158,6 +1242,91 @@ func TestMCP_SearchZeroKeyProviderSmoke(t *testing.T) {
 	}
 	if !strings.Contains(s, "refused") && !strings.Contains(s, "connect") {
 		t.Errorf("error %s should be a dial failure", s)
+	}
+}
+
+// TestSearch_Multi verifies the MCP search tool's multi-query/multi-engine
+// fan-out alongside byte-identical singular behavior.
+func TestSearch_Multi(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body string
+		switch r.URL.Query().Get("q") {
+		case "q1":
+			body = `{"results":[{"title":"Only Q1","url":"https://example.com/q1","content":"c1"},{"title":"Shared","url":"https://example.com/shared?utm_source=x","content":"cs"}]}`
+		case "q2":
+			body = `{"results":[{"title":"Shared","url":"https://example.com/shared","content":"cs"},{"title":"Only Q2","url":"https://example.com/q2","content":"c2"}]}`
+		default:
+			body = `{"results":[]}`
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Errorf("write: %v", err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("MAGPIE_SEARXNG_URL", srv.URL)
+
+	db := openMCPDB(t)
+	cs := dialInMemory(t, magpiemcp.NewServer(agentDeps(db, &fakeExtractor{}, nil, &fakeAgentFetcher{})), nil)
+
+	// Singular call keeps today's response shape (no engine/query tags on hits).
+	single := callTool(t, cs, "search", map[string]any{"query": "q1", "provider": "searxng", "limit": 5}, "")
+	if single.IsError {
+		t.Fatalf("singular search failed: %v", single.Content)
+	}
+	var singleOut map[string]any
+	if err := json.Unmarshal([]byte(single.Content[0].(*sdk.TextContent).Text), &singleOut); err != nil {
+		t.Fatalf("unmarshal singular: %v", err)
+	}
+	if singleOut["query"] != "q1" {
+		t.Errorf("singular query = %v, want q1", singleOut["query"])
+	}
+	if _, hasQueries := singleOut["queries"]; hasQueries {
+		t.Errorf("singular output should omit queries: %v", singleOut)
+	}
+	singleHits := singleOut["hits"].([]any)
+	if len(singleHits) != 2 {
+		t.Fatalf("singular hits = %d, want 2", len(singleHits))
+	}
+	firstSingle := singleHits[0].(map[string]any)
+	if _, hasEngine := firstSingle["engine"]; hasEngine {
+		t.Errorf("singular hit should omit engine: %v", firstSingle)
+	}
+
+	// Multi-query call fans out, deduplicates, ranks Shared #1 via RRF, and tags engine/query.
+	multi := callTool(t, cs, "search", map[string]any{
+		"queries": []string{"q1", "q2"},
+		"engines": []string{"searxng"},
+		"merge":   "rrf",
+		"limit":   "10", // widened stringy int
+	}, "")
+	if multi.IsError {
+		t.Fatalf("multi search failed: %v", multi.Content)
+	}
+	var multiOut magpiemcp.SearchOut
+	if err := json.Unmarshal([]byte(multi.Content[0].(*sdk.TextContent).Text), &multiOut); err != nil {
+		t.Fatalf("unmarshal multi: %v", err)
+	}
+	if len(multiOut.Hits) != 3 {
+		t.Fatalf("multi hits = %d (%+v), want 3 deduplicated hits", len(multiOut.Hits), multiOut.Hits)
+	}
+	if multiOut.Hits[0].URL != "https://example.com/shared" || multiOut.Hits[0].Engine != "searxng" || multiOut.Hits[0].Query == "" {
+		t.Errorf("multi hit[0] = %+v, want shared URL with engine & query tags", multiOut.Hits[0])
+	}
+
+	// Validation refusals: empty query/queries, mutually exclusive pairs, unknown merge.
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"neither query nor queries", map[string]any{"provider": "searxng"}},
+		{"both query and queries", map[string]any{"query": "q1", "queries": []string{"q2"}}},
+		{"both provider and engines", map[string]any{"query": "q1", "provider": "searxng", "engines": []string{"duckduckgo"}}},
+		{"bad merge", map[string]any{"queries": []string{"q1"}, "engines": []string{"searxng"}, "merge": "zip"}},
+	} {
+		res := callTool(t, cs, "search", tc.args, "")
+		if !res.IsError {
+			t.Errorf("%s: expected tool error", tc.name)
+		}
 	}
 }
 
@@ -1435,5 +1604,66 @@ func TestMCP_ScrapeBrowserHeadersReachOptions(t *testing.T) {
 	}
 	if got := ff.reqs[1].Headers; len(got) != 0 {
 		t.Errorf("a call without headers sent %q (guard)", got)
+	}
+}
+
+// TestMCPSessions_RefusedByDefault (D-F): headless MCP tools refuse session
+// attachment unless MAGPIE_ALLOW_SESSIONS=1 is explicitly set.
+func TestMCPSessions_RefusedByDefault(t *testing.T) {
+	keyring.MockInit()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("MAGPIE_ALLOW_SESSIONS", "")
+
+	db := openMCPDB(t)
+	ff := &fakeAgentFetcher{bodies: map[string]fakeAgentResp{
+		"https://example.com/": {body: agentHTML("Logged In")},
+	}}
+	cs := dialInMemory(t, magpiemcp.NewServer(agentDeps(db, &fakeExtractor{}, nil, ff)), nil)
+
+	// 1. Refused by default on scrape_url, batch, and crawl_site.
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"scrape_url", map[string]any{"url": "https://example.com/", "session": "example.com"}},
+		{"batch", map[string]any{"urls": []string{"https://example.com/"}, "session": "example.com"}},
+		{"crawl_site", map[string]any{"url": "https://example.com/", "session": "example.com"}},
+	} {
+		res := callTool(t, cs, tc.tool, tc.args, "")
+		if !res.IsError {
+			t.Errorf("%s with session succeeded without MAGPIE_ALLOW_SESSIONS=1, want refusal", tc.tool)
+			continue
+		}
+		if text := toolErrText(t, res); !strings.Contains(text, "MAGPIE_ALLOW_SESSIONS=1") {
+			t.Errorf("%s error = %s, want MAGPIE_ALLOW_SESSIONS=1 named", tc.tool, text)
+		}
+	}
+	if len(ff.order) != 0 {
+		t.Fatalf("refused session calls made %d fetches, want 0", len(ff.order))
+	}
+
+	// 2. Allowed when MAGPIE_ALLOW_SESSIONS=1 is set.
+	t.Setenv("MAGPIE_ALLOW_SESSIONS", "1")
+	st, err := session.Open(config.DefaultConfigDir())
+	if err != nil {
+		t.Fatalf("session.Open: %v", err)
+	}
+	if err := st.Save(session.Session{
+		Domain: "example.com",
+		Cookies: []session.Cookie{
+			{Name: "sid", Value: "MCP_SESSION_SENTINEL", Domain: "example.com", Path: "/"},
+		},
+	}); err != nil {
+		t.Fatalf("session.Save: %v", err)
+	}
+
+	res := callTool(t, cs, "scrape_url", map[string]any{"url": "https://example.com/", "session": "example.com"}, "")
+	if res.IsError {
+		t.Fatalf("scrape_url with MAGPIE_ALLOW_SESSIONS=1 failed: %s", toolErrText(t, res))
+	}
+	ff.mu.Lock()
+	defer ff.mu.Unlock()
+	if len(ff.reqs) != 1 || ff.reqs[0].Session == nil || ff.reqs[0].Session.Domain != "example.com" {
+		t.Errorf("fetcher did not receive attached session: reqs=%+v", ff.reqs)
 	}
 }

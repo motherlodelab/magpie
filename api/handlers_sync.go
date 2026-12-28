@@ -14,6 +14,7 @@ import (
 	"github.com/motherlodelab/magpie/crawl"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/scrape"
+	"github.com/motherlodelab/magpie/session"
 	"github.com/motherlodelab/magpie/store"
 )
 
@@ -25,6 +26,10 @@ func (s *Server) handleScrape(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	if err := session.CheckHeadless(req.Session); err != nil {
+		writeError(w, r, validation(err))
+		return
+	}
 	sch, err := s.resolveSchema(r, req.Schema, req.SchemaName)
 	if err != nil {
 		writeError(w, r, err)
@@ -34,7 +39,7 @@ func (s *Server) handleScrape(w http.ResponseWriter, r *http.Request) {
 		Schema: sch, Render: req.Render, PageFormat: req.PageFormat,
 		Provider: s.deps.DefaultProvider, Model: s.deps.DefaultModel, MaxCost: s.deps.MaxCost,
 		Vertical: req.Vertical, Actions: req.Actions, Lang: req.Lang,
-		Headers: req.Headers, Cookies: req.Cookies, Browser: req.Browser, Profile: req.Profile,
+		Headers: req.Headers, Cookies: req.Cookies, Session: req.Session, Browser: req.Browser, Profile: req.Profile,
 		CaptureXHR: req.CaptureXHR, SuggestAPI: req.SuggestAPI != nil && *req.SuggestAPI,
 		CDP: req.CDP, Proxy: req.Proxy, UseCache: true, Timeout: time.Duration(req.TimeoutMS) * time.Millisecond,
 	})
@@ -99,6 +104,10 @@ func (s *Server) handleBatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, badRequest("at least one URL is required"))
 		return
 	}
+	if err := session.CheckHeadless(req.Session); err != nil {
+		writeError(w, r, validation(err))
+		return
+	}
 	if len(req.URLs) > scrape.MaxBatchURLs {
 		writeError(w, r, badRequest("%d URLs exceed the %d-URL cap", len(req.URLs), scrape.MaxBatchURLs))
 		return
@@ -134,7 +143,7 @@ func (s *Server) handleBatch(w http.ResponseWriter, r *http.Request) {
 	}
 	items, err := scrape.Batch(r.Context(), s.deps.ScrapeDeps, req.URLs, scrape.BatchOptions{
 		Concurrency: conc, Render: req.Render, Profile: req.Profile, Browser: req.Browser,
-		Cookies: cookies, Lang: req.Lang, Headers: headers, CDP: req.CDP,
+		Cookies: cookies, Session: req.Session, Lang: req.Lang, Headers: headers, CDP: req.CDP,
 		Scope:  clean.Scope{Include: req.Include, Exclude: req.Exclude, OnlyMainContent: req.OnlyMainContent != nil && *req.OnlyMainContent},
 		Schema: sch, Vertical: req.Vertical,
 		Provider: provider, Model: model, MaxCost: s.deps.MaxCost,
@@ -295,23 +304,62 @@ func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, r, http.StatusOK, DiffResponse{URL: res.URL, Diff: diff, Changed: diff != ""})
 }
 
-// handleSearch is POST /api/v1/search: one SERP query, optionally reading
-// the top hits through the pipeline.
+// handleSearch is POST /api/v1/search: one or more SERP queries across one
+// or more providers, optionally reading the top hits through the pipeline.
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	var req SearchRequest
 	if err := readJSON(w, r, true, &req); err != nil {
 		writeError(w, r, err)
 		return
 	}
-	hits, err := scrape.Search(r.Context(), s.deps.ScrapeDeps, req.Query, scrape.SearchOptions{Provider: req.Provider, Limit: req.Limit, ScrapeTop: req.ScrapeTop})
+	if req.Query != "" && len(req.Queries) > 0 {
+		writeError(w, r, badRequest("query and queries are mutually exclusive"))
+		return
+	}
+	if req.Provider != "" && len(req.Engines) > 0 {
+		writeError(w, r, badRequest("provider and engines are mutually exclusive"))
+		return
+	}
+	if req.Query == "" && len(req.Queries) == 0 {
+		writeError(w, r, badRequest("query or queries is required"))
+		return
+	}
+	if req.Limit < 0 || req.Limit > scrape.MaxSearchLimit {
+		writeError(w, r, badRequest("limit %d must be between 1 and %d", req.Limit, scrape.MaxSearchLimit))
+		return
+	}
+	if len(req.Queries) == 0 && len(req.Engines) == 0 && req.Merge == "" {
+		hits, err := scrape.Search(r.Context(), s.deps.ScrapeDeps, req.Query, scrape.SearchOptions{Provider: req.Provider, Limit: req.Limit, ScrapeTop: req.ScrapeTop})
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+		if hits == nil {
+			hits = []scrape.SearchRecord{}
+		}
+		writeJSON(w, r, http.StatusOK, SearchResponse{Query: req.Query, Hits: hits})
+		return
+	}
+	queries := req.Queries
+	if len(queries) == 0 {
+		queries = []string{req.Query}
+	}
+	providers := req.Engines
+	if len(providers) == 0 && req.Provider != "" {
+		providers = []string{req.Provider}
+	}
+	res, err := scrape.SearchMulti(r.Context(), s.deps.ScrapeDeps, queries, providers, scrape.SearchMultiOptions{
+		Limit: req.Limit, Merge: req.Merge, ScrapeTop: req.ScrapeTop,
+	})
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
+	hits := res.Records
 	if hits == nil {
 		hits = []scrape.SearchRecord{}
 	}
-	writeJSON(w, r, http.StatusOK, SearchResponse{Query: req.Query, Hits: hits})
+	writeJSON(w, r, http.StatusOK, SearchResponse{Queries: queries, Hits: hits, Capped: res.Capped})
 }
 
 // handleProbe is POST /api/v1/probe: the zero-LLM pre-flight report. A

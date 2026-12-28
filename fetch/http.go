@@ -12,7 +12,20 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/motherlodelab/magpie/session"
 )
+
+type sessionCtxKey struct{}
+
+func withRequestSession(ctx context.Context, s *session.Session) context.Context {
+	return context.WithValue(ctx, sessionCtxKey{}, s)
+}
+
+func requestSessionFrom(ctx context.Context) *session.Session {
+	s, _ := ctx.Value(sessionCtxKey{}).(*session.Session)
+	return s
+}
 
 // StaticFetcher is the spec §1.3 net/http fetcher.
 type StaticFetcher struct {
@@ -233,7 +246,7 @@ func (s *StaticFetcher) Fetch(ctx context.Context, req FetchRequest) (*FetchResp
 		return resp, nil
 	}
 	if home := homepageOf(req.URL); home != "" {
-		_, _ = s.do(ctx, FetchRequest{URL: home, Timeout: req.Timeout, Profile: req.Profile, Cookies: req.Cookies, Browser: req.Browser}) //nolint:errcheck // warmup best-effort; retry proceeds regardless
+		_, _ = s.do(ctx, FetchRequest{URL: home, Timeout: req.Timeout, Profile: req.Profile, Cookies: req.Cookies, Session: req.Session, Browser: req.Browser}) //nolint:errcheck // warmup best-effort; retry proceeds regardless
 	}
 	// The retry is a single attempt by design: it is already the second
 	// chance after a response arrived, so egress failover does not apply.
@@ -323,6 +336,9 @@ func (s *StaticFetcher) do(ctx context.Context, req FetchRequest) (*FetchRespons
 		}
 		cctx = WithRequestProxy(cctx, u)
 	}
+	if req.Cookies == "" && req.Session != nil {
+		cctx = withRequestSession(cctx, req.Session)
+	}
 	hreq, err := http.NewRequestWithContext(cctx, http.MethodGet, req.URL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("fetch: %w", err)
@@ -350,6 +366,14 @@ func (s *StaticFetcher) do(ctx context.Context, req FetchRequest) (*FetchRespons
 		hreq.Header.Set("Accept-Language", req.Lang)
 	}
 	cookies := req.Cookies
+	if cookies == "" && req.Session != nil {
+		if hdr, herr := session.CookieHeader(*req.Session, req.URL); herr == nil && hdr != "" {
+			cookies = hdr
+			if req.Session.UserAgent != "" && req.Profile == "" && req.Browser == "" {
+				hreq.Header.Set("User-Agent", req.Session.UserAgent)
+			}
+		}
+	}
 	if cookies != "" {
 		hreq.Header.Set("Cookie", cookies)
 	}

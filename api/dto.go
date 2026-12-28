@@ -6,6 +6,7 @@
 package api
 
 import (
+	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/research"
@@ -20,12 +21,13 @@ type ScrapeRequest struct {
 	Schema     any      `json:"schema,omitempty" jsonschema:"inline JSON Schema (draft 2020-12) to extract against; omit for cleaned markdown only. Mutually exclusive with schema_name"`
 	SchemaName string   `json:"schema_name,omitempty" jsonschema:"a shared schema-library name (magpie schema ls); ignored when schema is set"`
 	Render     string   `json:"render,omitempty" jsonschema:"auto|static|browser (default auto)"`
-	PageFormat string   `json:"page_format,omitempty" jsonschema:"markdown|llm|text|json|html|raw|screenshot (default markdown; screenshot returns base64 PNG in content)"`
+	PageFormat string   `json:"page_format,omitempty" jsonschema:"markdown|llm|text|json|html|raw|screenshot|tables (default markdown; screenshot returns base64 PNG in content; tables returns JSON array of extracted tables)"`
 	Vertical   string   `json:"vertical,omitempty" jsonschema:"zero-LLM typed extractor: auto or a name (magpie vertical --list); replaces the schema path"`
 	Actions    []string `json:"actions,omitempty" jsonschema:"browser action lines, one per element: click <sel> | type <sel> <text> | scroll <n|top|bottom> | wait <ms> | wait-for <sel> | select <sel> <value> | press <key> | hover <sel> | wait-idle [ms] | eval-js <expr> | screenshot (forces browser rendering)"`
 	Lang       string   `json:"lang,omitempty" jsonschema:"Accept-Language header value, e.g. fr-CA,fr;q=0.9 (no control characters)"`
 	Headers    []string `json:"headers,omitempty" jsonschema:"raw request headers \"Name: value\" (no control characters; wins over profile defaults)"`
 	Cookies    string   `json:"cookies,omitempty" jsonschema:"raw Cookie header value, e.g. \"a=b; c=d\""`
+	Session    string   `json:"session,omitempty" jsonschema:"saved login session domain (refused unless MAGPIE_ALLOW_SESSIONS=1)"`
 	Browser    string   `json:"browser,omitempty" jsonschema:"TLS-impersonating browser fingerprint: chrome, firefox, safari, edge, ios, chrome_android, random"`
 	Profile    string   `json:"profile,omitempty" jsonschema:"request header bundle: default, chrome, firefox, safari, edge, ios, chrome_android"`
 	CaptureXHR []string `json:"capture_xhr,omitempty" jsonschema:"Go regexps: capture matching XHR/fetch response bodies (browser rendering only)"`
@@ -56,6 +58,7 @@ type ScrapeResponse struct {
 	Markdown       string                      `json:"markdown,omitempty"`
 	Content        string                      `json:"content,omitempty" jsonschema:"the page in page_format (base64 PNG for screenshot); markdown-only runs"`
 	StructuredData any                         `json:"structured_data,omitempty" jsonschema:"JSON-LD / OpenGraph / microdata the cleaner found (markdown-only runs)"`
+	Tables         []clean.Table               `json:"tables,omitempty" jsonschema:"structured tables extracted from the page"`
 	Extracted      map[string]any              `json:"extracted,omitempty" jsonschema:"the record (with a schema)"`
 	Vertical       string                      `json:"vertical,omitempty" jsonschema:"the typed extractor that produced record"`
 	Record         map[string]any              `json:"record,omitempty" jsonschema:"the typed record (vertical runs)"`
@@ -70,7 +73,8 @@ type ScrapeResponse struct {
 func newScrapeResponse(res scrape.Result, sch *extract.Schema) ScrapeResponse {
 	out := ScrapeResponse{
 		URL: res.URL, FinalURL: res.FinalURL, Title: res.Title, FromCache: res.FromCache,
-		XHR: res.XHR, SuggestedAPI: res.SuggestedEndpoints, Records: res.Records, Pages: res.Pages,
+		Tables: res.Cleaned.Tables,
+		XHR:    res.XHR, SuggestedAPI: res.SuggestedEndpoints, Records: res.Records, Pages: res.Pages,
 	}
 	if res.Vertical != "" {
 		out.Vertical, out.Record = res.Vertical, res.Record
@@ -99,6 +103,7 @@ type BatchRequest struct {
 	Profile         string   `json:"profile,omitempty" jsonschema:"request header bundle: default, chrome, firefox, safari, edge, ios, chrome_android"`
 	Browser         string   `json:"browser,omitempty" jsonschema:"TLS-impersonating browser fingerprint: chrome, firefox, safari, edge, ios, chrome_android, random"`
 	Cookies         string   `json:"cookies,omitempty" jsonschema:"raw Cookie header value"`
+	Session         string   `json:"session,omitempty" jsonschema:"saved login session domain (refused unless MAGPIE_ALLOW_SESSIONS=1)"`
 	Lang            string   `json:"lang,omitempty" jsonschema:"Accept-Language header value (no control characters)"`
 	Include         []string `json:"include,omitempty" jsonschema:"CSS selectors: scrape only matching subtrees"`
 	Exclude         []string `json:"exclude,omitempty" jsonschema:"CSS selectors: drop matching nodes"`
@@ -174,16 +179,21 @@ type DiffResponse struct {
 
 // SearchRequest is POST /api/v1/search.
 type SearchRequest struct {
-	Query     string `json:"query" jsonschema:"search query"`
-	Provider  string `json:"provider,omitempty" jsonschema:"brave, serper, serpapi, searxng, exa or duckduckgo (default duckduckgo; keyed backends need their key, searxng needs MAGPIE_SEARXNG_URL)"`
-	Limit     int    `json:"limit,omitempty" jsonschema:"max hits (default 10)"`
-	ScrapeTop int    `json:"scrape_top,omitempty" jsonschema:"scrape the first N hits through the pipeline; each hit then carries page"`
+	Query     string   `json:"query,omitempty" jsonschema:"single search query (mutually exclusive with queries)"`
+	Queries   []string `json:"queries,omitempty" jsonschema:"multiple search queries to fan out and merge (mutually exclusive with query)"`
+	Provider  string   `json:"provider,omitempty" jsonschema:"brave, serper, serpapi, searxng, exa or duckduckgo (default duckduckgo; keyed backends need their key, searxng needs MAGPIE_SEARXNG_URL; mutually exclusive with engines)"`
+	Engines   []string `json:"engines,omitempty" jsonschema:"multiple search providers to fan out across: brave, serper, serpapi, searxng, exa, duckduckgo (mutually exclusive with provider)"`
+	Limit     int      `json:"limit,omitempty" jsonschema:"max hits per query and provider (default 10, 1..100)"`
+	Merge     string   `json:"merge,omitempty" jsonschema:"merge strategy for multi-query/multi-engine search: rrf (default) or interleave"`
+	ScrapeTop int      `json:"scrape_top,omitempty" jsonschema:"scrape the first N hits through the pipeline; each hit then carries page"`
 }
 
 // SearchResponse is the hits in position order.
 type SearchResponse struct {
-	Query string                `json:"query"`
-	Hits  []scrape.SearchRecord `json:"hits" jsonschema:"hits in position order; page carries the scraped record when scrape_top reached it"`
+	Query   string                `json:"query,omitempty"`
+	Queries []string              `json:"queries,omitempty"`
+	Hits    []scrape.SearchRecord `json:"hits" jsonschema:"hits in position order; page carries the scraped record when scrape_top reached it"`
+	Capped  []scrape.SearchCap    `json:"capped,omitempty" jsonschema:"cells capped by a provider without pagination"`
 }
 
 // --- probe ---
@@ -224,6 +234,7 @@ type CrawlRequest struct {
 	Vertical     string   `json:"vertical,omitempty" jsonschema:"zero-LLM typed extractor for every page: auto or a name"`
 	Render       string   `json:"render,omitempty" jsonschema:"auto|static|browser page fetches"`
 	Cookies      string   `json:"cookies,omitempty" jsonschema:"raw Cookie header value riding every page fetch"`
+	Session      string   `json:"session,omitempty" jsonschema:"saved login session domain (refused unless MAGPIE_ALLOW_SESSIONS=1)"`
 	Headers      []string `json:"headers,omitempty" jsonschema:"raw request headers \"Name: value\""`
 	CDP          string   `json:"cdp_url,omitempty" jsonschema:"remote browser CDP endpoint (ws://, wss://, http(s)://)"`
 	Lang         string   `json:"lang,omitempty" jsonschema:"Accept-Language header value (no control characters)"`

@@ -1,8 +1,10 @@
 package scrape
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
+	"github.com/motherlodelab/magpie/session"
 	"github.com/motherlodelab/magpie/vertical"
 )
 
@@ -29,11 +32,17 @@ type Options struct {
 	Model      string
 	MaxCost    float64
 	UseCache   bool
-	PageFormat string // markdown|llm|text|json|html|raw|screenshot ("" = markdown)
+	PageFormat string // markdown|llm|text|json|html|raw|screenshot|tables ("" = markdown)
 	Scope      clean.Scope
 	Profile    string
 	Browser    string // TLS fingerprint: chrome|firefox|safari|edge|ios|chrome_android|random ("" = stock)
 	Cookies    string
+	// Session is a saved login domain from `magpie session ls`. When set and
+	// Cookies is empty, host-scoped cookies and capture-time UA attach per
+	// request (and re-scope on redirects). Missing sessions return an error
+	// wrapping session.ErrNoSession (exit 7).
+	Session       string
+	loadedSession *session.Session
 	// Viewport is "WxH" (e.g. 1280x800) for page-format screenshot.
 	Viewport string
 	// Actions are browser action lines (fetch.ParseActions grammar); they
@@ -90,6 +99,10 @@ type Options struct {
 	// browser path (the REST API's timeout_ms). 0 = fetch's 20 s default;
 	// ValidateOptions bounds it to 120 s pre-I/O.
 	Timeout time.Duration
+	// OllamaHost is the configured per-provider Ollama host override
+	// (config.Config.OllamaHost); resolved via ResolveOllamaHost with
+	// MAGPIE_OLLAMA_HOST and OLLAMA_HOST env fallbacks.
+	OllamaHost string
 }
 
 // Result is one scraped page.
@@ -155,9 +168,9 @@ func ValidateOptions(o Options) error {
 		return &OptionsError{fmt.Sprintf("scrape: render %q must be auto|static|browser", render)}
 	}
 	switch o.PageFormat {
-	case "", "markdown", "llm", "text", "json", "html", "raw", "screenshot":
+	case "", "markdown", "llm", "text", "json", "html", "raw", "screenshot", "tables":
 	default:
-		return &OptionsError{fmt.Sprintf("scrape: page format %q must be markdown|llm|text|json|html|raw|screenshot", o.PageFormat)}
+		return &OptionsError{fmt.Sprintf("scrape: page format %q must be markdown|llm|text|json|html|raw|screenshot|tables", o.PageFormat)}
 	}
 	if o.PageFormat == "screenshot" && render == "static" {
 		return &OptionsError{"scrape: page format \"screenshot\" requires browser rendering (render auto|browser, not static)"}
@@ -232,6 +245,14 @@ func ValidateOptions(o Options) error {
 	if o.Timeout < 0 || o.Timeout > MaxTimeout {
 		return &OptionsError{fmt.Sprintf("scrape: timeout must be between 0 and %s", MaxTimeout)}
 	}
+	if err := clean.ValidateScope(o.Scope); err != nil {
+		return &OptionsError{fmt.Sprintf("scrape: %v", err)}
+	}
+	if strings.EqualFold(o.Provider, "ollama") || (o.Provider == "" && o.OllamaHost != "") {
+		if _, err := ResolveOllamaHost(o.OllamaHost); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -256,4 +277,50 @@ func resolveCDP(o Options) string {
 		return o.CDP
 	}
 	return os.Getenv("MAGPIE_CDP_URL")
+}
+
+// ResolveOllamaHost resolves an explicit Ollama host override from config and
+// environment (configured > MAGPIE_OLLAMA_HOST > OLLAMA_HOST) and normalises
+// it to end in /v1. Empty returns "", nil so callers fall through to
+// MAGPIE_BASE_URL and extract.DefaultOllamaBaseURL. Invalid URLs or non-/v1
+// paths fail pre-I/O with *OptionsError (exit 2).
+func ResolveOllamaHost(configured string) (string, error) {
+	raw := cmp.Or(
+		strings.TrimSpace(configured),
+		strings.TrimSpace(os.Getenv("MAGPIE_OLLAMA_HOST")),
+	)
+	if raw == "" {
+		raw = strings.TrimSpace(os.Getenv("OLLAMA_HOST"))
+		// Upstream Ollama CLI accepts schemeless host:port (e.g. 127.0.0.1:11434).
+		if raw != "" && !strings.Contains(raw, "://") {
+			if host, port, err := net.SplitHostPort(raw); err == nil && host != "" && port != "" {
+				raw = "http://" + raw
+			}
+		}
+	}
+	if raw == "" {
+		return "", nil
+	}
+	host, err := extract.NormalizeOllamaHost(raw)
+	if err != nil {
+		return "", &OptionsError{fmt.Sprintf("scrape: %v", err)}
+	}
+	return host, nil
+}
+
+// EffectiveOllamaURL returns the full effective Ollama base URL across the
+// five-step precedence: configured > MAGPIE_OLLAMA_HOST > OLLAMA_HOST >
+// MAGPIE_BASE_URL > extract.DefaultOllamaBaseURL.
+func EffectiveOllamaURL(configured string) (string, error) {
+	host, err := ResolveOllamaHost(configured)
+	if err != nil {
+		return "", err
+	}
+	if host != "" {
+		return host, nil
+	}
+	if v := os.Getenv("MAGPIE_BASE_URL"); v != "" {
+		return v, nil
+	}
+	return extract.DefaultOllamaBaseURL, nil
 }

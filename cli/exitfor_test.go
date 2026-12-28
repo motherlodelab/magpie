@@ -12,6 +12,8 @@ import (
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/scrape"
+	"github.com/motherlodelab/magpie/session"
+	"github.com/motherlodelab/magpie/store"
 	"github.com/motherlodelab/magpie/vertical"
 )
 
@@ -33,6 +35,7 @@ func TestExitCode(t *testing.T) {
 		{"oauth not configured", fmt.Errorf("cli: %w", extract.ErrOAuthNotConfigured), 7},
 		{"oauth not signed in", fmt.Errorf("cli: %w", extract.ErrNotSignedIn), 7},
 		{"oauth reauth", fmt.Errorf("cli: %w", extract.ErrOAuthReauth), 7},
+		{"no saved session", fmt.Errorf("scrape: %w for \"example.com\" (see `magpie session ls`)", session.ErrNoSession), 7},
 		{"quality", &clean.QualityError{Issue: clean.IssueEmpty, URL: "http://x"}, 8},
 		{"quality wrapped", fmt.Errorf("scrape: %w", &clean.QualityError{Issue: clean.IssueEmpty, URL: "http://x"}), 8},
 		{"cost ceiling", fmt.Errorf("scrape: running 1 > max 0.5: %w", crawl.ErrCostCeiling), 6},
@@ -49,6 +52,8 @@ func TestExitCode(t *testing.T) {
 		// LIST.2: the list-shape rejection at the crawl edge (the scrape edge
 		// rides *scrape.OptionsError above) — exit 2 before any I/O.
 		{"list shape (crawl edge)", fmt.Errorf("crawl: %w", extract.ErrListShape), 2},
+		{"invalid ollama host", fmt.Errorf("extract: %w", extract.ErrInvalidOllamaHost), 2},
+		{"empty archive query", fmt.Errorf("archive search: %w", store.ErrEmptyArchiveQuery), 2},
 		{"usage cmdError", fail(3, "crawl: no records extracted"), 3},
 	}
 	for _, tt := range tests {
@@ -68,6 +73,7 @@ func TestExitCode_DelegatesToScrape(t *testing.T) {
 	pipeline := []error{
 		scrape.ValidateOptions(scrape.Options{Render: "nope"}),
 		fmt.Errorf("scrape: %w", scrape.ErrMissingKey),
+		fmt.Errorf("scrape: %w", session.ErrNoSession),
 		&clean.QualityError{Issue: clean.IssueEmpty, URL: "http://x"},
 		&fetch.ChallengeError{Vendor: "cloudflare", StatusCode: 403, URL: "https://x"},
 		fmt.Errorf("crawl: %w", crawl.ErrCostCeiling),
@@ -76,6 +82,7 @@ func TestExitCode_DelegatesToScrape(t *testing.T) {
 		fmt.Errorf("vertical: %w", vertical.ErrNoCatalog),
 		fmt.Errorf("cache heal: %w", scrape.ErrHealTooFew),
 		fmt.Errorf("crawl: %w", extract.ErrListShape),
+		fmt.Errorf("archive: %w", store.ErrEmptyArchiveQuery),
 		errors.New("plain"),
 	}
 	for _, err := range pipeline {

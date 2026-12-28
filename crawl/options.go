@@ -3,12 +3,64 @@ package crawl
 import (
 	"errors"
 	"fmt"
+	"net/url"
+	"strings"
 
 	"github.com/motherlodelab/magpie/clean"
+	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/selector"
+	"github.com/motherlodelab/magpie/session"
 	"github.com/motherlodelab/magpie/store"
 )
+
+func loadCrawlSession(domain, seedURL string) (*session.Session, error) {
+	if domain == "" {
+		return nil, nil
+	}
+	st, err := session.Open(config.DefaultConfigDir())
+	if err != nil {
+		return nil, fmt.Errorf("crawl: open session store: %w", err)
+	}
+	sess, err := st.Get(domain)
+	if err != nil {
+		if errors.Is(err, session.ErrNoSession) {
+			return nil, fmt.Errorf("crawl: %w for %q (see `magpie session ls`)", err, domain)
+		}
+		return nil, fmt.Errorf("crawl: load session %q: %w", domain, err)
+	}
+	if seedURL != "" {
+		_, _, _ = st.Attach(domain, seedURL) //nolint:errcheck // LastUsedAt bump is telemetry; sess is already loaded
+	}
+	return &sess, nil
+}
+
+func domainOf(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "invalid"
+	}
+	if u.Host == "" {
+		return "file"
+	}
+	return strings.ToLower(u.Host)
+}
+
+func hostOf(rawURL string) (string, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return "", err
+	}
+	return strings.ToLower(u.Host), nil
+}
+
+func isHTTP(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	return u.Scheme == "http" || u.Scheme == "https"
+}
 
 // Run inputs and outputs: the Options/Result types plus the two edge
 // validators every entry point (CLI, MCP, Run) shares. Split from
@@ -55,6 +107,9 @@ type Options struct {
 	Actions []string
 	// Cookies, Headers, Lang ride every page fetch (static and browser).
 	Cookies string
+	// Session is a saved login session domain (`magpie session ls`); when
+	// set and Cookies is empty, host-scoped cookies attach per page fetch.
+	Session string
 	Headers []string
 	// CDP is a remote browser endpoint for the browser path ("" = the
 	// local warm pool).

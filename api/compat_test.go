@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/motherlodelab/magpie/fetch"
 
@@ -362,8 +363,12 @@ func TestCompat_CrawlStartStatusCancel(t *testing.T) {
 	if m["success"] != true || id == "" || m["url"] != "/v2/crawl/"+id {
 		t.Fatalf("start = %s", body)
 	}
-	// Status while running → scraping.
+	// Status while running → scraping (wait until the crawl has seeded and
+	// hit the fixture so total >= 1 is deterministic instead of racing startup).
 	waitStatus(t, ts, id, "running")
+	for deadline := time.Now().Add(10 * time.Second); gated.hits.Load() == 0 && time.Now().Before(deadline); {
+		time.Sleep(5 * time.Millisecond)
+	}
 	code, body = fcDo(t, ts, http.MethodGet, "/v2/crawl/"+id, "")
 	if code != http.StatusOK {
 		t.Fatalf("status = %d %s", code, body)

@@ -3,7 +3,7 @@
 // `magpie serve`), extract_structured, get_cached_selectors plus the
 // Phase C agent surface (batch, map, summarize, diff, brand,
 // list_extractors, vertical_scrape, get_vertical_schema), search, deep
-// research, and probe_url. Handlers share scrape.Run / scrape.Probe /
+// research, probe_url, and archive_search. Handlers share scrape.Run / scrape.Probe /
 // crawl.Run / research.Run with the CLI and the REST API; the transport
 // (stdio vs Streamable HTTP) is chosen in cli/serve.go.
 package mcp
@@ -30,7 +30,7 @@ type Deps struct {
 	Jobs *jobs.Registry
 }
 
-// NewServer registers the fifteen tools on a fresh server. Every tool goes
+// NewServer registers the sixteen tools on a fresh server. Every tool goes
 // through widenedTool (schema inferred from In exactly as before, then
 // widened for stringy clients) — never bare sdk.Tool literals, so a new
 // tool cannot silently miss coercion.
@@ -51,5 +51,6 @@ func NewServer(d Deps) *sdk.Server {
 	sdk.AddTool(server, widenedTool[ResearchIn]("research", "Deep research: plan, search, read, verify every quote against a stored snapshot, write a cited report (unmetered; capped by max_cost_usd)"), handleResearch(d))
 	sdk.AddTool(server, widenedTool[ProbeIn]("probe_url", "Pre-flight a URL before scrape_url: quality, bot-challenge vendor, JS score, data islands, matching verticals, robots.txt, sitemap, cached selectors + the recommended scrape strategy and command (zero LLM, zero browser)"), handleProbe(d))
 	sdk.AddTool(server, widenedTool[VerticalSchemaIn]("get_vertical_schema", "JSON Schema (draft 2020-12) of a vertical's record (zero LLM)"), handleVerticalSchema(d))
+	sdk.AddTool(server, widenedTool[ArchiveSearchIn]("archive_search", "Full-text search stored snapshots, crawl records, and research reports in the local SQLite FTS5 archive (offline, zero LLM)"), handleArchiveSearch(d))
 	return server
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/proto"
+	"github.com/motherlodelab/magpie/session"
 )
 
 // cookieParams parses a raw Cookie header value ("a=b; c=d") into CDP
@@ -102,6 +103,15 @@ func (r *RodFetcher) openPage(cctx context.Context, req FetchRequest, caps *xhrC
 		}
 		others = append(others, name, val)
 	}
+	var sessionCookies []*proto.NetworkCookieParam
+	if req.Cookies == "" && req.Session != nil {
+		if matched, merr := session.MatchingCookies(*req.Session, req.URL); merr == nil && len(matched) > 0 {
+			sessionCookies = buildSessionCookieParams(req.URL, matched)
+			if uaOverride == "" && req.Session.UserAgent != "" {
+				uaOverride = req.Session.UserAgent
+			}
+		}
+	}
 	if uaOverride != "" {
 		if err := page.SetUserAgent(&proto.NetworkSetUserAgentOverride{UserAgent: uaOverride, AcceptLanguage: req.Lang}); err != nil {
 			_ = page.Close() //nolint:errcheck // error path; teardown failure unactionable
@@ -122,6 +132,11 @@ func (r *RodFetcher) openPage(cctx context.Context, req FetchRequest, caps *xhrC
 		if err := page.SetCookies(params); err != nil {
 			_ = page.Close() //nolint:errcheck // error path; teardown failure unactionable
 			return nil, nil, fmt.Errorf("fetch: set cookies: %w", err)
+		}
+	} else if len(sessionCookies) > 0 {
+		if err := page.SetCookies(sessionCookies); err != nil {
+			_ = page.Close() //nolint:errcheck // error path; teardown failure unactionable
+			return nil, nil, fmt.Errorf("fetch: set session cookies: %w", err)
 		}
 	}
 	if caps != nil {
@@ -246,4 +261,37 @@ func (r *RodFetcher) openLoadedPage(cctx context.Context, req FetchRequest, caps
 		}
 	}
 	return nil, nil, fmt.Errorf("fetch: wait load: %w", firstErr)
+}
+
+// buildSessionCookieParams converts RFC 6265-matched session cookies into
+// Chromium CDP NetworkCookieParam entries. Host-only cookies (HostOnly == true
+// or no leading dot in Domain) pass URL with Domain omitted so Chromium keeps
+// them host-only instead of turning them into subdomain-wide cookies; HTTPS
+// targets always set Secure so cookies never ride cleartext HTTP downgrades.
+func buildSessionCookieParams(reqURL string, matched []session.Cookie) []*proto.NetworkCookieParam {
+	isHTTPS := strings.HasPrefix(strings.ToLower(strings.TrimSpace(reqURL)), "https://")
+	out := make([]*proto.NetworkCookieParam, 0, len(matched))
+	for _, c := range matched {
+		p := c.Path
+		if p == "" {
+			p = "/"
+		}
+		param := &proto.NetworkCookieParam{
+			Name:     c.Name,
+			Value:    c.Value,
+			Path:     p,
+			Secure:   isHTTPS,
+			HTTPOnly: c.HTTPOnly,
+		}
+		if c.HostOnly || !strings.HasPrefix(c.Domain, ".") {
+			param.URL = reqURL
+		} else {
+			param.Domain = c.Domain
+		}
+		if !c.Expires.IsZero() {
+			param.Expires = proto.TimeSinceEpoch(c.Expires.Unix())
+		}
+		out = append(out, param)
+	}
+	return out
 }

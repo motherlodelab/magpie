@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"strings"
 
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/scrape"
@@ -51,6 +52,11 @@ func runSummarize(ctx context.Context, rawURL string, o summarizeOptions) error 
 	model := cfg.Model
 	if o.Model != "" {
 		model = o.Model
+	}
+	if strings.EqualFold(provider, "ollama") {
+		if _, err := scrape.ResolveOllamaHost(cfg.OllamaHost); err != nil {
+			return err
+		}
 	}
 
 	db, err := openCmdDB(cfg)

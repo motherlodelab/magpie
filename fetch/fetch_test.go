@@ -130,6 +130,35 @@ func TestDetectPDFNeverEscalates(t *testing.T) {
 	}
 }
 
+func TestDetectRichDocsNeverEscalate(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		body []byte
+		ct   string
+	}{
+		{"zip-docx", []byte{'P', 'K', 0x03, 0x04, 0x14, 0x00}, ""},
+		{"csv-ct", []byte("a,b\n1,2\n"), "text/csv; charset=utf-8"},
+		{"xml-prolog", []byte(`<?xml version="1.0"?><root><x>1</x></root>`), ""},
+		{"rss", []byte(`<rss version="2.0"><channel><title>x</title></channel></rss>`), ""},
+		{"atom", []byte(`<feed xmlns="http://www.w3.org/2005/Atom"><title>x</title></feed>`), ""},
+		{"xml-ct", []byte(`<data>1</data>`), "application/xml"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var h http.Header
+			if tc.ct != "" {
+				h = http.Header{"Content-Type": []string{tc.ct}}
+			}
+			score, embedded := fetch.ScoreJSRequired(tc.body, h)
+			if score != 0 || embedded {
+				t.Errorf("ScoreJSRequired(%s) = (%d, %v), want (0, false)", tc.name, score, embedded)
+			}
+		})
+	}
+}
+
 func TestDetect(t *testing.T) {
 	cases := []struct {
 		name     string

@@ -47,9 +47,12 @@ func TestProviders_CanonicalSet(t *testing.T) {
 }
 
 func TestBuildExtractor_ConstructsPerProvider(t *testing.T) {
-	// MAGPIE_BASE_URL (test-only override) may be set in the shell from
-	// unrelated debugging — neutralize it so constructor args assert true.
+	// MAGPIE_BASE_URL (test-only override) and Ollama host env vars may be
+	// set in the shell from unrelated debugging — neutralize them so
+	// constructor args assert true.
 	t.Setenv("MAGPIE_BASE_URL", "")
+	t.Setenv("MAGPIE_OLLAMA_HOST", "")
+	t.Setenv("OLLAMA_HOST", "")
 	log := func(string, TokenUsage) {}
 	const session = "run-123"
 
@@ -241,4 +244,144 @@ func TestBuildExtractor_ConstructsPerProvider(t *testing.T) {
 			t.Errorf("error should echo the typo: %v", err)
 		}
 	})
+}
+
+func TestBuildExtractor_OllamaHostOnlyOllama(t *testing.T) {
+	t.Setenv("MAGPIE_BASE_URL", "")
+	t.Setenv("MAGPIE_OLLAMA_HOST", "")
+	t.Setenv("OLLAMA_HOST", "")
+
+	const remote = "http://gpu-box:11434"
+	a, err := BuildExtractorWith(BuildOptions{
+		Provider:   "ollama",
+		Model:      "llama3.1",
+		OllamaHost: remote,
+	})
+	if err != nil {
+		t.Fatalf("ollama with OllamaHost: %v", err)
+	}
+	oa, ok := a.(*OpenAIAdapter)
+	if !ok {
+		t.Fatalf("ollama type = %T, want *OpenAIAdapter", a)
+	}
+	if oa.BaseURL != "http://gpu-box:11434/v1" {
+		t.Errorf("ollama BaseURL = %q, want %q", oa.BaseURL, "http://gpu-box:11434/v1")
+	}
+
+	// Explicit OllamaHost must beat ambient MAGPIE_BASE_URL for ollama.
+	t.Setenv("MAGPIE_BASE_URL", "http://global-override:9999/v1")
+	a2, err := BuildExtractorWith(BuildOptions{
+		Provider:   "ollama",
+		Model:      "llama3.1",
+		OllamaHost: remote,
+	})
+	if err != nil {
+		t.Fatalf("ollama with OllamaHost + MAGPIE_BASE_URL: %v", err)
+	}
+	if oa2 := a2.(*OpenAIAdapter); oa2.BaseURL != "http://gpu-box:11434/v1" {
+		t.Errorf("ollama BaseURL with MAGPIE_BASE_URL = %q, want %q", oa2.BaseURL, "http://gpu-box:11434/v1")
+	}
+	t.Setenv("MAGPIE_BASE_URL", "")
+
+	// Other providers must remain completely unaffected by OllamaHost.
+	for _, tc := range []struct {
+		provider string
+		wantBase string
+	}{
+		{"openai", "https://api.openai.com/v1"},
+		{"openrouter", "https://openrouter.ai/api/v1"},
+		{"gemini", "https://generativelanguage.googleapis.com/v1beta/openai"},
+		{"deepseek", "https://api.deepseek.com"},
+		{"zai", "https://api.z.ai/api/paas/v4"},
+		{"zai-coding", "https://api.z.ai/api/coding/paas/v4"},
+		{"kimi", "https://api.moonshot.ai/v1"},
+	} {
+		got, err := BuildExtractorWith(BuildOptions{
+			Provider:   tc.provider,
+			APIKey:     "k",
+			Model:      "m",
+			OllamaHost: remote,
+		})
+		if err != nil {
+			t.Fatalf("%s with OllamaHost: %v", tc.provider, err)
+		}
+		if oa := got.(*OpenAIAdapter); oa.BaseURL != tc.wantBase {
+			t.Errorf("%s BaseURL = %q, want %q (OllamaHost leaked)", tc.provider, oa.BaseURL, tc.wantBase)
+		}
+	}
+
+	an, err := BuildExtractorWith(BuildOptions{
+		Provider:   "anthropic",
+		APIKey:     "k",
+		Model:      "m",
+		OllamaHost: remote,
+	})
+	if err != nil {
+		t.Fatalf("anthropic with OllamaHost: %v", err)
+	}
+	if aa := an.(*AnthropicAdapter); aa.BaseURL != "https://api.anthropic.com" {
+		t.Errorf("anthropic BaseURL = %q, want https://api.anthropic.com (OllamaHost leaked)", aa.BaseURL)
+	}
+}
+
+func TestBuildExtractor_OllamaHostPathNormalised(t *testing.T) {
+	t.Setenv("MAGPIE_BASE_URL", "")
+	t.Setenv("MAGPIE_OLLAMA_HOST", "")
+	t.Setenv("OLLAMA_HOST", "")
+
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{"http://h:11434", "http://h:11434/v1"},
+		{"http://h:11434/", "http://h:11434/v1"},
+		{"http://h:11434/v1", "http://h:11434/v1"},
+		{"http://h:11434/v1/", "http://h:11434/v1"},
+		{"https://ollama.internal", "https://ollama.internal/v1"},
+		{"https://ollama.internal:443/v1", "https://ollama.internal:443/v1"},
+	} {
+		a, err := BuildExtractorWith(BuildOptions{
+			Provider:   "ollama",
+			Model:      "llama3.1",
+			OllamaHost: tc.in,
+		})
+		if err != nil {
+			t.Fatalf("OllamaHost=%q: %v", tc.in, err)
+		}
+		if oa := a.(*OpenAIAdapter); oa.BaseURL != tc.want {
+			t.Errorf("OllamaHost=%q -> BaseURL=%q, want %q", tc.in, oa.BaseURL, tc.want)
+		}
+	}
+}
+
+func TestBuildExtractor_OllamaHostBadPath(t *testing.T) {
+	t.Setenv("MAGPIE_BASE_URL", "")
+	t.Setenv("MAGPIE_OLLAMA_HOST", "")
+	t.Setenv("OLLAMA_HOST", "")
+
+	for _, tc := range []struct {
+		in       string
+		wantPart string
+	}{
+		{"http://h/custom", "/custom"},
+		{"http://h:11434/api/v1", "/api/v1"},
+		{"http://h:11434/v1/chat", "/v1/chat"},
+		{"ftp://h:11434", "http://"},
+		{"not-a-url", "http://"},
+	} {
+		_, err := BuildExtractorWith(BuildOptions{
+			Provider:   "ollama",
+			Model:      "llama3.1",
+			OllamaHost: tc.in,
+		})
+		if err == nil {
+			t.Fatalf("OllamaHost=%q: got nil error, want error", tc.in)
+		}
+		if !errors.Is(err, ErrInvalidOllamaHost) {
+			t.Errorf("OllamaHost=%q: err=%v, want errors.Is(ErrInvalidOllamaHost)", tc.in, err)
+		}
+		if !strings.Contains(err.Error(), tc.wantPart) {
+			t.Errorf("OllamaHost=%q: err=%q, want substring %q", tc.in, err.Error(), tc.wantPart)
+		}
+	}
 }
