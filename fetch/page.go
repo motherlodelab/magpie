@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/proto"
+	"github.com/motherlodelab/magpie/session"
 )
 
 // cookieParams parses a raw Cookie header value ("a=b; c=d") into CDP
@@ -102,6 +103,31 @@ func (r *RodFetcher) openPage(cctx context.Context, req FetchRequest, caps *xhrC
 		}
 		others = append(others, name, val)
 	}
+	var sessionCookies []*proto.NetworkCookieParam
+	if req.Cookies == "" && req.Session != nil {
+		if matched, merr := session.MatchingCookies(*req.Session, req.URL); merr == nil && len(matched) > 0 {
+			for _, c := range matched {
+				path := c.Path
+				if path == "" {
+					path = "/"
+				}
+				p := &proto.NetworkCookieParam{
+					Name:     c.Name,
+					Value:    c.Value,
+					Domain:   c.Domain,
+					Path:     path,
+					HTTPOnly: c.HTTPOnly,
+				}
+				if !c.Expires.IsZero() {
+					p.Expires = proto.TimeSinceEpoch(c.Expires.Unix())
+				}
+				sessionCookies = append(sessionCookies, p)
+			}
+			if uaOverride == "" && req.Session.UserAgent != "" {
+				uaOverride = req.Session.UserAgent
+			}
+		}
+	}
 	if uaOverride != "" {
 		if err := page.SetUserAgent(&proto.NetworkSetUserAgentOverride{UserAgent: uaOverride, AcceptLanguage: req.Lang}); err != nil {
 			_ = page.Close() //nolint:errcheck // error path; teardown failure unactionable
@@ -122,6 +148,11 @@ func (r *RodFetcher) openPage(cctx context.Context, req FetchRequest, caps *xhrC
 		if err := page.SetCookies(params); err != nil {
 			_ = page.Close() //nolint:errcheck // error path; teardown failure unactionable
 			return nil, nil, fmt.Errorf("fetch: set cookies: %w", err)
+		}
+	} else if len(sessionCookies) > 0 {
+		if err := page.SetCookies(sessionCookies); err != nil {
+			_ = page.Close() //nolint:errcheck // error path; teardown failure unactionable
+			return nil, nil, fmt.Errorf("fetch: set session cookies: %w", err)
 		}
 	}
 	if caps != nil {

@@ -26,6 +26,7 @@ type ScrapeRequest struct {
 	Lang       string   `json:"lang,omitempty" jsonschema:"Accept-Language header value, e.g. fr-CA,fr;q=0.9 (no control characters)"`
 	Headers    []string `json:"headers,omitempty" jsonschema:"raw request headers \"Name: value\" (no control characters; wins over profile defaults)"`
 	Cookies    string   `json:"cookies,omitempty" jsonschema:"raw Cookie header value, e.g. \"a=b; c=d\""`
+	Session    string   `json:"session,omitempty" jsonschema:"saved login session domain (refused unless MAGPIE_ALLOW_SESSIONS=1)"`
 	Browser    string   `json:"browser,omitempty" jsonschema:"TLS-impersonating browser fingerprint: chrome, firefox, safari, edge, ios, chrome_android, random"`
 	Profile    string   `json:"profile,omitempty" jsonschema:"request header bundle: default, chrome, firefox, safari, edge, ios, chrome_android"`
 	CaptureXHR []string `json:"capture_xhr,omitempty" jsonschema:"Go regexps: capture matching XHR/fetch response bodies (browser rendering only)"`
@@ -99,6 +100,7 @@ type BatchRequest struct {
 	Profile         string   `json:"profile,omitempty" jsonschema:"request header bundle: default, chrome, firefox, safari, edge, ios, chrome_android"`
 	Browser         string   `json:"browser,omitempty" jsonschema:"TLS-impersonating browser fingerprint: chrome, firefox, safari, edge, ios, chrome_android, random"`
 	Cookies         string   `json:"cookies,omitempty" jsonschema:"raw Cookie header value"`
+	Session         string   `json:"session,omitempty" jsonschema:"saved login session domain (refused unless MAGPIE_ALLOW_SESSIONS=1)"`
 	Lang            string   `json:"lang,omitempty" jsonschema:"Accept-Language header value (no control characters)"`
 	Include         []string `json:"include,omitempty" jsonschema:"CSS selectors: scrape only matching subtrees"`
 	Exclude         []string `json:"exclude,omitempty" jsonschema:"CSS selectors: drop matching nodes"`
@@ -224,6 +226,7 @@ type CrawlRequest struct {
 	Vertical     string   `json:"vertical,omitempty" jsonschema:"zero-LLM typed extractor for every page: auto or a name"`
 	Render       string   `json:"render,omitempty" jsonschema:"auto|static|browser page fetches"`
 	Cookies      string   `json:"cookies,omitempty" jsonschema:"raw Cookie header value riding every page fetch"`
+	Session      string   `json:"session,omitempty" jsonschema:"saved login session domain (refused unless MAGPIE_ALLOW_SESSIONS=1)"`
 	Headers      []string `json:"headers,omitempty" jsonschema:"raw request headers \"Name: value\""`
 	CDP          string   `json:"cdp_url,omitempty" jsonschema:"remote browser CDP endpoint (ws://, wss://, http(s)://)"`
 	Lang         string   `json:"lang,omitempty" jsonschema:"Accept-Language header value (no control characters)"`

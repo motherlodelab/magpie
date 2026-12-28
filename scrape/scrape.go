@@ -66,6 +66,17 @@ func runAs(ctx context.Context, d Deps, rawURL string, o Options, command string
 	if err := ValidateOptions(o); err != nil {
 		return Result{}, err
 	}
+	if o.Session != "" && o.loadedSession == nil {
+		touchTarget := ""
+		if o.Cookies == "" {
+			touchTarget = rawURL
+		}
+		sess, serr := resolveSession(o.Session, touchTarget)
+		if serr != nil {
+			return Result{}, serr
+		}
+		o.loadedSession = sess
+	}
 	// ValidateOptions guaranteed the name; resolve the extractor for dispatch.
 	var explicit *vertical.Extractor
 	if o.Vertical != "" && o.Vertical != "auto" {
@@ -366,7 +377,7 @@ func fetchURL(ctx context.Context, vf vertical.Fetcher, rawURL, render string, o
 	}
 	// A4 pass-through: every status reaches Clean+Classify so blocked pages
 	// get typed quality errors instead of "fetch: HTTP %d".
-	resp, err := vf.Fetch(ctx, fetch.FetchRequest{URL: rawURL, Profile: o.Profile, Cookies: o.Cookies, Browser: o.Browser, Lang: o.Lang, Headers: o.Headers, Proxy: o.Proxy, Timeout: o.Timeout})
+	resp, err := vf.Fetch(ctx, fetch.FetchRequest{URL: rawURL, Profile: o.Profile, Cookies: o.Cookies, Session: o.loadedSession, Browser: o.Browser, Lang: o.Lang, Headers: o.Headers, Proxy: o.Proxy, Timeout: o.Timeout})
 	if err != nil {
 		if isFile {
 			return nil, err

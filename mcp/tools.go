@@ -13,6 +13,7 @@ import (
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/scrape"
 	"github.com/motherlodelab/magpie/selector"
+	"github.com/motherlodelab/magpie/session"
 	"github.com/motherlodelab/magpie/store"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -33,6 +34,7 @@ type ScrapeIn struct {
 	Profile         string     `json:"profile,omitempty" jsonschema:"header profile: default, chrome, firefox, safari, edge, ios, or chrome_android"`
 	Browser         string     `json:"browser,omitempty" jsonschema:"TLS-impersonating browser fingerprint: chrome, firefox, safari, edge, ios, chrome_android, or random"`
 	Cookies         string     `json:"cookies,omitempty" jsonschema:"raw Cookie header value"`
+	Session         string     `json:"session,omitempty" jsonschema:"saved login session domain (refused by default; set MAGPIE_ALLOW_SESSIONS=1 to opt in)"`
 	Actions         StringList `json:"actions,omitempty" jsonschema:"browser action lines (rod), one per element: click <sel> | type <sel> <text> | scroll <n|top|bottom> | wait <ms> | wait-for <sel> | select <sel> <value> | press <key> | hover <sel> | wait-idle [ms] | eval-js <expr>; forces browser rendering; screenshot is CLI-only"`
 	Lang            string     `json:"lang,omitempty" jsonschema:"Accept-Language header value, e.g. fr-CA,fr;q=0.9 (no control characters)"`
 	Headers         StringList `json:"headers,omitempty" jsonschema:"raw request headers, repeatable: Name: value (no control characters; wins over profile defaults)"`
@@ -63,6 +65,9 @@ type ScrapeOut struct {
 
 func handleScrape(d Deps) func(context.Context, *sdk.CallToolRequest, ScrapeIn) (*sdk.CallToolResult, ScrapeOut, error) {
 	return func(ctx context.Context, _ *sdk.CallToolRequest, in ScrapeIn) (*sdk.CallToolResult, ScrapeOut, error) {
+		if err := session.CheckHeadless(in.Session); err != nil {
+			return nil, ScrapeOut{}, fmt.Errorf("mcp: scrape_url: %w", err)
+		}
 		// The screenshot action verb never crosses the MCP boundary: an
 		// action line would hand an agent a server-side file-write to an
 		// arbitrary path. page_format screenshot stays base64-through-
@@ -101,7 +106,7 @@ func handleScrape(d Deps) func(context.Context, *sdk.CallToolRequest, ScrapeIn) 
 			Model: d.DefaultModel, MaxCost: d.MaxCost, UseCache: useCache,
 			PageFormat: in.PageFormat,
 			Scope:      clean.Scope{Include: []string(in.Include), Exclude: []string(in.Exclude), OnlyMainContent: onlyMain},
-			Profile:    in.Profile, Cookies: in.Cookies, Browser: in.Browser,
+			Profile:    in.Profile, Cookies: in.Cookies, Session: in.Session, Browser: in.Browser,
 			Actions: []string(in.Actions), Lang: in.Lang,
 			Headers:    []string(in.Headers),
 			CaptureXHR: []string(in.CaptureXHR), CDP: in.CDP,

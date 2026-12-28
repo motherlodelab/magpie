@@ -18,6 +18,7 @@ import (
 	"github.com/motherlodelab/magpie/crawl"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/scrape"
+	"github.com/motherlodelab/magpie/session"
 	"github.com/motherlodelab/magpie/store"
 	"github.com/motherlodelab/magpie/vertical"
 
@@ -33,6 +34,7 @@ type BatchIn struct {
 	Render          string     `json:"render,omitempty" jsonschema:"auto, static, or browser"`
 	Profile         string     `json:"profile,omitempty" jsonschema:"header profile: default, chrome, firefox, safari, edge, ios, or chrome_android"`
 	Cookies         string     `json:"cookies,omitempty" jsonschema:"raw Cookie header value"`
+	Session         string     `json:"session,omitempty" jsonschema:"saved login session domain (refused by default; set MAGPIE_ALLOW_SESSIONS=1 to opt in)"`
 	Include         StringList `json:"include,omitempty" jsonschema:"CSS selectors: scrape only matching subtrees"`
 	Exclude         StringList `json:"exclude,omitempty" jsonschema:"CSS selectors: drop matching nodes"`
 	OnlyMainContent *FlexBool  `json:"only_main_content,omitempty" jsonschema:"main-content only"`
@@ -65,6 +67,9 @@ type BatchOut struct {
 
 func handleBatch(d Deps) func(context.Context, *sdk.CallToolRequest, BatchIn) (*sdk.CallToolResult, BatchOut, error) {
 	return func(ctx context.Context, _ *sdk.CallToolRequest, in BatchIn) (*sdk.CallToolResult, BatchOut, error) {
+		if err := session.CheckHeadless(in.Session); err != nil {
+			return nil, BatchOut{}, fmt.Errorf("mcp: batch: %w", err)
+		}
 		conc := int(in.Concurrency)
 		if conc == 0 {
 			conc = scrape.DefaultBatchConcurrency
@@ -88,7 +93,7 @@ func handleBatch(d Deps) func(context.Context, *sdk.CallToolRequest, BatchIn) (*
 			return nil, BatchOut{}, fmt.Errorf("mcp: batch: %w", verr)
 		}
 		items, err := scrape.Batch(ctx, d.ScrapeDeps, []string(in.URLs), scrape.BatchOptions{
-			Concurrency: conc, Render: in.Render, Profile: in.Profile, Cookies: in.Cookies,
+			Concurrency: conc, Render: in.Render, Profile: in.Profile, Cookies: in.Cookies, Session: in.Session,
 			Scope:  clean.Scope{Include: []string(in.Include), Exclude: []string(in.Exclude), OnlyMainContent: onlyMain},
 			Schema: sch, Vertical: in.Vertical, Browser: in.Browser, Lang: in.Lang, Headers: []string(in.Header), CDP: in.CDP,
 			Provider: d.DefaultProvider, Model: d.DefaultModel, MaxCost: d.MaxCost,

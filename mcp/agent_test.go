@@ -15,13 +15,16 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
 	magpiemcp "github.com/motherlodelab/magpie/mcp"
 	"github.com/motherlodelab/magpie/scrape"
 	"github.com/motherlodelab/magpie/selector"
+	"github.com/motherlodelab/magpie/session"
 	"github.com/motherlodelab/magpie/store"
 	"github.com/motherlodelab/magpie/vertical"
+	"github.com/zalando/go-keyring"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -1516,5 +1519,66 @@ func TestMCP_ScrapeBrowserHeadersReachOptions(t *testing.T) {
 	}
 	if got := ff.reqs[1].Headers; len(got) != 0 {
 		t.Errorf("a call without headers sent %q (guard)", got)
+	}
+}
+
+// TestMCPSessions_RefusedByDefault (D-F): headless MCP tools refuse session
+// attachment unless MAGPIE_ALLOW_SESSIONS=1 is explicitly set.
+func TestMCPSessions_RefusedByDefault(t *testing.T) {
+	keyring.MockInit()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("MAGPIE_ALLOW_SESSIONS", "")
+
+	db := openMCPDB(t)
+	ff := &fakeAgentFetcher{bodies: map[string]fakeAgentResp{
+		"https://example.com/": {body: agentHTML("Logged In")},
+	}}
+	cs := dialInMemory(t, magpiemcp.NewServer(agentDeps(db, &fakeExtractor{}, nil, ff)), nil)
+
+	// 1. Refused by default on scrape_url, batch, and crawl_site.
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"scrape_url", map[string]any{"url": "https://example.com/", "session": "example.com"}},
+		{"batch", map[string]any{"urls": []string{"https://example.com/"}, "session": "example.com"}},
+		{"crawl_site", map[string]any{"url": "https://example.com/", "session": "example.com"}},
+	} {
+		res := callTool(t, cs, tc.tool, tc.args, "")
+		if !res.IsError {
+			t.Errorf("%s with session succeeded without MAGPIE_ALLOW_SESSIONS=1, want refusal", tc.tool)
+			continue
+		}
+		if text := toolErrText(t, res); !strings.Contains(text, "MAGPIE_ALLOW_SESSIONS=1") {
+			t.Errorf("%s error = %s, want MAGPIE_ALLOW_SESSIONS=1 named", tc.tool, text)
+		}
+	}
+	if len(ff.order) != 0 {
+		t.Fatalf("refused session calls made %d fetches, want 0", len(ff.order))
+	}
+
+	// 2. Allowed when MAGPIE_ALLOW_SESSIONS=1 is set.
+	t.Setenv("MAGPIE_ALLOW_SESSIONS", "1")
+	st, err := session.Open(config.DefaultConfigDir())
+	if err != nil {
+		t.Fatalf("session.Open: %v", err)
+	}
+	if err := st.Save(session.Session{
+		Domain: "example.com",
+		Cookies: []session.Cookie{
+			{Name: "sid", Value: "MCP_SESSION_SENTINEL", Domain: "example.com", Path: "/"},
+		},
+	}); err != nil {
+		t.Fatalf("session.Save: %v", err)
+	}
+
+	res := callTool(t, cs, "scrape_url", map[string]any{"url": "https://example.com/", "session": "example.com"}, "")
+	if res.IsError {
+		t.Fatalf("scrape_url with MAGPIE_ALLOW_SESSIONS=1 failed: %s", toolErrText(t, res))
+	}
+	ff.mu.Lock()
+	defer ff.mu.Unlock()
+	if len(ff.reqs) != 1 || ff.reqs[0].Session == nil || ff.reqs[0].Session.Domain != "example.com" {
+		t.Errorf("fetcher did not receive attached session: reqs=%+v", ff.reqs)
 	}
 }

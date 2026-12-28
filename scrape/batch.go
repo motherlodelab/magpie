@@ -25,6 +25,7 @@ type BatchOptions struct {
 	Profile     string
 	Browser     string // TLS fingerprint: chrome|firefox|random ("" = stock)
 	Cookies     string
+	Session     string // saved login session domain (`magpie session ls`)
 	Lang        string // verbatim Accept-Language override
 	Scope       clean.Scope
 	// Schema extracts records instead of markdown-only (nil = off);
@@ -64,6 +65,11 @@ func Batch(ctx context.Context, d Deps, urls []string, o BatchOptions) ([]BatchI
 	if o.Concurrency <= 0 {
 		return nil, fmt.Errorf("scrape: batch concurrency %d must be positive", o.Concurrency)
 	}
+	if o.Session != "" {
+		if _, err := resolveSession(o.Session, ""); err != nil {
+			return nil, err
+		}
+	}
 	out := make([]BatchItem, len(urls))
 	var g errgroup.Group
 	g.SetLimit(o.Concurrency)
@@ -87,6 +93,11 @@ func BatchStream(ctx context.Context, d Deps, urls []string, o BatchOptions, sin
 	if o.Concurrency <= 0 {
 		return fmt.Errorf("scrape: batch concurrency %d must be positive", o.Concurrency)
 	}
+	if o.Session != "" {
+		if _, err := resolveSession(o.Session, ""); err != nil {
+			return err
+		}
+	}
 	var g errgroup.Group
 	g.SetLimit(o.Concurrency)
 	for _, u := range urls {
@@ -102,7 +113,7 @@ func BatchStream(ctx context.Context, d Deps, urls []string, o BatchOptions, sin
 // mapped to the item shape.
 func runOne(ctx context.Context, d Deps, u string, o BatchOptions) BatchItem {
 	res, err := Run(ctx, d, u, Options{
-		Render: o.Render, Profile: o.Profile, Browser: o.Browser, Cookies: o.Cookies, Lang: o.Lang, Scope: o.Scope,
+		Render: o.Render, Profile: o.Profile, Browser: o.Browser, Cookies: o.Cookies, Session: o.Session, Lang: o.Lang, Scope: o.Scope,
 		Schema: o.Schema, Vertical: o.Vertical, Headers: o.Headers, CDP: o.CDP,
 		Provider: o.Provider, Model: o.Model, MaxCost: o.MaxCost,
 	})

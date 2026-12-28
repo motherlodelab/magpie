@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/motherlodelab/magpie/session"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -175,6 +176,14 @@ func redirectGuard(o SSRFOptions) func(req *http.Request, via []*http.Request) e
 		}
 		if err := ValidateURL(req.Context(), req.URL.String(), nil, o); err != nil {
 			return fmt.Errorf("fetch: redirect to %s: %w", req.URL.Host, err)
+		}
+		// Re-scope session cookies on every redirect hop so host-only or
+		// domain-scoped cookies never leak across hosts or subdomains.
+		if sess := requestSessionFrom(req.Context()); sess != nil {
+			req.Header.Del("Cookie")
+			if hdr, err := session.CookieHeader(*sess, req.URL.String()); err == nil && hdr != "" {
+				req.Header.Set("Cookie", hdr)
+			}
 		}
 		return nil
 	}
