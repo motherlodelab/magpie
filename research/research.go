@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -30,8 +32,10 @@ type Options struct {
 	MaxToolCalls  int          `json:"max_tool_calls"`           // searches + page reads; 0 = the effort's default
 	Effort        string       `json:"effort"`                   // quick|standard|deep; "" = standard
 	Sources       SourcePolicy `json:"sources"`
-	Search        []string     `json:"search,omitempty"` // search backends; empty = the keyless ones (duckduckgo, searxng when configured) — keyed backends must be named
-	Matrix        []string     `json:"matrix,omitempty"` // optional comparison matrix column criteria
+	Search        []string     `json:"search,omitempty"`   // search backends; empty = the keyless ones (duckduckgo, searxng when configured) — keyed backends must be named
+	Matrix        []string     `json:"matrix,omitempty"`   // optional comparison matrix column criteria
+	Corpus        []string     `json:"corpus,omitempty"`   // local files or directories to ingest before planning
+	FromRun       string       `json:"from_run,omitempty"` // prior crawl/batch run ID whose stored records ground this run
 }
 
 // SourcePolicy says where a run may read. Domains are bare host suffixes
@@ -153,6 +157,30 @@ func (o Options) Normalized() (Options, error) {
 		}
 		o.Matrix = out
 	}
+	if len(o.Corpus) > 0 {
+		out := make([]string, 0, len(o.Corpus)) // fresh: the caller's slice is never touched
+		for _, raw := range o.Corpus {
+			p := strings.TrimSpace(raw)
+			if p == "" {
+				return Options{}, fmt.Errorf("research: corpus: empty path")
+			}
+			abs, err := filepath.Abs(p)
+			if err != nil {
+				return Options{}, fmt.Errorf("research: corpus: %q: %w", p, err)
+			}
+			fi, err := os.Stat(abs)
+			if err != nil {
+				return Options{}, fmt.Errorf("research: corpus: %q: %w", p, err)
+			}
+			if !fi.Mode().IsRegular() && !fi.IsDir() {
+				return Options{}, fmt.Errorf("research: corpus: %q: not a regular file or directory", p)
+			}
+			out = append(out, abs)
+		}
+		slices.Sort(out)
+		o.Corpus = slices.Compact(out)
+	}
+	o.FromRun = strings.TrimSpace(o.FromRun)
 	return o, nil
 }
 
@@ -200,7 +228,8 @@ func (o Options) judge() (provider, model string) {
 // effort is the user's (Options.Effort), the plan proposes angles within it.
 type Plan struct {
 	Brief  string  `json:"brief"`
-	Angles []Angle `json:"angles"` // one per sub-researcher
+	Angles []Angle `json:"angles"`          // one per sub-researcher
+	Local  int     `json:"local,omitempty"` // ingested local corpus + from-run documents
 }
 
 // Angle is one sub-researcher's assignment.

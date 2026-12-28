@@ -64,7 +64,7 @@ func writeFactLines(b *strings.Builder, facts []Fact) {
 		if pub == "" {
 			pub = "unknown"
 		}
-		fmt.Fprintf(b, "[%s] %s | %s | %s | published %s | %s\n", f.FactID, f.Status, oneLine(claim), regDomain(hostOf(f.URL)), pub, oneLine(note))
+		fmt.Fprintf(b, "[%s] %s | %s | %s | published %s | %s\n", f.FactID, f.Status, oneLine(claim), sourceLabel(f.URL), pub, oneLine(note))
 	}
 }
 
@@ -91,8 +91,8 @@ func (r *run) write(ctx context.Context, question string) (md string, cited []st
 		if err != nil {
 			return "", nil, nil, err
 		}
-		return fmt.Sprintf("No claim survived verification for: %s\n\n%d facts dropped by the verifier, %d pages unreadable.\n",
-			question, dropped, er), nil, nil, nil
+		return appendUnreadableLocal(fmt.Sprintf("No claim survived verification for: %s\n\n%d facts dropped by the verifier, %d pages unreadable.\n",
+			question, dropped, er), r.unreadableLocal), nil, nil, nil
 	}
 	var rawBody string
 	var resolveFacts []Fact
@@ -119,6 +119,7 @@ func (r *run) write(ctx context.Context, question string) (md string, cited []st
 	if len(dropped) > 0 {
 		r.warn("writer cited unknown or unusable ids, removed: %s", strings.Join(dropped, ", "))
 	}
+	md = appendUnreadableLocal(md, r.unreadableLocal)
 	return md, cited, mat, nil
 }
 

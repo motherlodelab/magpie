@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -211,4 +213,117 @@ func TestResearch_Errors(t *testing.T) {
 	if n := llmCalls(t, db); n != 0 {
 		t.Errorf("refused calls made %d LLM calls", n)
 	}
+}
+
+func TestResearch_CorpusAndFromRun(t *testing.T) {
+	dir := t.TempDir()
+	const localQuote = "Local MCP corpus measured 22 percent energy savings in 2025"
+	if err := os.WriteFile(filepath.Join(dir, "savings.md"), []byte("# Energy\n\n"+localQuote+".\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badZip := filepath.Join(dir, "ignored.zip")
+	if err := os.WriteFile(badZip, []byte("PK\x03\x04raw"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	db := openMCPDB(t)
+	const priorRun = "mcp-prior-1"
+	if err := db.BeginRun(priorRun, "crawl"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.InsertRecord(priorRun, "https://prior.example/energy", `{"summary":"Prior crawl tracked baseline energy consumption in 2024"}`); err != nil {
+		t.Fatal(err)
+	}
+
+	searx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `{"results":[]}`) //nolint:errcheck // test server
+	}))
+	t.Cleanup(searx.Close)
+	t.Setenv("MAGPIE_SEARXNG_URL", searx.URL)
+
+	l := &taskLLM{db: db}
+	srv := magpiemcp.NewServer(magpiemcp.Deps{
+		DB: db,
+		ScrapeDeps: scrape.Deps{
+			DB: db,
+			Fetcher: &fakeAgentFetcher{bodies: map[string]fakeAgentResp{
+				"/robots.txt$": {status: 404},
+			}},
+			ExtractorFor: func(p, _, m string, _ *extract.Schema, runID string) (extract.Extractor, error) {
+				return &corpusTaskLLM{l: l, provider: p, model: m, runID: runID, quote: localQuote}, nil
+			},
+			APIKeyFor: func(string) string { return "test-key" },
+		},
+		DefaultProvider: "openai", DefaultModel: "gpt-4o-mini",
+	})
+	cs := dialInMemory(t, srv, nil)
+
+	// Invalid from_run is refused with zero LLM calls.
+	if msg := toolErrText(t, callTool(t, cs, "research", map[string]any{
+		"question": "What energy savings occurred?", "effort": "quick", "search_providers": []string{"searxng"},
+		"from_run": "no-such-run-7",
+	}, "")); !strings.Contains(msg, "no-such-run-7") {
+		t.Errorf("unknown from_run error = %s, want no-such-run-7", msg)
+	}
+	if n := llmCalls(t, db); n != 0 {
+		t.Fatalf("refused from_run made %d LLM calls", n)
+	}
+
+	// Happy path with corpus_dirs (stringified single path via widenedTool) + from_run.
+	out := decodeOut(t, callTool(t, cs, "research", map[string]any{
+		"question":         "What energy savings occurred?",
+		"effort":           "quick",
+		"search_providers": []string{"searxng"},
+		"corpus_dirs":      dir,
+		"from_run":         priorRun,
+	}, ""))
+	if out["status"] != "done" {
+		t.Fatalf("out = %v, want status=done", out)
+	}
+	if rep := fmt.Sprint(out["report"]); !strings.Contains(rep, "file://") {
+		t.Errorf("report missing file:// citation:\n%s", rep)
+	}
+	unreadableLocal, _ := out["unreadable_local"].([]any)
+	if len(unreadableLocal) != 1 || fmt.Sprint(unreadableLocal[0]) != badZip {
+		t.Errorf("unreadable_local = %v, want [%s]", out["unreadable_local"], badZip)
+	}
+}
+
+type corpusTaskLLM struct {
+	l                      *taskLLM
+	provider, model, runID string
+	quote                  string
+}
+
+func (b *corpusTaskLLM) Name() string { return "fake-corpus-research" }
+
+func (b *corpusTaskLLM) answer(task, material string) string {
+	switch task {
+	case "plan":
+		return `{"brief":"Energy savings.","angles":[{"question":"What energy savings occurred?","queries":["energy savings"]}]}`
+	case "extract":
+		if strings.Contains(material, b.quote) {
+			return `{"facts":[{"claim":"Energy savings reached 22% in 2025.","quote":"` + b.quote + `","published":"","confidence":0.9,"pivotal":false,"counter_query":""}],"gaps":[],"stance":"none"}`
+		}
+		return `{"facts":[],"gaps":[],"stance":"none"}`
+	case "judge":
+		return `{"verdicts":[{"id":"` + factID.FindStringSubmatch(material)[1] + `","verdict":"supported","claim":"","reason":"stated"}]}`
+	case "replan":
+		return `{"done":true,"reason":"answered","angles":[]}`
+	case "write":
+		return "Energy savings reached 22% [" + regexp.MustCompile(`\[(f\d+)\]`).FindStringSubmatch(material)[1] + "]."
+	}
+	return "{}"
+}
+
+func (b *corpusTaskLLM) Extract(_ context.Context, in extract.ExtractInput) (extract.ExtractResult, error) {
+	raw := b.answer(taskOfText(in.PromptExtra), in.Markdown)
+	if err := b.l.db.LogLLMCall(b.runID, store.LLMCall{Provider: b.provider, Model: b.model, USDEstimate: 0.001, Purpose: in.Purpose}); err != nil {
+		return extract.ExtractResult{}, err
+	}
+	return extract.ExtractResult{Raw: json.RawMessage(raw), Provider: b.provider, Model: b.model, Attempts: 1}, nil
+}
+
+func (b *corpusTaskLLM) PromptText(_ context.Context, system, user string) (string, extract.TokenUsage, error) {
+	return b.answer(taskOfText(system), user), extract.TokenUsage{USDEstimate: 0.001}, nil
 }

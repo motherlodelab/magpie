@@ -341,3 +341,99 @@ func TestApprovePlan(t *testing.T) {
 		})
 	}
 }
+
+func TestResearchCmd_CorpusAndFromRun(t *testing.T) {
+	t.Run("missing corpus-dir exits 2", func(t *testing.T) {
+		testEnv(t, "cache.db")
+		tp := newTaskProvider(t, func(string, string) string { return "{}" })
+		t.Setenv("MAGPIE_OPENAI_API_KEY", "test-key")
+		missing := filepath.Join(t.TempDir(), "nope")
+		_, _, err := runRoot(t, "research", "--yes", "--provider", "openai", "--search-provider", "duckduckgo",
+			"--corpus-dir", missing, "what changed?")
+		if got := codeOf(err); got != 2 || err == nil || !strings.Contains(err.Error(), "corpus") {
+			t.Errorf("exit %d (%v), want 2 naming corpus", got, err)
+		}
+		if len(tp.calls()) != 0 {
+			t.Errorf("made %d model requests on bad --corpus-dir", len(tp.calls()))
+		}
+	})
+
+	t.Run("unknown from-run errors naming id", func(t *testing.T) {
+		testEnv(t, "cache.db")
+		tp := newTaskProvider(t, func(string, string) string { return "{}" })
+		t.Setenv("MAGPIE_OPENAI_API_KEY", "test-key")
+		_, _, err := runRoot(t, "research", "--yes", "--provider", "openai", "--search-provider", "duckduckgo",
+			"--from-run", "ghost-run-99", "what changed?")
+		if err == nil || !strings.Contains(err.Error(), "ghost-run-99") {
+			t.Errorf("err = %v, want error naming ghost-run-99", err)
+		}
+		if len(tp.calls()) != 0 {
+			t.Errorf("made %d model requests on unknown --from-run", len(tp.calls()))
+		}
+	})
+
+	t.Run("repeatable corpus-dir grounds report", func(t *testing.T) {
+		testEnv(t, "cache.db")
+		dirA := t.TempDir()
+		dirB := t.TempDir()
+		const quote = "Local CLI corpus recorded 31 percent throughput growth"
+		if err := os.WriteFile(filepath.Join(dirA, "a.md"), []byte("# Notes A\n\n"+quote+" in 2025.\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dirB, "b.md"), []byte("# Notes B\n\nSupplementary benchmark notes.\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		badZip := filepath.Join(dirB, "extra.zip")
+		if err := os.WriteFile(badZip, []byte("PK\x03\x04not-a-doc"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		searx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"results":[]}`) //nolint:errcheck // test server
+		}))
+		t.Cleanup(searx.Close)
+		t.Setenv("MAGPIE_SEARXNG_URL", searx.URL)
+
+		newTaskProvider(t, func(task, body string) string {
+			switch task {
+			case "plan":
+				return `{"brief":"Review throughput growth.","angles":[{"question":"What throughput growth was recorded?","queries":["throughput growth"]}]}`
+			case "extract":
+				if strings.Contains(body, quote) {
+					return `{"facts":[{"claim":"Throughput grew 31% in 2025.","quote":"` + quote + `","published":"","confidence":0.9,"pivotal":false,"counter_query":""}],"gaps":[],"stance":"none"}`
+				}
+				return `{"facts":[],"gaps":[],"stance":"none"}`
+			case "judge":
+				id := regexp.MustCompile(`(f\d+) \| `).FindStringSubmatch(body)
+				return `{"verdicts":[{"id":"` + id[1] + `","verdict":"supported","claim":"","reason":"stated"}]}`
+			case "replan":
+				return `{"done":true,"reason":"answered","angles":[]}`
+			case "write":
+				id := regexp.MustCompile(`\[(f\d+)\] verified`).FindStringSubmatch(body)
+				return "Throughput grew 31% [" + id[1] + "]."
+			}
+			return "{}"
+		})
+		t.Setenv("MAGPIE_OPENAI_API_KEY", "test-key")
+
+		stdout, stderr, err := runRoot(t, "research", "--yes", "--json", "--search-provider", "searxng", "--effort", "quick",
+			"--provider", "openai", "--model", "gpt-4o-mini",
+			"--corpus-dir", dirA, "--corpus-dir", dirB, "What throughput growth was recorded?")
+		if err != nil {
+			t.Fatalf("research --corpus-dir: %v\nstderr:\n%s", err, stderr)
+		}
+		var rep research.Report
+		if err := json.Unmarshal([]byte(stdout), &rep); err != nil {
+			t.Fatalf("unmarshal report: %v\n%s", err, stdout)
+		}
+		if rep.Status != "done" || rep.Plan.Local != 2 {
+			t.Errorf("status=%q local=%d, want done / 2", rep.Status, rep.Plan.Local)
+		}
+		if !strings.Contains(rep.Markdown, "file://") {
+			t.Errorf("report missing file:// citation:\n%s", rep.Markdown)
+		}
+		if !slices.Contains(rep.UnreadableLocal, badZip) {
+			t.Errorf("UnreadableLocal = %v, want %q", rep.UnreadableLocal, badZip)
+		}
+	})
+}

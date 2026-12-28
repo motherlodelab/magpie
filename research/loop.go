@@ -51,7 +51,11 @@ func (r *run) sub(ctx context.Context, g *errgroup.Group, a Angle) error {
 		}
 		searched = true
 		usable := 0
-		for _, u := range r.pick(lists) {
+		urls := r.pick(lists)
+		if r.localCount > 0 {
+			urls = append(r.pickLocal(t.q), urls...)
+		}
+		for _, u := range urls {
 			if err != nil {
 				break
 			}
@@ -214,6 +218,9 @@ func (r *run) pick(lists [][]scrape.SearchHit) []string {
 // resume reads it again. It returns the usable facts and the tasks to
 // queue first.
 func (r *run) read(ctx context.Context, a Angle, u, target string) (int, []task, error) {
+	if isLocalURL(u) {
+		return r.readLocal(ctx, a, u, target)
+	}
 	if err := r.syncControl(); err != nil {
 		return 0, nil, err
 	}
@@ -398,7 +405,7 @@ func (r *run) extractPage(ctx context.Context, a Angle, u, title, md string, pin
 		r.warn("judge %s: %v", u, err) // facts stay unverified: the writer excludes them
 	}
 
-	domain := regDomain(hostOf(u))
+	domain := sourceLabel(u)
 	var front []task
 	r.mu.Lock()
 	r.usable += len(usable)
@@ -459,7 +466,7 @@ func (r *run) pivotClaim(id string) string {
 }
 
 func finding(id, claim, u string) string {
-	return id + " " + oneLine(claim) + " (" + regDomain(hostOf(u)) + ")"
+	return id + " " + oneLine(claim) + " (" + sourceLabel(u) + ")"
 }
 
 // replan is the lead's turn after a sub-researcher reports (leadMu held):

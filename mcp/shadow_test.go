@@ -24,6 +24,7 @@ var shadowIns = []struct {
 	{"ExtractIn", func() any { return &ExtractIn{} }},
 	{"BatchIn", func() any { return &BatchIn{} }},
 	{"SummarizeIn", func() any { return &SummarizeIn{} }},
+	{"ResearchIn", func() any { return &ResearchIn{} }},
 	{"ArchiveSearchIn", func() any { return &ArchiveSearchIn{} }},
 	{"SearchIn", func() any { return &SearchIn{} }},
 }
@@ -44,6 +45,8 @@ func sampleFor(t *testing.T, typ reflect.Type, field string) reflect.Value {
 		return reflect.ValueOf(FlexBool(true))
 	case reflect.TypeFor[FlexInt]():
 		return reflect.ValueOf(FlexInt(7))
+	case reflect.TypeFor[float64]():
+		return reflect.ValueOf(1.25)
 	case reflect.TypeFor[StringList]():
 		return reflect.ValueOf(StringList{"a-" + field, "b"})
 	}

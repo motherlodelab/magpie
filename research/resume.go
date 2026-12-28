@@ -28,6 +28,7 @@ func (r *run) load(rr store.ResearchRun) error {
 	if err := json.Unmarshal([]byte(rr.Plan), &r.plan); err != nil {
 		return fmt.Errorf("research: resume %s: plan: %w", r.id, err)
 	}
+	r.localCount = r.plan.Local
 	r.steer = rr.Steer
 	urls, err := r.d.DB.CrawlURLs(r.id)
 	if err != nil {
