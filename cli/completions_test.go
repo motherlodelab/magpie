@@ -120,7 +120,7 @@ func TestCompletions_EnumFlags(t *testing.T) {
 		{
 			name: "scrape --page-format",
 			args: []string{"scrape", "--page-format", ""},
-			want: []string{"markdown", "llm", "text", "json", "html", "raw", "screenshot"},
+			want: []string{"markdown", "llm", "text", "json", "html", "raw", "screenshot", "tables"},
 		},
 		{
 			name: "scrape --render",

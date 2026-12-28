@@ -26,7 +26,7 @@ type ScrapeIn struct {
 	Schema          FlexMap    `json:"schema,omitempty" jsonschema:"JSON Schema object; omit for cleaned markdown only"`
 	Render          string     `json:"render,omitempty" jsonschema:"auto, static, or browser"`
 	UseCache        *FlexBool  `json:"use_cache,omitempty" jsonschema:"apply cached selectors when available"`
-	PageFormat      string     `json:"page_format,omitempty" jsonschema:"page output format: markdown, llm, text, json, html, raw, or screenshot"`
+	PageFormat      string     `json:"page_format,omitempty" jsonschema:"page output format: markdown, llm, text, json, html, raw, screenshot, or tables"`
 	Include         StringList `json:"include,omitempty" jsonschema:"CSS selectors: scrape only matching subtrees"`
 	Exclude         StringList `json:"exclude,omitempty" jsonschema:"CSS selectors: drop matching nodes"`
 	OnlyMainContent *FlexBool  `json:"only_main_content,omitempty" jsonschema:"main-content only"`

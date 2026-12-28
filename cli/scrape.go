@@ -73,7 +73,7 @@ func newScrapeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&out, "out", "", "output path (default stdout)")
 	cmd.Flags().StringVar(&format, "format", "", "json|jsonl (csv|sqlite are crawl and batch formats)")
 	cmd.Flags().BoolVar(&noCache, "no-cache", false, "bypass selector cache")
-	cmd.Flags().StringVar(&pageFormat, "page-format", "", "page output format: markdown|llm|text|json|html|raw|screenshot")
+	cmd.Flags().StringVar(&pageFormat, "page-format", "", "page output format: markdown|llm|text|json|html|raw|screenshot|tables")
 	cmd.Flags().StringSliceVar(&include, "include", nil, "comma-separated CSS selectors: scrape only matching subtrees")
 	cmd.Flags().StringSliceVar(&exclude, "exclude", nil, "comma-separated CSS selectors: drop matching nodes")
 	cmd.Flags().BoolVar(&onlyMainContent, "only-main-content", false, "main-content only (trafilatura already does this)")
@@ -264,7 +264,7 @@ func runScrape(ctx context.Context, rawURL string, o scrapeOptions) error {
 				return merr
 			}
 			return writeOut(cfg.Out, doc)
-		case "llm", "text", "html", "raw":
+		case "llm", "text", "html", "raw", "tables":
 			return writeOut(cfg.Out, res.Rendered)
 		}
 		mdoc, merr := markdownDoc(res)

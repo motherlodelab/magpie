@@ -1,6 +1,7 @@
 package clean_test
 
 import (
+	"encoding/json"
 	"flag"
 	"os"
 	"path/filepath"
@@ -184,4 +185,45 @@ func TestClean_HTMLField(t *testing.T) {
 
 	// PDF branch produces no HTML (cleanPDF never sets the field — the
 	// Render <article> wrapper for empty-HTML pages is pinned in llm_test).
+}
+
+func TestClean_TablesFieldAdditive(t *testing.T) {
+	t.Parallel()
+	// Table-free page: CleanedPage.Tables is nil and omitted from JSON.
+	const noTable = `<html><head><title>Plain</title></head><body><article><p>` +
+		`This is a table-free article with enough words to clean without falling back to a thin shell.` +
+		`</p></article></body></html>`
+	plain, err := clean.Clean(t.Context(), clean.RawPage{HTML: []byte(noTable), FinalURL: "https://example.com/plain"})
+	if err != nil {
+		t.Fatalf("Clean(noTable): %v", err)
+	}
+	if len(plain.Tables) != 0 {
+		t.Fatalf("plain.Tables = %#v, want empty", plain.Tables)
+	}
+	if plain.DocKind != "html" {
+		t.Errorf("plain.DocKind = %q, want html", plain.DocKind)
+	}
+	rawJSON, err := json.Marshal(plain)
+	if err != nil {
+		t.Fatalf("Marshal(plain): %v", err)
+	}
+	if strings.Contains(string(rawJSON), `"tables"`) {
+		t.Errorf("table-free page JSON must omit tables key, got %s", rawJSON)
+	}
+
+	// Page with table (article fixture): Tables populated and serialized.
+	got := cleanFile(t, "article")
+	if len(got.Tables) != 1 {
+		t.Fatalf("article.Tables len = %d, want 1", len(got.Tables))
+	}
+	if got.Tables[0].Headers[0] != "Model" || len(got.Tables[0].Rows) != 3 {
+		t.Errorf("article.Tables[0] = %#v", got.Tables[0])
+	}
+	withTablesJSON, err := json.Marshal(got)
+	if err != nil {
+		t.Fatalf("Marshal(article): %v", err)
+	}
+	if !strings.Contains(string(withTablesJSON), `"tables":[`) {
+		t.Errorf("article JSON missing tables key: %s", withTablesJSON)
+	}
 }

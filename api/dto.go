@@ -20,7 +20,7 @@ type ScrapeRequest struct {
 	Schema     any      `json:"schema,omitempty" jsonschema:"inline JSON Schema (draft 2020-12) to extract against; omit for cleaned markdown only. Mutually exclusive with schema_name"`
 	SchemaName string   `json:"schema_name,omitempty" jsonschema:"a shared schema-library name (magpie schema ls); ignored when schema is set"`
 	Render     string   `json:"render,omitempty" jsonschema:"auto|static|browser (default auto)"`
-	PageFormat string   `json:"page_format,omitempty" jsonschema:"markdown|llm|text|json|html|raw|screenshot (default markdown; screenshot returns base64 PNG in content)"`
+	PageFormat string   `json:"page_format,omitempty" jsonschema:"markdown|llm|text|json|html|raw|screenshot|tables (default markdown; screenshot returns base64 PNG in content; tables returns JSON array of extracted tables)"`
 	Vertical   string   `json:"vertical,omitempty" jsonschema:"zero-LLM typed extractor: auto or a name (magpie vertical --list); replaces the schema path"`
 	Actions    []string `json:"actions,omitempty" jsonschema:"browser action lines, one per element: click <sel> | type <sel> <text> | scroll <n|top|bottom> | wait <ms> | wait-for <sel> | select <sel> <value> | press <key> | hover <sel> | wait-idle [ms] | eval-js <expr> | screenshot (forces browser rendering)"`
 	Lang       string   `json:"lang,omitempty" jsonschema:"Accept-Language header value, e.g. fr-CA,fr;q=0.9 (no control characters)"`

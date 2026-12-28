@@ -1123,7 +1123,7 @@ func TestMCP_PageFormatUnion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"html", "raw", "screenshot"} {
+	for _, want := range []string{"html", "raw", "screenshot", "tables"} {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("content %s missing %q", raw, want)
 		}

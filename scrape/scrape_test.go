@@ -1,6 +1,8 @@
 package scrape_test
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -321,7 +323,7 @@ func TestRun_KeepsCleanedPage(t *testing.T) {
 	fx := &fakeExtractor{script: map[string]any{"title": "Widget"}}
 	db := openScrapeDB(t)
 	origin := scrapeOrigin(t, scrapeHTML)
-	for _, f := range []string{"markdown", "llm", "text", "json", "html"} {
+	for _, f := range []string{"markdown", "llm", "text", "json", "html", "tables"} {
 		res, err := scrape.Run(context.Background(), fakeDeps(db, fx, ""), origin, scrape.Options{Render: "static", PageFormat: f})
 		if err != nil {
 			t.Fatalf("Run %s: %v", f, err)
@@ -757,5 +759,61 @@ func TestResult_CleanedCarriesHiddenStripped(t *testing.T) {
 	}
 	if cleanRes.Cleaned.HiddenStripped != 0 {
 		t.Errorf("cleanRes.Cleaned.HiddenStripped = %d, want 0", cleanRes.Cleaned.HiddenStripped)
+	}
+}
+
+func TestRun_RichDocsZeroLLM(t *testing.T) {
+	var docxBuf bytes.Buffer
+	zw := zip.NewWriter(&docxBuf)
+	w, err := zw.Create("word/document.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte(`<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Spec</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>K</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>V</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:r><w:t>a</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>1</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/doc.docx":
+			w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+			_, _ = w.Write(docxBuf.Bytes()) //nolint:errcheck // httptest local fixture
+		case "/data.csv":
+			w.Header().Set("Content-Type", "text/csv")
+			_, _ = w.Write([]byte("Col1,Col2\nx,42\n")) //nolint:errcheck // httptest local fixture
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	db := openScrapeDB(t)
+	buildCalls := 0
+	deps := scrape.Deps{
+		DB: db,
+		ExtractorFor: func(_, _, _ string, _ *extract.Schema, _ string) (extract.Extractor, error) {
+			buildCalls++
+			return nil, errors.New("unexpected extractor construction")
+		},
+	}
+
+	resDocx, err := scrape.Run(context.Background(), deps, srv.URL+"/doc.docx", scrape.Options{Render: "auto", PageFormat: "tables"})
+	if err != nil {
+		t.Fatalf("Run(docx): %v", err)
+	}
+	if resDocx.Cleaned.DocKind != "docx" || len(resDocx.Cleaned.Tables) != 1 || !strings.Contains(resDocx.Rendered, `"K"`) {
+		t.Errorf("docx result = kind=%q tables=%d rendered=%q", resDocx.Cleaned.DocKind, len(resDocx.Cleaned.Tables), resDocx.Rendered)
+	}
+
+	resCSV, err := scrape.Run(context.Background(), deps, srv.URL+"/data.csv", scrape.Options{Render: "auto", PageFormat: "tables"})
+	if err != nil {
+		t.Fatalf("Run(csv): %v", err)
+	}
+	if resCSV.Cleaned.DocKind != "csv" || len(resCSV.Cleaned.Tables) != 1 || !strings.Contains(resCSV.Rendered, `"Col1"`) {
+		t.Errorf("csv result = kind=%q tables=%d rendered=%q", resCSV.Cleaned.DocKind, len(resCSV.Cleaned.Tables), resCSV.Rendered)
+	}
+	if buildCalls != 0 {
+		t.Errorf("ExtractorFor called %d times, want 0", buildCalls)
 	}
 }
