@@ -62,6 +62,10 @@ func registerCompletions(root *cobra.Command) {
 			for _, sub := range cmd.Commands() {
 				registerFlagCompletion(sub, "kind", completeValues("snapshot", "record", "report"))
 			}
+		case "webhook":
+			for _, sub := range cmd.Commands() {
+				registerFlagCompletion(sub, "status", completeValues("pending", "delivering", "delivered", "dead"))
+			}
 		}
 	}
 }

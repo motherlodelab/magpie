@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/motherlodelab/magpie/clean"
+	"github.com/motherlodelab/magpie/store"
 	"github.com/motherlodelab/magpie/webhook"
 )
 
@@ -82,7 +83,7 @@ func CheckForChange(ctx context.Context, d Deps, rawURL string, o Options) (Watc
 		return WatchResult{}, err
 	}
 	if out.Changed && o.Webhook != "" {
-		out.WebhookStatus = postWebhook(ctx, rawURL, o.Webhook, out)
+		out.WebhookStatus = postWebhook(ctx, d.DB, rawURL, o.Webhook, out)
 	}
 	return out, nil
 }
@@ -123,12 +124,12 @@ type webhookPayload struct {
 	Diff    string `json:"diff"`
 }
 
-// postWebhook fires the change notification exactly once (cron re-runs
-// are the retry), unsigned, with the v1 payload, through webhook.Send —
-// the one delivery engine core and the desktop share. The message id
-// derives from the new content hash, so a re-post of the same change is
-// recognisably the same message.
-func postWebhook(ctx context.Context, rawURL, webhookURL string, res WatchResult) string {
+// postWebhook fires the change notification inline once (CLI contract:
+// exactly once, unsigned; cron re-runs or `magpie webhook flush` retry)
+// and persists the delivery row in webhook_deliveries. The message id
+// derives from the new content hash, so a replay of the same change
+// carries the exact same webhook-id.
+func postWebhook(ctx context.Context, db *store.DB, rawURL, webhookURL string, res WatchResult) string {
 	body, err := json.Marshal(webhookPayload{
 		URL: rawURL, Changed: res.Changed,
 		OldHash: res.OldHash, NewHash: res.NewHash, Diff: res.Diff,
@@ -136,7 +137,50 @@ func postWebhook(ctx context.Context, rawURL, webhookURL string, res WatchResult
 	if err != nil {
 		return "failed: " + err.Error()
 	}
-	r := webhook.Send(ctx, webhookURL, "", "msg_"+res.NewHash[:24], body, webhook.Options{Tries: 1}) // CLI contract: exactly once, unsigned; cron re-runs are the retry
+	msgID := "msg_" + res.NewHash[:24]
+	var deliveryID string
+	if db != nil {
+		q := webhook.NewQueue(db, webhook.QueueOptions{})
+		deliveryID, _ = q.Enqueue(ctx, webhook.Delivery{ //nolint:errcheck // best-effort persistence; watch check must not fail
+			Endpoint: webhookURL,
+			Event:    "watch.changed",
+			MsgID:    msgID,
+			Payload:  body,
+		})
+	}
+	r := webhook.Send(ctx, webhookURL, "", msgID, body, webhook.Options{Tries: 1}) // CLI contract: exactly once, unsigned
+	if db != nil && deliveryID != "" {
+		now := time.Now().UTC()
+		attempts := max(r.Attempts, 1)
+		switch {
+		case r.Err == nil:
+			_ = db.FinishDelivery(deliveryID, store.DeliveryOutcome{ //nolint:errcheck // best-effort persistence
+				Status:     store.DeliveryDelivered,
+				HTTPCode:   r.Status,
+				LatencyMs:  r.Latency.Milliseconds(),
+				Attempts:   attempts,
+				FinishedAt: now,
+			})
+		case webhook.IsRetryable(r):
+			_ = db.FinishDelivery(deliveryID, store.DeliveryOutcome{ //nolint:errcheck // best-effort persistence
+				Status:      store.DeliveryPending,
+				HTTPCode:    r.Status,
+				LatencyMs:   r.Latency.Milliseconds(),
+				Error:       r.Err.Error(),
+				Attempts:    attempts,
+				NextRetryAt: now.Add(2 * time.Second),
+			})
+		default:
+			_ = db.FinishDelivery(deliveryID, store.DeliveryOutcome{ //nolint:errcheck // best-effort persistence
+				Status:     store.DeliveryDead,
+				HTTPCode:   r.Status,
+				LatencyMs:  r.Latency.Milliseconds(),
+				Error:      r.Err.Error(),
+				Attempts:   attempts,
+				FinishedAt: now,
+			})
+		}
+	}
 	if r.Err != nil {
 		return "failed: " + r.Err.Error()
 	}

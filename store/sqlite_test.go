@@ -30,7 +30,7 @@ func openTempDB(t *testing.T) *store.DB {
 
 func TestTablesExist(t *testing.T) {
 	db := openTempDB(t)
-	for _, tbl := range []string{"selector_cache", "crawl_state", "dedup", "run_history", "llm_calls", "snapshots", "research_runs", "facts", "jobs", "records"} {
+	for _, tbl := range []string{"selector_cache", "crawl_state", "dedup", "run_history", "llm_calls", "snapshots", "research_runs", "facts", "jobs", "records", "webhook_deliveries"} {
 		n, err := db.TableCount(tbl)
 		if err != nil {
 			t.Errorf("table %s: %v", tbl, err)
@@ -966,6 +966,9 @@ func TestOpen_AdditiveTablesOnly(t *testing.T) {
 		"table:run_snapshots",
 		"table:selector_cache",
 		"table:snapshots",
+		// F-21 additive webhook queue table + index
+		"index:idx_webhook_due",
+		"table:webhook_deliveries",
 		// F-42a additive tables (archive_docs + archive_fts + FTS5 shadow tables)
 		"table:archive_docs",
 		"table:archive_fts",

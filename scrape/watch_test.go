@@ -608,3 +608,57 @@ func TestWatch_ScopedFirstCheckAfterUnscopedIsChange(t *testing.T) {
 		t.Errorf("second scoped check on unchanged page reported changed=true: diff=%q", res.Diff)
 	}
 }
+
+func TestWatch_OncePersistsDeliveryRow(t *testing.T) {
+	cases := []struct {
+		name       string
+		statusCode int32
+		wantStatus string
+		wantPrefix string
+	}{
+		{"delivered 200", 200, store.DeliveryDelivered, "sent"},
+		{"retryable 500", 500, store.DeliveryPending, "failed:"},
+		{"non-retryable 400", 400, store.DeliveryDead, "failed:"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openScrapeDB(t)
+			wf := &watchFetcher{body: pricePage("10")}
+			sink := newWebhookSink(t)
+			atomic.StoreInt32(&sink.status, tc.statusCode)
+			deps := scrape.Deps{DB: db, Fetcher: wf}
+			rawURL := "https://shop.example.com/persist"
+
+			if _, err := scrape.CheckForChange(context.Background(), deps, rawURL, scrape.Options{Render: "static", Webhook: sink.srv.URL}); err != nil {
+				t.Fatalf("baseline: %v", err)
+			}
+			wf.set(pricePage("20"))
+			res, err := scrape.CheckForChange(context.Background(), deps, rawURL, scrape.Options{Render: "static", Webhook: sink.srv.URL})
+			if err != nil {
+				t.Fatalf("change: %v", err)
+			}
+			if !strings.HasPrefix(res.WebhookStatus, tc.wantPrefix) {
+				t.Errorf("WebhookStatus = %q, want prefix %q", res.WebhookStatus, tc.wantPrefix)
+			}
+
+			rows, err := db.ListDeliveries("", "", 10)
+			if err != nil {
+				t.Fatalf("ListDeliveries: %v", err)
+			}
+			if len(rows) != 1 {
+				t.Fatalf("webhook_deliveries rows = %d, want 1", len(rows))
+			}
+			row := rows[0]
+			wantMsgID := "msg_" + res.NewHash[:24]
+			if row.MsgID != wantMsgID {
+				t.Errorf("msg_id = %q, want %q", row.MsgID, wantMsgID)
+			}
+			if row.Status != tc.wantStatus {
+				t.Errorf("status = %q, want %q", row.Status, tc.wantStatus)
+			}
+			if row.Endpoint != sink.srv.URL || row.Event != "watch.changed" || row.Attempts != 1 || row.HTTPCode != int(tc.statusCode) {
+				t.Errorf("row = %+v, want endpoint=%s event=watch.changed attempts=1 http_code=%d", row, sink.srv.URL, tc.statusCode)
+			}
+		})
+	}
+}

@@ -1,0 +1,18 @@
+{
+  "routing_key": "rk_test_0123456789abcdef",
+  "event_action": "trigger",
+  "payload": {
+    "summary": "Magpie watch.changed: https://example.com/pricing",
+    "source": "https://example.com/pricing",
+    "severity": "info",
+    "timestamp": "2026-12-28T12:00:00Z",
+    "component": "magpie",
+    "custom_details": {
+      "url": "https://example.com/pricing",
+      "changed": true,
+      "old_hash": "aaa111",
+      "new_hash": "bbb222",
+      "diff": "- 10\n+ 20"
+    }
+  }
+}
