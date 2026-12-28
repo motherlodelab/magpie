@@ -210,9 +210,10 @@ type PricedModel struct {
 // — the per-provider view of the cost data behind every "what does this
 // provider cost" surface (desktop Settings tooltips, help text).
 type Pricing struct {
-	Billing string        // BillingMetered | BillingUsage | BillingFlat | BillingLocal
-	Note    string        // one line on how the bill works
-	Models  []PricedModel // ordered, flagship first; nil unless metered or usage
+	Billing     string        // BillingMetered | BillingUsage | BillingFlat | BillingLocal
+	Note        string        // one line on how the bill works
+	Models      []PricedModel // ordered, flagship first; nil unless metered or usage
+	KnownModels []string      // model ids the provider is documented to serve when no per-token rate applies; nil for metered/usage providers, whose Models already lists them
 }
 
 // providerPricing maps each registry provider to the vendor groups whose
@@ -224,12 +225,20 @@ var providerPricing = map[string]Pricing{
 	"openai": {Billing: BillingMetered,
 		Note:   "API key, metered per token — Standard tier, prompts up to 272K. The gpt-*-codex ids bill through the codex provider's subscription instead.",
 		Models: groupModels("openai")},
-	"gemini":          {Billing: BillingMetered, Note: "AI Studio API key, metered per token at the rates below (the Flash promo ends Dec 31 2026).", Models: groupModels("google")},
-	"google-ai-ultra": {Billing: BillingFlat, Note: "Google AI Ultra subscription via Google sign-in — nothing is booked per call and cost caps don't apply. Requests follow Google's Unpaid Services terms (prompts and responses may be logged and reviewed). Models: gemini-3.5-flash-lite, gemini-4-hydrogen, gemini-4-neon, gemini-4-carbon."},
-	"deepseek":        {Billing: BillingMetered, Note: "API key, metered per token — peak rates (off-peak is half).", Models: groupModels("deepseek")},
-	"zai":             {Billing: BillingMetered, Note: "API key, pay-as-you-go, metered per token at the rates below.", Models: groupModels("zai")},
-	"zai-coding":      {Billing: BillingFlat, Note: "Use your GLM Coding Plan key — the one Pi or Claude Code uses; plan keys and pay-as-you-go keys are not interchangeable. Nothing is booked per call and cost caps don't apply. z.ai limits the plan to its listed tools; magpie is not on that list, so use is at your own risk. Models: glm-5.4, glm-5.3, glm-5.3-flash."},
-	"kimi":            {Billing: BillingMetered, Note: "API key, pay-as-you-go, metered per token at the rates below. K3.1 Pro always reasons; reasoning tokens bill as output.", Models: groupModels("kimi")},
+	"gemini": {Billing: BillingMetered, Note: "AI Studio API key, metered per token at the rates below (the Flash promo ends Dec 31 2026).", Models: groupModels("google")},
+	"google-ai-ultra": {
+		Billing:     BillingFlat,
+		Note:        "Google AI Ultra subscription via Google sign-in — nothing is booked per call and cost caps don't apply. Requests follow Google's Unpaid Services terms (prompts and responses may be logged and reviewed). Models: gemini-3.5-flash-lite, gemini-4-hydrogen, gemini-4-neon, gemini-4-carbon.",
+		KnownModels: []string{"gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"},
+	},
+	"deepseek": {Billing: BillingMetered, Note: "API key, metered per token — peak rates (off-peak is half).", Models: groupModels("deepseek")},
+	"zai":      {Billing: BillingMetered, Note: "API key, pay-as-you-go, metered per token at the rates below.", Models: groupModels("zai")},
+	"zai-coding": {
+		Billing:     BillingFlat,
+		Note:        "Use your GLM Coding Plan key — the one Pi or Claude Code uses; plan keys and pay-as-you-go keys are not interchangeable. Nothing is booked per call and cost caps don't apply. z.ai limits the plan to its listed tools; magpie is not on that list, so use is at your own risk. Models: glm-5.4, glm-5.3, glm-5.3-flash.",
+		KnownModels: []string{"glm-5.4", "glm-5.3", "glm-5.3-flash"},
+	},
+	"kimi": {Billing: BillingMetered, Note: "API key, pay-as-you-go, metered per token at the rates below. K3.1 Pro always reasons; reasoning tokens bill as output.", Models: groupModels("kimi")},
 	"openrouter": {Billing: BillingUsage,
 		Note:   "Any catalogue model (vendor/model). The provider-reported cost of each call is booked; the row below is only the fallback when it is absent.",
 		Models: groupModels("openrouter")},
@@ -243,13 +252,14 @@ var providerPricing = map[string]Pricing{
 
 // ProviderPricing returns the pricing view for a registry provider
 // (case-insensitive); an unknown name reports Billing "unknown". The
-// Models slice is a copy.
+// Models and KnownModels slices are copies.
 func ProviderPricing(provider string) Pricing {
 	p, ok := providerPricing[strings.ToLower(provider)]
 	if !ok {
 		return Pricing{Billing: "unknown", Note: "not a registry provider"}
 	}
 	p.Models = slices.Clone(p.Models)
+	p.KnownModels = slices.Clone(p.KnownModels)
 	return p
 }
 
