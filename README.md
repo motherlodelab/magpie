@@ -17,7 +17,7 @@ fetch (static → challenge detect → optional real browser)
 
 **Highlights:** SSRF-guarded fetching · TLS impersonation · proxy pool
 with failover · bot-challenge detection · PDF support · sitemap mapping ·
-scoped crawling · zero-LLM verticals · schema library · 15-tool MCP server · WASM plugins.
+scoped crawling · zero-LLM verticals · schema library · 16-tool MCP server · WASM plugins.
 
 ## Table of Contents
 
@@ -784,6 +784,23 @@ Actions driving `once: true` (`every` is the loop interval, not a cron
 expression). `header_profile` and `as` are different flags (request header
 bundle vs saved credential profile) and keep their own names.
 
+#### `magpie archive` — search and manage the local full-text archive
+
+Every snapshot, crawl record, and finished research report is indexed into a
+local SQLite FTS5 archive (`unicode61` diacritics folding, offline, zero LLM).
+
+```bash
+magpie archive search "price drop" --kind snapshot --limit 25 --json
+magpie archive reindex --full
+magpie archive stats
+```
+
+| Subcommand | Flags | Action |
+| :-- | :-- | :-- |
+| `search <q>` | `--kind snapshot\|record\|report`, `--run <id>`, `--limit N`, `--json` | BM25-ranked full-text search; `--json` emits one `{kind,url,run_id,checked_at,title,snippet,rank}` object per line |
+| `reindex` | `--full` | Backfill pending documents to completion (`--full` rebuilds from scratch) |
+| `stats` | — | Print `docs indexed`, `pending`, and `db bytes` |
+
 #### `magpie serve` — serve the pipeline over MCP
 
 ```bash
@@ -811,7 +828,7 @@ bounded or use HTTP mode with generous client timeouts. Under `serve`,
 at once) and returns `{run_id, status: "queued"}` at once — poll that
 `run_id`. `--api` mounts the REST API beside `/mcp` (see
 [REST API](#rest-api-serve---api)); `--compat firecrawl` adds Firecrawl's
-v2 shapes under `/v2/*`. See [MCP server](#mcp-server) for the 15-tool list.
+v2 shapes under `/v2/*`. See [MCP server](#mcp-server) for the 16-tool list.
 
 #### REST API (`serve --api`)
 
@@ -985,7 +1002,7 @@ keyring > config file.
 | :-- | :-- |
 | 0 | ok |
 | 1 | runtime error |
-| 2 | usage error — incl. non-public/SSRF-rejected URLs, proxy-pool config errors, a `--schema <name>` that is neither a file nor a library entry, and a mis-shaped list schema (a bare top-level `array`, or more than one array of objects — the message says to wrap the array in an object property) |
+| 2 | usage error — incl. non-public/SSRF-rejected URLs, proxy-pool config errors, a `--schema <name>` that is neither a file nor a library entry, an empty `archive search` query, and a mis-shaped list schema (a bare top-level `array`, or more than one array of objects — the message says to wrap the array in an object property) |
 | 3 | all-failed (batch/crawl) — incl. a store with no catalog (`magpie shopify`) and `cache heal` with fewer than 2 usable samples |
 | 4 | partial success — incl. `crawl --status` with an unknown run_id |
 | 5 | robots-blocked — aborts a single-seed crawl; in a `--seeds-file` run only when **every** seed is blocked (blocked seeds are otherwise skipped with a warning) |
@@ -1195,7 +1212,7 @@ print the generic stanza:
 ```
 
 A ready-made agent skill lives in [`skill/SKILL.md`](skill/SKILL.md) — CLI verbs,
-the 15 tools below, and zero-LLM-first guidance for skill-compatible runners
+the 16 tools below, and zero-LLM-first guidance for skill-compatible runners
 (Claude Code, Cursor, …).
 
 | Tool | Action |
@@ -1215,6 +1232,7 @@ the 15 tools below, and zero-LLM-first guidance for skill-compatible runners
 | `search` | Search the web via BYOK/no-key SERP providers, optionally scrape the top hits |
 | `research` | Deep research: plan, search, read, verify every quote against a stored snapshot, write a cited report (`max_cost_usd` cap, at most the server's `--max-cost`, default $1; poll with `run_id` alone — the first progress message carries it) |
 | `probe_url` | Pre-flight a URL before `scrape_url`: quality, bot-challenge vendor, JS score, data islands, matching verticals, robots.txt, sitemap, cached selectors + the recommended strategy and `magpie scrape` command (zero LLM, zero browser; a fetch failure comes back as `strategy: "unreachable"`, never a tool error) |
+| `archive_search` | Full-text search stored snapshots, crawl records, and research reports in the local SQLite FTS5 archive (offline, zero LLM; optional `kind`, `run_id`, `limit`) |
 
 On a page that fails the quality gate, `scrape_url` with `suggest_api: true` still returns an error result (`isError`), carrying the endpoints as `suggested_api` (structured content) and as `suggested_api:` lines in the error text.
 

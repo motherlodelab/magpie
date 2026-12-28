@@ -167,7 +167,7 @@ func TestToolCatalog(t *testing.T) {
 		got = append(got, tl.Name)
 	}
 	want := []string{"scrape_url", "crawl_site", "extract_structured", "get_cached_selectors",
-		"batch", "map", "summarize", "diff", "brand", "list_extractors", "vertical_scrape", "search", "research", "probe_url", "get_vertical_schema"}
+		"batch", "map", "summarize", "diff", "brand", "list_extractors", "vertical_scrape", "search", "research", "probe_url", "get_vertical_schema", "archive_search"}
 	if len(got) != len(want) {
 		t.Fatalf("tool count = %d (%v), want %d", len(got), got, len(want))
 	}
@@ -184,7 +184,9 @@ func TestToolCatalog(t *testing.T) {
 
 // TestMCPServer_ToolCount is the ONE place the tool count is asserted;
 // the lane that lands a tool updates it (14 after probe_url, 15 after
-// F-06's get_vertical_schema — now 15).
+// F-06's get_vertical_schema, 16 after F-42a's archive_search — now 16).
+// Also locks README.md's MCP section and skill/SKILL.md to the same number
+// so docs never drift behind the server (US-T17-4).
 func TestMCPServer_ToolCount(t *testing.T) {
 	db := openMCPDB(t)
 	cs := dialInMemory(t, testMCPServer(t, db, &fakeExtractor{}), nil)
@@ -192,12 +194,91 @@ func TestMCPServer_ToolCount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	if len(tools.Tools) != 15 {
+	if len(tools.Tools) != 16 {
 		var names []string
 		for _, tl := range tools.Tools {
 			names = append(names, tl.Name)
 		}
-		t.Errorf("tool count = %d (%v), want 15", len(tools.Tools), names)
+		t.Errorf("tool count = %d (%v), want 16", len(tools.Tools), names)
+	}
+	readmeRaw, err := os.ReadFile(filepath.Join("..", "README.md"))
+	if err != nil {
+		t.Fatalf("read README.md: %v", err)
+	}
+	readme := string(readmeRaw)
+	_, mcpSec, ok := strings.Cut(readme, "## MCP server")
+	if !ok {
+		t.Fatal("README.md missing '## MCP server' section")
+	}
+	if !strings.Contains(mcpSec, "16") || !strings.Contains(mcpSec, "archive_search") {
+		t.Errorf("README.md MCP section must mention 16 tools and archive_search")
+	}
+	skillRaw, err := os.ReadFile(filepath.Join("..", "skill", "SKILL.md"))
+	if err != nil {
+		t.Fatalf("read skill/SKILL.md: %v", err)
+	}
+	skill := string(skillRaw)
+	if !strings.Contains(skill, "16") || !strings.Contains(skill, "archive_search") {
+		t.Errorf("skill/SKILL.md must mention 16 tools and archive_search")
+	}
+}
+
+func TestArchiveSearch_Tool(t *testing.T) {
+	db := openMCPDB(t)
+	if _, err := db.PutSnapshot("https://mcp.test/page", "h1", "# Espresso\n\nPrice drop on beans.", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.BeginRun("run-mcp", "crawl"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.InsertRecord("run-mcp", "https://mcp.test/item", `{"Title":"Price Drop Bean","Price":14}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.BeginRun("res-mcp", "research"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutResearchRun(store.ResearchRun{RunID: "res-mcp", Question: "Bean prices", Plan: "{}", Options: "{}"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.FinishResearchRun("res-mcp", "done", "# Report\n\nConfirmed price drop on coffee beans."); err != nil {
+		t.Fatal(err)
+	}
+
+	cs := dialInMemory(t, testMCPServer(t, db, &fakeExtractor{}), nil)
+
+	// Unfiltered search returns all 3 hits as JSON text.
+	out := decodeOut(t, callTool(t, cs, "archive_search", map[string]any{"q": "price drop"}, ""))
+	hits, ok := out["hits"].([]any)
+	if !ok || len(hits) != 3 {
+		t.Fatalf("archive_search hits = %#v, want 3 hits", out["hits"])
+	}
+
+	// Filtered search with stringy limit ("5") proves widenedTool + FlexInt.
+	filtered := decodeOut(t, callTool(t, cs, "archive_search", map[string]any{
+		"q":      "price drop",
+		"kind":   "record",
+		"run_id": "run-mcp",
+		"limit":  "5",
+	}, ""))
+	fhits, ok := filtered["hits"].([]any)
+	if !ok || len(fhits) != 1 {
+		t.Fatalf("filtered archive_search hits = %#v, want 1 hit", filtered["hits"])
+	}
+	first := fhits[0].(map[string]any)
+	if first["kind"] != "record" || first["run_id"] != "run-mcp" {
+		t.Errorf("first hit = %#v, want kind=record run_id=run-mcp", first)
+	}
+
+	// Empty query returns tool error.
+	res, err := cs.CallTool(context.Background(), &sdk.CallToolParams{
+		Name:      "archive_search",
+		Arguments: map[string]any{"q": "   "},
+	})
+	if err != nil {
+		t.Fatalf("CallTool transport err: %v", err)
+	}
+	if !res.IsError {
+		t.Errorf("empty query expected IsError=true, got %+v", res)
 	}
 }
 

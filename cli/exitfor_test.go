@@ -12,6 +12,7 @@ import (
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/scrape"
+	"github.com/motherlodelab/magpie/store"
 	"github.com/motherlodelab/magpie/vertical"
 )
 
@@ -49,6 +50,7 @@ func TestExitCode(t *testing.T) {
 		// LIST.2: the list-shape rejection at the crawl edge (the scrape edge
 		// rides *scrape.OptionsError above) — exit 2 before any I/O.
 		{"list shape (crawl edge)", fmt.Errorf("crawl: %w", extract.ErrListShape), 2},
+		{"empty archive query", fmt.Errorf("archive search: %w", store.ErrEmptyArchiveQuery), 2},
 		{"usage cmdError", fail(3, "crawl: no records extracted"), 3},
 	}
 	for _, tt := range tests {
@@ -76,6 +78,7 @@ func TestExitCode_DelegatesToScrape(t *testing.T) {
 		fmt.Errorf("vertical: %w", vertical.ErrNoCatalog),
 		fmt.Errorf("cache heal: %w", scrape.ErrHealTooFew),
 		fmt.Errorf("crawl: %w", extract.ErrListShape),
+		fmt.Errorf("archive: %w", store.ErrEmptyArchiveQuery),
 		errors.New("plain"),
 	}
 	for _, err := range pipeline {

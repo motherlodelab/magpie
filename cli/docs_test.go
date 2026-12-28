@@ -16,6 +16,8 @@ func TestDocs_Phase3Surface(t *testing.T) {
 		"magpie serve", "magpie build --with", "magpie_api_version",
 		// F-06: the schema library surface and its MCP twin.
 		"magpie schema", "get_vertical_schema",
+		// F-42a: local FTS5 archive search CLI and MCP tool.
+		"magpie archive", "archive_search",
 	} {
 		if !strings.Contains(string(readme), want) {
 			t.Errorf("README.md does not mention %q", want)

@@ -440,3 +440,18 @@ func (in *SummarizeIn) UnmarshalJSON(data []byte) error {
 	in.URL, in.Provider, in.Model = sh.URL, sh.Provider, sh.Model
 	return decodeFlexField("max_sentences", sh.MaxSentences, &in.MaxSentences)
 }
+
+// UnmarshalJSON decodes ArchiveSearchIn with param-named flex errors.
+func (in *ArchiveSearchIn) UnmarshalJSON(data []byte) error {
+	var sh struct {
+		Q     string          `json:"q"`
+		Kind  string          `json:"kind"`
+		RunID string          `json:"run_id"`
+		Limit json.RawMessage `json:"limit"`
+	}
+	if err := json.Unmarshal(data, &sh); err != nil {
+		return err
+	}
+	in.Q, in.Kind, in.RunID = sh.Q, sh.Kind, sh.RunID
+	return decodeFlexField("limit", sh.Limit, &in.Limit)
+}

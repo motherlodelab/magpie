@@ -1,7 +1,8 @@
 package mcp
 
 // Agent-surface tools (Phase C): batch, map, summarize, diff, brand,
-// list_extractors, vertical_scrape; plus get_vertical_schema (F-06).
+// list_extractors, vertical_scrape; plus get_vertical_schema (F-06) and
+// archive_search (F-42a).
 // Handlers are thin shims over scrape/,
 // crawl/, clean/, and vertical/ — same as tools.go. Item errors are data,
 // never whole-tool aborts.
@@ -409,5 +410,61 @@ func handleSearch(d Deps) func(context.Context, *sdk.CallToolRequest, SearchIn) 
 			records = []scrape.SearchRecord{}
 		}
 		return nil, SearchOut{Query: in.Query, Hits: records}, nil
+	}
+}
+
+// --- archive_search ---
+
+// ArchiveSearchIn is the archive_search input: full-text query over the local
+// SQLite FTS5 archive index (snapshots, crawl records, research reports).
+type ArchiveSearchIn struct {
+	Q     string  `json:"q" jsonschema:"search query words (matched against stored snapshots, records, and research reports)"`
+	Kind  string  `json:"kind,omitempty" jsonschema:"optional kind filter: snapshot, record, or report"`
+	RunID string  `json:"run_id,omitempty" jsonschema:"optional run_id filter"`
+	Limit FlexInt `json:"limit,omitempty" jsonschema:"max hits to return (default 25, max 100)"`
+}
+
+// ArchiveHitOut is one ranked match returned by archive_search.
+type ArchiveHitOut struct {
+	Kind      string  `json:"kind" jsonschema:"document kind: snapshot, record, or report"`
+	URL       string  `json:"url" jsonschema:"source URL (empty for research reports)"`
+	RunID     string  `json:"run_id" jsonschema:"run_id (when scoped to a run)"`
+	CheckedAt string  `json:"checked_at" jsonschema:"timestamp of the indexed document"`
+	Title     string  `json:"title" jsonschema:"document title or host"`
+	Snippet   string  `json:"snippet" jsonschema:"matching excerpt from the document body"`
+	Rank      float64 `json:"rank" jsonschema:"BM25 relevance score (lower is better)"`
+}
+
+// ArchiveSearchOut is the archive_search output.
+type ArchiveSearchOut struct {
+	Hits []ArchiveHitOut `json:"hits" jsonschema:"matching archive hits ordered by BM25 relevance"`
+}
+
+func handleArchiveSearch(d Deps) func(context.Context, *sdk.CallToolRequest, ArchiveSearchIn) (*sdk.CallToolResult, ArchiveSearchOut, error) {
+	return func(_ context.Context, _ *sdk.CallToolRequest, in ArchiveSearchIn) (*sdk.CallToolResult, ArchiveSearchOut, error) {
+		if d.DB == nil {
+			return nil, ArchiveSearchOut{}, fmt.Errorf("mcp: archive_search: store not configured")
+		}
+		hits, err := d.DB.SearchArchive(in.Q, store.ArchiveQuery{
+			Kind:  in.Kind,
+			RunID: in.RunID,
+			Limit: int(in.Limit),
+		})
+		if err != nil {
+			return nil, ArchiveSearchOut{}, fmt.Errorf("mcp: archive_search: %w", err)
+		}
+		out := make([]ArchiveHitOut, 0, len(hits))
+		for _, h := range hits {
+			out = append(out, ArchiveHitOut{
+				Kind:      h.Kind,
+				URL:       h.URL,
+				RunID:     h.RunID,
+				CheckedAt: h.CheckedAt,
+				Title:     h.Title,
+				Snippet:   h.Snippet,
+				Rank:      h.Rank,
+			})
+		}
+		return nil, ArchiveSearchOut{Hits: out}, nil
 	}
 }

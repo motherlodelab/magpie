@@ -63,11 +63,12 @@ preference:
 | `magpie shopify <store>` | Stream a Shopify store's catalog (`/products.json`, 250 per page) as product records, zero LLM; `--max-pages` caps the walk (default 50 pages, i.e. 12,500 products) |
 | `magpie schema [<vertical> \| ls \| new \| validate \| draft]` | Print a vertical's JSON Schema; manage the schema library that `--schema <name>` resolves |
 | `magpie run <recipe.yaml> [--var NAME=value] [--dry-run]` | Replay a saved run from a `.magpie.yaml` file (`kind: scrape\|crawl\|batch\|watch\|research`, one snake_case key per flag, `${VAR}` overrides); `--dry-run` validates and prints the options without fetching |
+| `magpie archive <search\|reindex\|stats>` | Full-text search stored snapshots, crawl records, and research reports in the local SQLite FTS5 archive (offline, zero LLM) |
 
 Run `magpie <verb> --help` for flags (output format, selectors, schema,
 browser escalation, proxy, cookies, …).
 
-## MCP tools (via `magpie serve`)
+## MCP tools (16 tools via `magpie serve`)
 
 | Tool | Action |
 | :-- | :-- |
@@ -85,7 +86,8 @@ browser escalation, proxy, cookies, …).
 | `get_vertical_schema` | JSON Schema (draft 2020-12) of a vertical's record — the exact shape `vertical_scrape` returns (zero LLM) |
 | `search` | Search the web via BYOK/no-key SERP providers, optionally scrape the top hits |
 | `research` | Deep research with verified citations (spends LLM tokens — cap it with `max_cost_usd`; poll a run with `run_id`) |
-| `probe_url` | Pre-flight a URL before `scrape_url`: quality, bot-challenge vendor, JS score, data islands, matching verticals, robots.txt, sitemap, cached selectors + the recommended strategy and `magpie scrape` command (zero LLM, zero browser; a fetch failure comes back as `strategy: "unreachable"`, not an error) |
+| `probe_url` | Pre-flight a URL before `scrape_url`: quality, bot-challenge vendor, JS score, data islands, matching verticals, robots.txt, sitemap, cached selectors + the recommended strategy and `magpie scrape` command (zero LLM, zero browser; a fetch failure comes back as `strategy: "unreachable"`, never a tool error) |
+| `archive_search` | Full-text search stored snapshots, crawl records, and research reports in the local SQLite FTS5 archive (offline, zero LLM; optional `kind`, `run_id`, `limit`) |
 
 On a page that fails the quality gate, `scrape_url` with `suggest_api: true` still returns an error result (`isError`), carrying the endpoints as `suggested_api` (structured content) and as `suggested_api:` lines in the error text.
 
