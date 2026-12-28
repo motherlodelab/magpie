@@ -47,6 +47,9 @@ func ExitCode(err error) int {
 		// No store catalog to read — nothing was fetched, nothing failed:
 		// the same no-pages code as ErrSitemapOnlyEmpty.
 		code = 3
+	case errors.Is(err, ErrHealTooFew):
+		// Selector heal collected fewer than 2 usable samples — no-pages code.
+		code = 3
 	case errors.Is(err, vertical.ErrURLMismatch),
 		errors.Is(err, fetch.ErrPrivateAddress),
 		errors.Is(err, fetch.ErrProxyConfig),

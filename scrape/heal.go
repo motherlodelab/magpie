@@ -1,0 +1,179 @@
+package scrape
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+
+	"github.com/motherlodelab/magpie/clean"
+	"github.com/motherlodelab/magpie/extract"
+	"github.com/motherlodelab/magpie/fetch"
+	"github.com/motherlodelab/magpie/selector"
+	"github.com/motherlodelab/magpie/store"
+	"github.com/motherlodelab/magpie/vertical"
+)
+
+// ErrHealTooFew marks a selector heal that collected fewer than 2 usable
+// samples from the seed site (ExitCode → 3).
+var ErrHealTooFew = errors.New("scrape: too few usable samples")
+
+// HealOptions configures one selector re-synthesis pass.
+type HealOptions struct {
+	Domain    string
+	SeedURL   string
+	Provider  string
+	Model     string
+	Schema    *extract.Schema
+	Extractor extract.Extractor
+	Fetcher   vertical.Fetcher // nil ⇒ fetch.NewStaticFetcher()
+	MaxCost   float64
+}
+
+// HealResult summarizes a successful Heal pass.
+type HealResult struct {
+	Samples int
+	Fields  int
+}
+
+// Heal runs a bounded BFS (≤3 usable samples, queue+samples ≤6) from
+// o.SeedURL, extracts ground-truth records through o.Extractor, enforces
+// CheckCostCeiling before each LLM call, synthesizes CSS/JSON-LD selectors,
+// and stores them for o.Domain under selector.SchemaHash(o.Schema).
+func Heal(ctx context.Context, db *store.DB, runID string, o HealOptions) (HealResult, error) {
+	f := o.Fetcher
+	if f == nil {
+		sf, err := fetch.NewStaticFetcher()
+		if err != nil {
+			return HealResult{}, err
+		}
+		defer func() { _ = sf.Close() }() //nolint:errcheck // close unactionable
+		f = sf
+	}
+	seen := map[string]bool{o.SeedURL: true}
+	queue := []string{o.SeedURL}
+	var samples []selector.SynthSample
+	for len(queue) > 0 && len(samples) < 3 {
+		rawURL := queue[0]
+		queue = queue[1:]
+		resp, ferr := f.Fetch(ctx, fetch.FetchRequest{URL: rawURL})
+		if ferr != nil || resp.StatusCode/100 != 2 {
+			continue
+		}
+		finalURL := resp.FinalURL
+		if finalURL == "" {
+			finalURL = rawURL
+		}
+		cleaned, cerr := clean.Clean(ctx, clean.RawPage{HTML: resp.HTML, URL: rawURL, FinalURL: finalURL})
+		if cerr != nil {
+			continue
+		}
+		if cerr := CheckCostCeiling(db, runID, o.Provider, o.Model, cleaned.Markdown, o.MaxCost); cerr != nil {
+			return HealResult{}, cerr
+		}
+		res, xerr := o.Extractor.Extract(ctx, extract.ExtractInput{
+			Markdown: cleaned.Markdown, StructuredData: cleaned.StructuredData,
+			Schema: o.Schema, Purpose: "synth",
+		})
+		if xerr != nil {
+			continue
+		}
+		if !healRetains(res.Record, o.Schema) {
+			continue
+		}
+		samples = append(samples, selector.SynthSample{URL: finalURL, HTML: string(resp.HTML), Sidecar: cleaned.StructuredData, Truth: res.Record})
+		for _, link := range harvestLinks(resp.HTML, finalURL, o.Domain) {
+			if !seen[link] && len(queue)+len(samples) < 6 {
+				seen[link] = true
+				queue = append(queue, link)
+			}
+		}
+	}
+	if len(samples) < 2 {
+		return HealResult{}, fmt.Errorf("%w: only %d usable sample(s) from %s; need at least 2", ErrHealTooFew, len(samples), o.SeedURL)
+	}
+	doc, err := selector.Synthesize(ctx, samples, o.Schema, nil, nil)
+	if err != nil {
+		return HealResult{}, err
+	}
+	doc.Domain = o.Domain
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		return HealResult{}, err
+	}
+	hash := selector.SchemaHash(o.Schema)
+	if err := db.PutSelectors(o.Domain, hash, string(raw), doc.SamplesUsed); err != nil {
+		return HealResult{}, err
+	}
+	fields := len(doc.Fields)
+	if doc.Item != nil {
+		fields += len(doc.Item.Fields)
+	}
+	return HealResult{Samples: len(samples), Fields: fields}, nil
+}
+
+// healRetains is the heal's sample retention rule: every required field
+// non-null, and — for a list schema — at least one item (an empty items
+// array is no evidence; the crawl's D8 rule).
+func healRetains(rec map[string]any, sch *extract.Schema) bool {
+	if !validRequiredLocal(rec, sch) {
+		return false
+	}
+	if name, isList := selector.ListProperty(sch); isList {
+		items, ok := rec[name].([]any)
+		return ok && len(items) > 0
+	}
+	return true
+}
+
+func validRequiredLocal(rec map[string]any, sch *extract.Schema) bool {
+	obj, ok := sch.Raw.(map[string]any)
+	if !ok {
+		return true
+	}
+	req, ok := obj["required"].([]any)
+	if !ok {
+		return true
+	}
+	for _, r := range req {
+		if s, ok := r.(string); ok {
+			if v, present := rec[s]; !present || v == nil {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func harvestLinks(html []byte, pageURL, domain string) []string {
+	u, err := url.Parse(pageURL)
+	if err != nil || u.Host == "" {
+		return nil
+	}
+	var out []string
+	for _, href := range linkHrefs(html) {
+		ref, err := url.Parse(href)
+		if err != nil {
+			continue
+		}
+		abs := u.ResolveReference(ref)
+		if abs.Host == u.Host && abs.Host == domain {
+			out = append(out, abs.String())
+		}
+	}
+	return out
+}
+
+func linkHrefs(html []byte) []string {
+	var out []string
+	for _, part := range strings.Split(string(html), "href=\"") {
+		if j := strings.Index(part, "\""); j > 0 {
+			if h := part[:j]; !strings.Contains(h, " ") && !strings.Contains(h, ">") {
+				out = append(out, h)
+			}
+		}
+	}
+	return out
+}

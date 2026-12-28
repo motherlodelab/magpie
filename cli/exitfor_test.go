@@ -74,6 +74,7 @@ func TestExitCode_DelegatesToScrape(t *testing.T) {
 		fmt.Errorf("crawl: %w", crawl.ErrRobotsBlocked),
 		fmt.Errorf("crawl: %w", crawl.ErrSitemapOnlyEmpty),
 		fmt.Errorf("vertical: %w", vertical.ErrNoCatalog),
+		fmt.Errorf("cache heal: %w", scrape.ErrHealTooFew),
 		fmt.Errorf("crawl: %w", extract.ErrListShape),
 		errors.New("plain"),
 	}

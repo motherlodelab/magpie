@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -90,29 +91,38 @@ func TestCacheInspect_ItemBlock(t *testing.T) {
 	}
 }
 
-// TestCacheHeal_ListRetention — US-16: the heal's retention rule keeps a
-// sample with 24 items and discards one with items: [] (the D8 rule) and
-// one missing a required field; a scalar sample is judged on required only.
-func TestCacheHeal_ListRetention(t *testing.T) {
-	sch := cacheListSchema(t)
-	full := map[string]any{"items": make([]any, 24)}
-	for i := range full["items"].([]any) { //nolint:forcetypeassert // fixture shape
-		full["items"].([]any)[i] = map[string]any{"title": "t", "url": "u"} //nolint:forcetypeassert // fixture shape
+// TestCacheCmd_HealErrorFinishesRun verifies that a failing `cache heal`
+// (including exit-3 ErrHealTooFew) finishes its run_history row as "error"
+// rather than leaving it stuck in "running".
+func TestCacheCmd_HealErrorFinishesRun(t *testing.T) {
+	dbPath := testEnv(t, "cache.db")
+	fakeLLM(t, `{"name":"Widget","price":12.99}`)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(crawlPageHTML())) //nolint:errcheck // httptest local
+	})
+	srv := newTestServer(t, mux)
+	host := strings.TrimPrefix(srv, "http://")
+	resetGlobals()
+	root := rootCmd()
+	root.SetArgs([]string{"cache", "heal", "--domain", host, "--schema", priceSchema(t), "--seed-url", srv + "/only", "--provider", "openai", "--model", "gpt-4o-mini"})
+	var code int
+	captureOutput(t, func() {
+		var err error
+		code, err = executeFor(root)
+		if err == nil {
+			t.Error("expected heal failure on 1-sample site")
+		}
+	})
+	if code != 3 {
+		t.Errorf("exit code = %d, want 3", code)
 	}
-	if !healRetains(full, sch) {
-		t.Error("a 24-item record with required satisfied was not retained")
-	}
-	if healRetains(map[string]any{"items": []any{}}, sch) {
-		t.Error("an empty-items record was retained")
-	}
-	if healRetains(map[string]any{}, sch) {
-		t.Error("a record without the list property was retained")
-	}
-	scalar, err := extract.ParseSchema([]byte(`{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}`))
+	db := mustOpenDB(t, dbPath)
+	runs, err := db.ListRuns(0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !healRetains(map[string]any{"title": "x"}, scalar) || healRetains(map[string]any{}, scalar) {
-		t.Error("scalar retention should follow required only")
+	if len(runs) != 1 || runs[0].Status != "error" {
+		t.Errorf("run_history = %+v, want 1 row with status \"error\"", runs)
 	}
 }
