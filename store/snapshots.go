@@ -36,10 +36,10 @@ type Snapshot struct {
 // PutSnapshot is watch's check-in (source 'watch'): LatestWatchSnapshot
 // reads only these, so a read in between never moves watch's baseline.
 func (d *DB) PutSnapshot(rawURL, contentHash, markdown string, changed bool) (time.Time, error) {
-	return d.putSnapshot(rawURL, contentHash, markdown, changed, "watch")
+	return d.putSnapshot(rawURL, contentHash, markdown, changed, "watch", "")
 }
 
-func (d *DB) putSnapshot(rawURL, contentHash, markdown string, changed bool, source string) (time.Time, error) {
+func (d *DB) putSnapshot(rawURL, contentHash, markdown string, changed bool, source, runID string) (time.Time, error) {
 	now := time.Now().UTC() // UTC() also strips the monotonic reading: parse(format(now)) == now
 	urlHash := sha256Hex(rawURL)
 	checkedAt := now.Format(time.RFC3339Nano)
@@ -54,6 +54,12 @@ func (d *DB) putSnapshot(rawURL, contentHash, markdown string, changed bool, sou
 	}
 	if err := indexArchiveDocTx(tx, "snapshot", snapshotSourceKey(urlHash, checkedAt), rawURL, "", checkedAt, snapshotTitle(rawURL, markdown), markdown); err != nil {
 		return time.Time{}, err
+	}
+	if runID != "" {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO run_snapshots(run_id, url_hash, checked_at) VALUES(?,?,?)`,
+			runID, urlHash, checkedAt); err != nil {
+			return time.Time{}, fmt.Errorf("store: link run snapshot: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return time.Time{}, fmt.Errorf("store: put snapshot: %w", err)
@@ -71,6 +77,10 @@ func (d *DB) putSnapshot(rawURL, contentHash, markdown string, changed bool, sou
 // ponytail: latest-then-put is not atomic — two readers of one URL at once
 // can both mark changed; the flag is display-only and both pins stay exact.
 func (d *DB) RecordSnapshot(rawURL, markdown string) (time.Time, error) {
+	return d.recordSnapshot(rawURL, markdown, "")
+}
+
+func (d *DB) recordSnapshot(rawURL, markdown, runID string) (time.Time, error) {
 	if strings.TrimSpace(markdown) == "" {
 		return time.Time{}, fmt.Errorf("store: record snapshot: empty markdown for %q", rawURL)
 	}
@@ -79,25 +89,15 @@ func (d *DB) RecordSnapshot(rawURL, markdown string) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	return d.putSnapshot(rawURL, hash, markdown, ok && prev.ContentHash != hash, "read")
+	return d.putSnapshot(rawURL, hash, markdown, ok && prev.ContentHash != hash, "read", runID)
 }
 
 // RecordRunSnapshot is RecordSnapshot for a research read: the copy is also
-// linked to runID, so forgetting the run purges every page it stored —
+// linked to runID in the same transaction (snapshots + archive_docs +
+// run_snapshots), so forgetting the run purges every page it stored —
 // cited or not (DeleteResearchRun). Research's only snapshot path.
-// ponytail: the snapshot insert and the link are two statements — a crash
-// between them leaves that one copy unlinked (it outlives a forget).
-// Upgrade: one transaction around putSnapshot + the link.
 func (d *DB) RecordRunSnapshot(runID, rawURL, markdown string) (time.Time, error) {
-	pin, err := d.RecordSnapshot(rawURL, markdown)
-	if err != nil {
-		return time.Time{}, err
-	}
-	if _, err := d.db.Exec(`INSERT OR IGNORE INTO run_snapshots(run_id, url_hash, checked_at) VALUES(?,?,?)`,
-		runID, sha256Hex(rawURL), pin.Format(time.RFC3339Nano)); err != nil {
-		return time.Time{}, fmt.Errorf("store: link run snapshot: %w", err)
-	}
-	return pin, nil
+	return d.recordSnapshot(rawURL, markdown, runID)
 }
 
 // LatestSnapshot returns the newest snapshot for rawURL; (zero, false,

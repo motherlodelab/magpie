@@ -19,8 +19,8 @@ import (
 
 type researchOptions struct {
 	Effort, Provider, Model, JudgeProvider, JudgeModel string
-	From, To                                           string
-	Allow, Deny, Prefer, Search                        []string
+	From, To, FromRun                                  string
+	Allow, Deny, Prefer, Search, Corpus                []string
 	Yes, JSON                                          bool
 }
 
@@ -58,6 +58,8 @@ when MAGPIE_SEARXNG_URL is set); name keyed ones with --search-provider.`,
 	f.StringSliceVar(&o.Deny, "deny-domain", nil, "never read these domains (repeatable)")
 	f.StringSliceVar(&o.Prefer, "prefer-domain", nil, "rank these domains up (repeatable)")
 	f.StringSliceVar(&o.Search, "search-provider", nil, "search backends (default: duckduckgo, plus searxng when configured; keyed backends must be named; repeatable)")
+	f.StringArrayVar(&o.Corpus, "corpus-dir", nil, "local file or directory to ground the research on (PDF, Markdown, DOCX, HTML, CSV, XLSX, XML, TXT; repeatable)")
+	f.StringVar(&o.FromRun, "from-run", "", "prior crawl or batch run ID whose stored records ground the research")
 	f.StringVar(&o.From, "from", "", "earliest published date to keep, YYYY-MM-DD")
 	f.StringVar(&o.To, "to", "", "latest published date to keep, YYYY-MM-DD")
 	f.BoolVar(&o.Yes, "yes", false, "run the drafted plan without asking")
@@ -118,7 +120,7 @@ func validateResearch(question string, o researchOptions) (researchInputs, error
 	}
 	opts, err := research.Options{
 		Provider: provider, Model: model, JudgeProvider: o.JudgeProvider, JudgeModel: judgeModel,
-		MaxCostUSD: capUSD, Effort: o.Effort, Search: o.Search,
+		MaxCostUSD: capUSD, Effort: o.Effort, Search: o.Search, Corpus: o.Corpus, FromRun: o.FromRun,
 		Sources: research.SourcePolicy{Allow: o.Allow, Deny: o.Deny, Prefer: o.Prefer, From: from, To: to},
 	}.Normalized()
 	if err != nil {

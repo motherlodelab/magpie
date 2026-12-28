@@ -1046,6 +1046,18 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "corpus": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "from_run": {
+                "type": "string"
               }
             },
             "description": "provider, model, judge_provider, judge_model, max_cost_usd, max_tool_calls, effort (quick|standard|deep), sources{allow[],deny[],prefer[]}, search[]",

@@ -441,6 +441,47 @@ func (in *SummarizeIn) UnmarshalJSON(data []byte) error {
 	return decodeFlexField("max_sentences", sh.MaxSentences, &in.MaxSentences)
 }
 
+// UnmarshalJSON decodes ResearchIn with param-named flex errors.
+func (in *ResearchIn) UnmarshalJSON(data []byte) error {
+	var sh struct {
+		Question        string          `json:"question"`
+		Effort          string          `json:"effort"`
+		MaxCostUSD      float64         `json:"max_cost_usd"`
+		Provider        string          `json:"provider"`
+		Model           string          `json:"model"`
+		JudgeProvider   string          `json:"judge_provider"`
+		JudgeModel      string          `json:"judge_model"`
+		AllowDomains    json.RawMessage `json:"allow_domains"`
+		DenyDomains     json.RawMessage `json:"deny_domains"`
+		PreferDomains   json.RawMessage `json:"prefer_domains"`
+		From            string          `json:"from"`
+		To              string          `json:"to"`
+		SearchProviders json.RawMessage `json:"search_providers"`
+		CorpusDirs      json.RawMessage `json:"corpus_dirs"`
+		FromRun         string          `json:"from_run"`
+		RunID           string          `json:"run_id"`
+	}
+	if err := json.Unmarshal(data, &sh); err != nil {
+		return err
+	}
+	in.Question, in.Effort, in.MaxCostUSD = sh.Question, sh.Effort, sh.MaxCostUSD
+	in.Provider, in.Model, in.JudgeProvider, in.JudgeModel = sh.Provider, sh.Model, sh.JudgeProvider, sh.JudgeModel
+	in.From, in.To, in.FromRun, in.RunID = sh.From, sh.To, sh.FromRun, sh.RunID
+	if err := decodeFlexField("allow_domains", sh.AllowDomains, &in.AllowDomains); err != nil {
+		return err
+	}
+	if err := decodeFlexField("deny_domains", sh.DenyDomains, &in.DenyDomains); err != nil {
+		return err
+	}
+	if err := decodeFlexField("prefer_domains", sh.PreferDomains, &in.PreferDomains); err != nil {
+		return err
+	}
+	if err := decodeFlexField("search_providers", sh.SearchProviders, &in.SearchProviders); err != nil {
+		return err
+	}
+	return decodeFlexField("corpus_dirs", sh.CorpusDirs, &in.CorpusDirs)
+}
+
 // UnmarshalJSON decodes ArchiveSearchIn with param-named flex errors.
 func (in *ArchiveSearchIn) UnmarshalJSON(data []byte) error {
 	var sh struct {
