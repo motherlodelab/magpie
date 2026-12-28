@@ -37,6 +37,8 @@ func newFakeProvider(t *testing.T, script ...string) (*httptest.Server, *fakePro
 	t.Setenv("MAGPIE_OPENAI_API_KEY", "")
 	t.Setenv("MAGPIE_ANTHROPIC_API_KEY", "")
 	t.Setenv("MAGPIE_OLLAMA_URL", "")
+	t.Setenv("MAGPIE_OLLAMA_HOST", "")
+	t.Setenv("OLLAMA_HOST", "")
 	fp := &fakeProvider{t: t, script: script, status: 200}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, rerr := io.ReadAll(r.Body)
@@ -850,6 +852,8 @@ func TestCodex_NoBinary(t *testing.T) {
 // prefix, and root-mounted gateways must keep working untouched.
 func TestAdapterEndpointJoin(t *testing.T) {
 	t.Setenv("MAGPIE_BASE_URL", "") // hermetic: ambient env must not pick the base
+	t.Setenv("MAGPIE_OLLAMA_HOST", "")
+	t.Setenv("OLLAMA_HOST", "")
 	sch := mustLoadSchema(t, "../testdata/extract/price.yaml")
 
 	tests := []struct {

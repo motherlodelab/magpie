@@ -54,7 +54,8 @@ func ExitCode(err error) int {
 		errors.Is(err, fetch.ErrPrivateAddress),
 		errors.Is(err, fetch.ErrProxyConfig),
 		errors.Is(err, crawl.ErrBadScope),
-		errors.Is(err, extract.ErrListShape):
+		errors.Is(err, extract.ErrListShape),
+		errors.Is(err, extract.ErrInvalidOllamaHost):
 		code = 2
 	}
 	return code

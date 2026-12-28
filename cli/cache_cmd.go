@@ -171,6 +171,11 @@ func runCacheHeal(cmd *cobra.Command, _ []string) error {
 	if err := preflightProviderAuth(provider, key); err != nil {
 		return err
 	}
+	if strings.EqualFold(provider, "ollama") {
+		if _, err := scrape.ResolveOllamaHost(cfg.OllamaHost); err != nil {
+			return err
+		}
+	}
 	db, err := openCmdDB(cfg)
 	if err != nil {
 		return err
@@ -199,7 +204,7 @@ func runCacheHeal(cmd *cobra.Command, _ []string) error {
 			finishHeal(0, 0, status)
 		}
 	}()
-	ex, err := newExtractor(provider, key, model, sch, db, runID)
+	ex, err := newExtractor(provider, key, model, sch, db, runID, cfg.OllamaHost)
 	if err != nil {
 		return err
 	}

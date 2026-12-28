@@ -16,6 +16,7 @@ import (
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/mcp/clients"
+	"github.com/motherlodelab/magpie/scrape"
 	"github.com/motherlodelab/magpie/store"
 
 	"github.com/spf13/cobra"
@@ -401,6 +402,17 @@ func checkAuth(deps doctorDeps, cfg config.Config) doctorCheck {
 	switch {
 	case provider == "auto":
 		return doctorCheck{Name: "auth", Status: "ok", Detail: "provider auto"}
+	case provider == "ollama":
+		u, err := scrape.EffectiveOllamaURL(cfg.OllamaHost)
+		if err != nil {
+			return doctorCheck{
+				Name:   "auth",
+				Status: "fail",
+				Detail: fmt.Sprintf("provider ollama: %v", err),
+				Fix:    "set ollama_host, MAGPIE_OLLAMA_HOST, or OLLAMA_HOST to host root or /v1",
+			}
+		}
+		return doctorCheck{Name: "auth", Status: "ok", Detail: fmt.Sprintf("provider ollama (keyless; %s)", u)}
 	case extract.NeedsOAuth(provider):
 		return doctorCheck{Name: "auth", Status: "ok", Detail: fmt.Sprintf("provider %s (OAuth credential present)", provider)}
 	case !extract.NeedsAPIKey(provider):

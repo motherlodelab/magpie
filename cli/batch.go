@@ -147,6 +147,11 @@ func validateBatch(urls []string, o batchOptions) (batchInputs, error) {
 	if err := scrape.ValidateOptions(scrape.Options{Browser: o.Browser, Lang: o.Lang, Vertical: o.Vertical, Render: o.Render, Headers: headers, CDP: o.CDP}); err != nil {
 		return in, err
 	}
+	if o.Schema != "" && strings.EqualFold(cfg.ExtractProvider, "ollama") {
+		if _, err := scrape.ResolveOllamaHost(cfg.OllamaHost); err != nil {
+			return in, err
+		}
+	}
 	return batchInputs{cfg: cfg, urls: urls, format: format, cookies: cookies, headers: headers, extraction: extraction}, nil
 }
 

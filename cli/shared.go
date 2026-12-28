@@ -104,10 +104,18 @@ func preflightProviderAuth(provider, key string) error {
 // a thin wrapper over extract.BuildExtractorWith (the one home for the
 // provider switch) that owns the llm_calls log closure and the usage
 // exit code for unknown providers.
-func newExtractor(provider, key, model string, sch *extract.Schema, db *store.DB, runID string) (extract.Extractor, error) {
+func newExtractor(provider, key, model string, sch *extract.Schema, db *store.DB, runID, configuredOllamaHost string) (extract.Extractor, error) {
 	// Normalize once: adapters log this id into llm_calls, so raw flag
 	// casing must never fork the accounting.
 	provider = strings.ToLower(provider)
+	var ollamaHost string
+	if provider == "ollama" {
+		var err error
+		ollamaHost, err = scrape.ResolveOllamaHost(configuredOllamaHost)
+		if err != nil {
+			return nil, err
+		}
+	}
 	log := func(purpose string, u extract.TokenUsage) {
 		if err := db.LogLLMCall(runID, store.LLMCall{
 			Provider: provider, Model: model,
@@ -127,6 +135,7 @@ func newExtractor(provider, key, model string, sch *extract.Schema, db *store.DB
 		OAuthStore:  cliOAuthStore,
 		UltraClient: cliUltraClient,
 		UserAgent:   cliUserAgent(),
+		OllamaHost:  ollamaHost,
 	})
 	if errors.Is(err, extract.ErrUnknownProvider) {
 		return nil, fail(2, "%v", err)
@@ -209,7 +218,7 @@ func scrapeDeps(db *store.DB, cfg config.Config) scrape.Deps {
 	return scrape.Deps{
 		DB: db,
 		ExtractorFor: func(p, key, m string, s *extract.Schema, runID string) (extract.Extractor, error) {
-			return newExtractor(p, key, m, s, db, runID)
+			return newExtractor(p, key, m, s, db, runID, cfg.OllamaHost)
 		},
 		APIKeyFor: cfg.APIKey,
 		OAuthPreflight: func(p string) error {

@@ -923,7 +923,7 @@ magpie config show                             # resolved config, keys redacted
 | Subcommand | Action |
 | :-- | :-- |
 | `set-key <provider> [--stdin]` | Prompt (masked on TTY) or read stdin and store the provider key in the OS keyring |
-| `set <key> <value>` | Persist an allowlisted setting (`extract_provider`, `model`, `render`, `format`, `cache_db`, `max_cost`, `no_cache`, `serve_transport`, `serve_addr`, `exporter_cmd`) in `config.yaml` while preserving comments (refuses `api_key` and unknown keys) |
+| `set <key> <value>` | Persist an allowlisted setting (`extract_provider`, `model`, `render`, `format`, `cache_db`, `max_cost`, `no_cache`, `serve_transport`, `serve_addr`, `exporter_cmd`, `ollama_host`) in `config.yaml` while preserving comments (refuses `api_key` and unknown keys) |
 | `show` | Print resolved config (keys redacted) |
 
 #### `magpie version` — print version and build metadata
@@ -970,7 +970,8 @@ working where it is — it is never moved. `cache_db` in `config.yaml`,
 | `MAGPIE_SERVE_TOKEN` | Bearer token for `serve --transport http` (overridden by `--token-file`; required for non-loopback binds) |
 | `MAGPIE_EXPORTER_CMD` | Default for crawl `--exporter-cmd` |
 | `MAGPIE_GOOGLE_ULTRA_CLIENT_ID` / `MAGPIE_GOOGLE_ULTRA_CLIENT_SECRET` | Optional Google Desktop OAuth client credentials for `google-ai-ultra` (env overrides build-time `-ldflags`; requires a Google-allowlisted Desktop app client for `generative-language.peruserquota`) |
-| `MAGPIE_BASE_URL` | Override provider base URL (e.g. local Ollama) |
+| `MAGPIE_OLLAMA_HOST` / `OLLAMA_HOST` | Remote Ollama host URL (e.g. `http://gpu-box:11434`; `/v1` appended automatically; precedence: `ollama_host` in `config.yaml` > `MAGPIE_OLLAMA_HOST` > `OLLAMA_HOST` > `MAGPIE_BASE_URL` > `http://127.0.0.1:11434/v1`) |
+| `MAGPIE_BASE_URL` | Global override for provider base URL (fallback for `ollama` only when no Ollama host is configured) |
 | `MAGPIE_PROXY` | Single proxy `http(s)://host:port` (becomes a 1-entry pool) |
 | `MAGPIE_PROXY_FILE` | Proxy pool file (wins over `MAGPIE_PROXY`) |
 | `MAGPIE_PROXY_STRATEGY` | `round-robin` (default) or `sticky-host` |
@@ -1008,7 +1009,7 @@ CLI, MCP and desktop Settings never disagree).
 | Provider | Auth | Billing | Notes |
 | :-- | :-- | :-- | :-- |
 | `anthropic`, `openai` | API key | Metered, price table | Native structured output |
-| `ollama` | none (local) | Free | The OpenAI adapter pointed at the local daemon, `http://127.0.0.1:11434/v1`; `MAGPIE_BASE_URL` for a remote one |
+| `ollama` | none (local) | Free | The OpenAI adapter pointed at the local daemon (`http://127.0.0.1:11434/v1`); point at a remote daemon with `ollama_host` (`magpie config set ollama_host <url>`), `MAGPIE_OLLAMA_HOST`, or `OLLAMA_HOST` (`/v1` appended; falls back to `MAGPIE_BASE_URL`) |
 | `openrouter` | `MAGPIE_OPENROUTER_API_KEY` | Metered, costed from `usage.cost` | Sends `provider.require_parameters` + Referer/Title so the schema is enforced, not a hint |
 | `codex` | none — uses your logged-in Codex CLI | Your subscription | Shells out to `codex exec` (`--output-schema --ephemeral --ignore-user-config`); needs a current CLI, no API key, exempt from `--max-cost` |
 | `opencode-go` | `MAGPIE_OPENCODE_GO_API_KEY` | Flat plan, exempt from `--max-cost` | Flat-plan traffic is monitored for abuse — extraction is tiny, but if in doubt use Zen |

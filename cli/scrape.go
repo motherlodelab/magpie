@@ -169,6 +169,7 @@ func validateScrape(o scrapeOptions) (config.Config, error) {
 	// exit 2 via exitFor.
 	if err := scrape.ValidateOptions(scrape.Options{
 		Render: cfg.Render, PageFormat: o.PageFormat,
+		Provider: cfg.ExtractProvider, OllamaHost: cfg.OllamaHost,
 		Browser: o.Browser, Vertical: o.Vertical,
 		Actions: o.Actions, Lang: o.Lang,
 		Headers:    o.Headers,
@@ -211,7 +212,8 @@ func runScrape(ctx context.Context, rawURL string, o scrapeOptions) error {
 
 	res, err := scrape.Run(ctx, scrapeDeps(db, cfg), rawURL, scrape.Options{
 		Schema: sch, Render: cfg.Render, Provider: provider, Model: model,
-		MaxCost: cfg.MaxCost, UseCache: !cfg.NoCache,
+		OllamaHost: cfg.OllamaHost,
+		MaxCost:    cfg.MaxCost, UseCache: !cfg.NoCache,
 		PageFormat: o.PageFormat,
 		Scope:      clean.Scope{Include: o.Include, Exclude: o.Exclude, OnlyMainContent: o.OnlyMainContent},
 		Profile:    o.HeaderProfile, Cookies: o.Cookies, Browser: o.Browser,

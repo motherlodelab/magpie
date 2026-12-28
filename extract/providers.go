@@ -3,6 +3,7 @@ package extract
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -20,6 +21,38 @@ type Provider struct {
 // BuildExtractor; callers match with errors.Is (cli maps it to a usage
 // exit code, the bridge passes the message through verbatim).
 var ErrUnknownProvider = errors.New("extract: unknown provider")
+
+// DefaultOllamaBaseURL is the default OpenAI-compatible base URL for the
+// local Ollama daemon.
+const DefaultOllamaBaseURL = "http://127.0.0.1:11434/v1"
+
+// ErrInvalidOllamaHost marks a malformed or path-carrying Ollama host URL.
+var ErrInvalidOllamaHost = errors.New("extract: invalid ollama host")
+
+// NormalizeOllamaHost validates an Ollama host URL and normalises it to end
+// in /v1. Empty input returns "", nil. Allowed paths are "", "/", "/v1",
+// and "/v1/"; any other path is rejected with an error naming the path.
+func NormalizeOllamaHost(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("%w %q: must be an http:// or https:// URL with a host", ErrInvalidOllamaHost, raw)
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("%w %q: must not include a query or fragment", ErrInvalidOllamaHost, raw)
+	}
+	switch u.Path {
+	case "", "/", "/v1", "/v1/":
+		u.Path = "/v1"
+		u.RawPath = ""
+		return u.String(), nil
+	default:
+		return "", fmt.Errorf("%w %q: unexpected path %q (pass host root or /v1 only)", ErrInvalidOllamaHost, raw, u.Path)
+	}
+}
 
 // providers is the canonical set, in ProviderHelp order: the same names
 // every surface (cli flags, MCP, desktop Settings) must offer. Append new
@@ -123,6 +156,7 @@ type BuildOptions struct {
 	OAuthStore  OAuthCredentialStore
 	UltraClient GoogleUltraClient
 	UserAgent   string
+	OllamaHost  string
 }
 
 // BuildExtractor constructs the provider adapter for provider (case-
@@ -160,10 +194,15 @@ func BuildExtractorWith(opts BuildOptions) (Extractor, error) {
 		return a, nil
 	case "ollama":
 		// The local daemon's OpenAI-compatible endpoint. Without it the
-		// adapter's api.openai.com default received the page text.
-		// ponytail: OLLAMA_HOST isn't read; a remote daemon sets
-		// MAGPIE_BASE_URL (NewOpenAI's override) until a user asks.
-		a := NewOpenAI("http://127.0.0.1:11434/v1", apiKey, model, sch)
+		// adapter's api.openai.com default receives the page text.
+		a := NewOpenAI(DefaultOllamaBaseURL, apiKey, model, sch)
+		if host, err := NormalizeOllamaHost(opts.OllamaHost); err != nil {
+			return nil, err
+		} else if host != "" {
+			// Set after NewOpenAI so MAGPIE_BASE_URL does not clobber an
+			// explicit Ollama host (OllamaHost > MAGPIE_BASE_URL > default).
+			a.BaseURL = host
+		}
 		a.Log = log
 		return a, nil
 	case "anthropic":
