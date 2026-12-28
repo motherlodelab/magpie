@@ -41,6 +41,8 @@ func TestExitCode_Table(t *testing.T) {
 		{"robots", fmt.Errorf("crawl: seed h: %w", crawl.ErrRobotsBlocked), 5},
 		{"sitemap-only empty", fmt.Errorf("crawl: %w", crawl.ErrSitemapOnlyEmpty), 3},
 		{"no catalog", fmt.Errorf("vertical: shopify: shop.example: %w", vertical.ErrNoCatalog), 3},
+		{"heal too few bare", ErrHealTooFew, 3},
+		{"heal too few wrapped", fmt.Errorf("cache heal: %w", ErrHealTooFew), 3},
 		{"vertical mismatch", fmt.Errorf("scrape: vertical reddit: %w", vertical.ErrURLMismatch), 2},
 		{"private address", fmt.Errorf("fetch: %w", fetch.ErrPrivateAddress), 2},
 		{"proxy config", fmt.Errorf("fetch: proxy pool line 3: %w", fetch.ErrProxyConfig), 2},

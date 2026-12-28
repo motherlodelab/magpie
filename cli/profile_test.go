@@ -5,17 +5,17 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/motherlodelab/magpie/config"
 )
 
-// Phase Z.5 profile tests — dirs injected via the profilePath var
+// Phase Z.5 profile tests — dirs injected via config.SetProfilesPathForTest
 // (DefaultConfigDir is unreachable in tests); all hermetic.
 
 func withProfileStore(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	old := profilePath
-	profilePath = func() string { return filepath.Join(dir, "profiles.json") }
-	t.Cleanup(func() { profilePath = old })
+	t.Cleanup(config.SetProfilesPathForTest(func() string { return filepath.Join(dir, "profiles.json") }))
 	return dir
 }
 

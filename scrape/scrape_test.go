@@ -731,3 +731,31 @@ func TestRun_JoinsRun(t *testing.T) {
 		t.Errorf("owner row = fetch_pages %d, status %q; want 1 and still running", info.FetchPages, info.Status)
 	}
 }
+
+func TestResult_CleanedCarriesHiddenStripped(t *testing.T) {
+	db := openScrapeDB(t)
+	hiddenPage := `<html><head><title>Widget</title></head><body><h1>Widget</h1>` +
+		`<p>Plenty of honest descriptive prose keeps the static renderer in charge without any browser escalation at all.</p>` +
+		`<p>A second paragraph of harmless filler text pushes visible length safely past the two-hundred character threshold.</p>` +
+		`<div style="display:none">hidden1</div>` +
+		`<span hidden>hidden2</span>` +
+		`<!-- comment 1 -->` +
+		`<!-- comment 2 -->` +
+		`</body></html>`
+
+	res, err := scrape.Run(context.Background(), scrape.Deps{DB: db}, scrapeOrigin(t, hiddenPage), scrape.Options{Render: "static"})
+	if err != nil {
+		t.Fatalf("Run(hidden): %v", err)
+	}
+	if res.Cleaned.HiddenStripped != 4 {
+		t.Errorf("res.Cleaned.HiddenStripped = %d, want 4", res.Cleaned.HiddenStripped)
+	}
+
+	cleanRes, err := scrape.Run(context.Background(), scrape.Deps{DB: db}, scrapeOrigin(t, scrapeHTML), scrape.Options{Render: "static"})
+	if err != nil {
+		t.Fatalf("Run(clean): %v", err)
+	}
+	if cleanRes.Cleaned.HiddenStripped != 0 {
+		t.Errorf("cleanRes.Cleaned.HiddenStripped = %d, want 0", cleanRes.Cleaned.HiddenStripped)
+	}
+}

@@ -295,19 +295,81 @@ func ValidateProxyEnv(file, single, strategy string) (ProxyStatus, error) {
 }
 
 // poolCache memoizes the parsed pool keyed by the full env
-// configuration. Keyed per env VALUE (not per process) so tests that
-// point MAGPIE_PROXY_FILE at different temp files get isolated pools.
+// configuration, plus an optional programmatic override set by
+// ConfigureProxyPool (which wins over env while non-nil). Keyed per env
+// VALUE (not per process) so tests that point MAGPIE_PROXY_FILE at
+// different temp files get isolated pools.
 var poolCache struct {
-	mu  sync.Mutex
-	key string
-	p   *pool
-	err error
+	mu       sync.Mutex
+	override *pool
+	key      string
+	p        *pool
+	err      error
 }
 
-// currentPool resolves the pool from the environment: MAGPIE_PROXY_FILE
-// wins over MAGPIE_PROXY (which becomes a 1-entry pool). Neither set →
-// nil pool (standard HTTP(S)_PROXY environment semantics apply).
+// ConfigureProxyPool installs a process-wide programmatic proxy pool
+// that takes precedence over MAGPIE_PROXY_FILE and MAGPIE_PROXY.
+// Passing nil, an empty slice, or a blank/comment-only slice clears the
+// override so the environment pool applies again. strategy accepts ""
+// (default "round-robin"), "round-robin", or "sticky-host". Errors wrap
+// ErrProxyConfig and never embed raw proxy lines or credentials.
+func ConfigureProxyPool(lines []string, strategy string) error {
+	strategy = strings.TrimSpace(strategy)
+	if strategy == "" {
+		strategy = "round-robin"
+	}
+	if strategy != "round-robin" && strategy != "sticky-host" {
+		return fmt.Errorf("fetch: proxy pool strategy %q must be round-robin|sticky-host: %w", strategy, ErrProxyConfig)
+	}
+	if len(lines) == 0 {
+		poolCache.mu.Lock()
+		poolCache.override = nil
+		poolCache.mu.Unlock()
+		return nil
+	}
+	var entries []poolEntry
+	for i, line := range lines {
+		line = strings.TrimSuffix(line, "\r")
+		if strings.ContainsAny(line, "\r\n") {
+			return fmt.Errorf("fetch: proxy pool line %d: %w: want %s", i+1, ErrProxyConfig, ProxyHelp)
+		}
+		ln := strings.TrimSpace(line)
+		if ln == "" || strings.HasPrefix(ln, "#") {
+			continue
+		}
+		e, err := parsePoolLine(ln)
+		if err != nil {
+			return fmt.Errorf("fetch: proxy pool line %d: %w", i+1, err)
+		}
+		entries = append(entries, e)
+	}
+	if len(entries) == 0 {
+		poolCache.mu.Lock()
+		poolCache.override = nil
+		poolCache.mu.Unlock()
+		return nil
+	}
+	poolCache.mu.Lock()
+	poolCache.override = &pool{
+		entries:  entries,
+		strategy: strategy,
+		cooldown: proxyCooldown,
+		sessions: map[string]string{},
+	}
+	poolCache.mu.Unlock()
+	return nil
+}
+
+// currentPool resolves the active pool: a programmatic override from
+// ConfigureProxyPool wins over the environment (MAGPIE_PROXY_FILE wins
+// over MAGPIE_PROXY, which becomes a 1-entry pool). Neither set → nil
+// pool (standard HTTP(S)_PROXY environment semantics apply).
 func currentPool() (*pool, error) {
+	poolCache.mu.Lock()
+	defer poolCache.mu.Unlock()
+	if poolCache.override != nil {
+		return poolCache.override, nil
+	}
 	file := strings.TrimSpace(os.Getenv("MAGPIE_PROXY_FILE"))
 	single := strings.TrimSpace(os.Getenv("MAGPIE_PROXY"))
 	strategy := strings.TrimSpace(os.Getenv("MAGPIE_PROXY_STRATEGY"))
@@ -315,8 +377,6 @@ func currentPool() (*pool, error) {
 		return nil, nil
 	}
 	key := file + "\x00" + single + "\x00" + strategy
-	poolCache.mu.Lock()
-	defer poolCache.mu.Unlock()
 	if poolCache.key == key {
 		return poolCache.p, poolCache.err
 	}
@@ -386,12 +446,20 @@ func proxyForHost(hostname string) (*url.URL, error) {
 	return u, err
 }
 
-// proxiedForHost is the dial-guard trust decision: a non-nil proxy for
-// this host means the connection's peer is operator-chosen egress (often
-// loopback, e.g. Tor) and the SSRF peer check is skipped. One source of
-// truth — derived from proxyForHost, never consulted separately.
+// proxiedForHost is the dial-guard trust decision: true when a proxy
+// pool or environment proxy applies to hostname (so the dialed peer is
+// operator-chosen egress and the SSRF peer check is skipped). Read-only
+// — never advances round-robin state or mints sticky sessions.
 func proxiedForHost(hostname string) bool {
-	u, err := proxyForHost(hostname)
+	p, err := currentPool()
+	if err != nil {
+		return false
+	}
+	if p != nil {
+		return !noProxyMatch(hostname)
+	}
+	req := &http.Request{URL: &url.URL{Scheme: "https", Host: hostname}}
+	u, err := http.ProxyFromEnvironment(req)
 	return err == nil && u != nil
 }
 

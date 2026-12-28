@@ -34,6 +34,10 @@ type CleanedPage struct {
 	// empty for PDFs (there is no HTML). Additive + omitempty so markdown
 	// goldens and JSON envelopes never drift.
 	HTML string `json:"html,omitempty"`
+	// HiddenStripped is the count of hidden prompt-injection carriers
+	// (styled-hidden elements, [hidden] elements, HTML comments) stripped
+	// from the HTML; 0 for clean pages and PDFs.
+	HiddenStripped int `json:"hidden_stripped,omitempty"`
 }
 
 // Cleaner cleans one page.
@@ -64,7 +68,7 @@ func Clean(ctx context.Context, raw RawPage) (CleanedPage, error) {
 	// vectors), before conversion. Untouched when nothing is hidden —
 	// clean pages stay byte-identical. Escape hatch: --page-format raw
 	// bypasses Clean entirely. Never fails the page.
-	htmlStr = StripHiddenHTML(htmlStr)
+	htmlStr, hiddenStripped := StripHiddenHTMLCount(htmlStr)
 	sidecar := HarvestSidecar(raw.HTML)
 	title := extractTitle(raw.HTML)
 	md, fellBack, err := trafilaturaToMarkdown(ctx, htmlStr, raw.FinalURL)
@@ -91,6 +95,7 @@ func Clean(ctx context.Context, raw RawPage) (CleanedPage, error) {
 		FinalURL:       raw.FinalURL,
 		Metadata:       meta,
 		HTML:           htmlStr,
+		HiddenStripped: hiddenStripped,
 	}
 	// Classify against the scoped document: scoping legitimately narrows
 	// content, so the pre-scope body must not count as "richer".

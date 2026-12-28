@@ -31,29 +31,21 @@ var hiddenStyleRes = []*regexp.Regexp{
 // original document untouched when it wasn't, so serialization never
 // perturbs clean pages).
 func StripHidden(doc *goquery.Document) bool {
-	stripped := false
-	doc.Find("[style]").Each(func(_ int, s *goquery.Selection) {
-		style := strings.ToLower(s.AttrOr("style", ""))
-		for _, re := range hiddenStyleRes {
-			if re.MatchString(style) {
-				s.Remove()
-				stripped = true
-				break // subtree gone with the node
-			}
-		}
-	})
-	doc.Find("[hidden]").Each(func(_ int, s *goquery.Selection) {
-		s.Remove()
-		stripped = true
-	})
-	// Comments: selectors match element nodes only (Find("comment") is a
-	// no-op), so the walk is manual.
-	for _, root := range doc.Nodes {
-		if removeComments(root) {
-			stripped = true
-		}
+	return StripHiddenCount(doc) > 0
+}
+
+// StripHiddenCount removes hidden elements and HTML comments like
+// StripHidden and returns the number of removed carriers. Nested hidden
+// elements inside an already-removed subtree are not double-counted.
+func StripHiddenCount(doc *goquery.Document) int {
+	if doc == nil {
+		return 0
 	}
-	return stripped
+	total := 0
+	for _, root := range doc.Nodes {
+		total += stripHiddenNodes(root)
+	}
+	return total
 }
 
 // StripHiddenHTML parses, strips, and re-serializes. When nothing was
@@ -64,35 +56,67 @@ func StripHidden(doc *goquery.Document) bool {
 // flags it, whereas the original would re-keep exactly the hidden text
 // the strip exists to remove.
 func StripHiddenHTML(htmlStr string) string {
-	doc, err := goquery.NewDocumentFromReader(strings.NewReader(htmlStr))
-	if err != nil {
-		return htmlStr
-	}
-	if !StripHidden(doc) {
-		return htmlStr
-	}
-	out, err := goquery.OuterHtml(doc.Children())
-	if err != nil {
-		return htmlStr
-	}
+	out, _ := StripHiddenHTMLCount(htmlStr)
 	return out
 }
 
-// removeComments detaches comment nodes under n; reports whether any
-// were removed.
-func removeComments(n *html.Node) bool {
-	removed := false
+// StripHiddenHTMLCount behaves like StripHiddenHTML and also returns
+// how many hidden carriers were removed. Clean pages return (htmlStr, 0)
+// without re-serialization.
+func StripHiddenHTMLCount(htmlStr string) (string, int) {
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(htmlStr))
+	if err != nil {
+		return htmlStr, 0
+	}
+	n := StripHiddenCount(doc)
+	if n == 0 {
+		return htmlStr, 0
+	}
+	out, err := goquery.OuterHtml(doc.Children())
+	if err != nil {
+		return htmlStr, 0
+	}
+	return out, n
+}
+
+func stripHiddenNodes(n *html.Node) int {
+	removed := 0
 	for c := n.FirstChild; c != nil; {
 		next := c.NextSibling
-		if c.Type == html.CommentNode {
+		if isHiddenNode(c) {
 			n.RemoveChild(c)
-			removed = true
-		} else {
-			if removeComments(c) {
-				removed = true
-			}
+			removed++
+			c = next
+			continue
 		}
+		removed += stripHiddenNodes(c)
 		c = next
 	}
 	return removed
+}
+
+func isHiddenNode(n *html.Node) bool {
+	if n.Type == html.CommentNode {
+		return true
+	}
+	if n.Type != html.ElementNode {
+		return false
+	}
+	for _, a := range n.Attr {
+		if a.Namespace != "" {
+			continue
+		}
+		switch a.Key {
+		case "hidden":
+			return true
+		case "style":
+			style := strings.ToLower(a.Val)
+			for _, re := range hiddenStyleRes {
+				if re.MatchString(style) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

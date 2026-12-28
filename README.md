@@ -986,7 +986,7 @@ keyring > config file.
 | 0 | ok |
 | 1 | runtime error |
 | 2 | usage error — incl. non-public/SSRF-rejected URLs, proxy-pool config errors, a `--schema <name>` that is neither a file nor a library entry, and a mis-shaped list schema (a bare top-level `array`, or more than one array of objects — the message says to wrap the array in an object property) |
-| 3 | all-failed (batch/crawl) — incl. a store with no catalog (`magpie shopify`) |
+| 3 | all-failed (batch/crawl) — incl. a store with no catalog (`magpie shopify`) and `cache heal` with fewer than 2 usable samples |
 | 4 | partial success — incl. `crawl --status` with an unknown run_id |
 | 5 | robots-blocked — aborts a single-seed crawl; in a `--seeds-file` run only when **every** seed is blocked (blocked seeds are otherwise skipped with a warning) |
 | 6 | cost ceiling reached |

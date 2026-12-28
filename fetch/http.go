@@ -88,7 +88,15 @@ func guardedDialFunc(o SSRFOptions, dialer *net.Dialer) func(ctx context.Context
 		if h, _, serr := net.SplitHostPort(addr); serr == nil {
 			host = h
 		}
-		proxied := proxiedForHost(host)
+		proxied := false
+		if ref := pickRefFrom(ctx); ref != nil {
+			if _, _, u := ref.chosen(); u != nil {
+				proxied = true
+			}
+		}
+		if !proxied {
+			proxied = proxiedForHost(host)
+		}
 		// A per-run proxy override (FetchRequest.Proxy) rides the request
 		// context into this dial: the peer IS the operator-chosen proxy,
 		// so it gets the pool entry's trusted-egress decision (the Tor
@@ -145,9 +153,13 @@ func proxyFunc(req *http.Request) (*url.URL, error) {
 		return u, nil
 	}
 	u, p, idx, err := proxyForHostPick(req.URL.Hostname())
-	if err == nil && p != nil {
+	if err == nil {
 		if ref := pickRefFrom(req.Context()); ref != nil {
-			ref.set(p, idx, u)
+			if p != nil {
+				ref.set(p, idx, u)
+			} else {
+				ref.set(nil, 0, nil)
+			}
 		}
 	}
 	return u, err
@@ -241,8 +253,10 @@ func (s *StaticFetcher) Fetch(ctx context.Context, req FetchRequest) (*FetchResp
 // check — the bounded loop is the ceiling.
 func (s *StaticFetcher) doWithFailover(ctx context.Context, req FetchRequest) (*FetchResponse, error) {
 	attempts := 1
-	if p, err := currentPool(); err == nil && p != nil {
-		attempts = min(3, len(p.entries))
+	if strings.TrimSpace(req.Proxy) == "" && requestProxyFrom(ctx) == nil {
+		if p, err := currentPool(); err == nil && p != nil {
+			attempts = min(3, len(p.entries))
+		}
 	}
 	var resp *FetchResponse
 	var err error
