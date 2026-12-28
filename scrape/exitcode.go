@@ -7,6 +7,7 @@ import (
 	"github.com/motherlodelab/magpie/crawl"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
+	"github.com/motherlodelab/magpie/store"
 	"github.com/motherlodelab/magpie/vertical"
 )
 
@@ -55,7 +56,8 @@ func ExitCode(err error) int {
 		errors.Is(err, fetch.ErrProxyConfig),
 		errors.Is(err, crawl.ErrBadScope),
 		errors.Is(err, extract.ErrListShape),
-		errors.Is(err, extract.ErrInvalidOllamaHost):
+		errors.Is(err, extract.ErrInvalidOllamaHost),
+		errors.Is(err, store.ErrEmptyArchiveQuery):
 		code = 2
 	}
 	return code

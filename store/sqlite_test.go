@@ -893,3 +893,93 @@ func TestQuickCheck(t *testing.T) {
 		t.Fatal("QuickCheck() on closed DB = nil, want error")
 	}
 }
+
+// TestOpen_AdditiveTablesOnly (US-T17-2): PRAGMA user_version stays 1 and
+// sqlite_master differs from v0.3.1 by exactly archive_docs, archive_fts,
+// its FTS5 shadow tables, and the three archive_docs triggers — nothing else.
+func TestOpen_AdditiveTablesOnly(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "additive.db")
+	db, err := store.Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if _, err := db.RecordSnapshot("https://compat.example/1", "# Compat\n\nAdditive schema test."); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if v := rawUserVersion(t, path, -1); v != 1 {
+		t.Fatalf("PRAGMA user_version = %d, want 1", v)
+	}
+
+	raw, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := raw.Close(); err != nil {
+			t.Errorf("close raw: %v", err)
+		}
+	}()
+
+	rows, err := raw.Query(`SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := rows.Close(); err != nil {
+			t.Errorf("close rows: %v", err)
+		}
+	}()
+
+	var got []string
+	for rows.Next() {
+		var typ, name string
+		if err := rows.Scan(&typ, &name); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, typ+":"+name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	want := []string{
+		// v0.3.1 indexes
+		"index:idx_crawl_status",
+		"index:idx_facts_pin",
+		"index:idx_jobs_status",
+		"index:idx_llm_calls_ts",
+		"index:idx_records_run",
+		// v0.3.1 tables
+		"table:crawl_state",
+		"table:dedup",
+		"table:facts",
+		"table:jobs",
+		"table:llm_calls",
+		"table:records",
+		"table:research_runs",
+		"table:run_history",
+		"table:run_snapshots",
+		"table:selector_cache",
+		"table:snapshots",
+		// F-42a additive tables (archive_docs + archive_fts + FTS5 shadow tables)
+		"table:archive_docs",
+		"table:archive_fts",
+		"table:archive_fts_config",
+		"table:archive_fts_data",
+		"table:archive_fts_docsize",
+		"table:archive_fts_idx",
+		// F-42a external-content triggers on archive_docs only
+		"trigger:archive_docs_ad",
+		"trigger:archive_docs_ai",
+		"trigger:archive_docs_au",
+	}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("sqlite_master mismatch:\ngot:  %v\nwant: %v", got, want)
+	}
+}

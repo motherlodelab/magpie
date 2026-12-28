@@ -320,11 +320,15 @@ func checkCacheDB(deps doctorDeps, cfg config.Config) doctorCheck {
 		}
 	}
 
-	detail := fmt.Sprintf("%s (ok)", dbPath)
+	archiveNote := ""
+	if st, serr := db.ArchiveStats(); serr == nil {
+		archiveNote = fmt.Sprintf("; archive index: %d of %d documents", st.Indexed, st.Indexed+st.Pending)
+	}
+	detail := fmt.Sprintf("%s (ok%s)", dbPath, archiveNote)
 	legacy := deps.legacyDBPath()
 	dataDB := deps.dataDBPath()
 	if legacy != "" && filepath.Clean(dbPath) == filepath.Clean(legacy) && dataDB != "" && filepath.Clean(dataDB) != filepath.Clean(legacy) {
-		detail = fmt.Sprintf("%s (ok; legacy cache path — new installs use %s)", dbPath, dataDB)
+		detail = fmt.Sprintf("%s (ok; legacy cache path — new installs use %s%s)", dbPath, dataDB, archiveNote)
 	}
 	return doctorCheck{
 		Name:   "cache_db",

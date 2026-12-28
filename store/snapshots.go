@@ -41,10 +41,21 @@ func (d *DB) PutSnapshot(rawURL, contentHash, markdown string, changed bool) (ti
 
 func (d *DB) putSnapshot(rawURL, contentHash, markdown string, changed bool, source string) (time.Time, error) {
 	now := time.Now().UTC() // UTC() also strips the monotonic reading: parse(format(now)) == now
-	_, err := d.db.Exec(`INSERT INTO snapshots(url_hash, url, content_hash, markdown, checked_at, changed, source) VALUES(?,?,?,?,?,?,?)`,
-		sha256Hex(rawURL), rawURL, contentHash, markdown,
-		now.Format(time.RFC3339Nano), boolInt(changed), source)
+	urlHash := sha256Hex(rawURL)
+	checkedAt := now.Format(time.RFC3339Nano)
+	tx, err := d.db.Begin()
 	if err != nil {
+		return time.Time{}, fmt.Errorf("store: put snapshot: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() //nolint:errcheck // Rollback after Commit is a no-op
+	if _, err := tx.Exec(`INSERT INTO snapshots(url_hash, url, content_hash, markdown, checked_at, changed, source) VALUES(?,?,?,?,?,?,?)`,
+		urlHash, rawURL, contentHash, markdown, checkedAt, boolInt(changed), source); err != nil {
+		return time.Time{}, fmt.Errorf("store: put snapshot: %w", err)
+	}
+	if err := indexArchiveDocTx(tx, "snapshot", snapshotSourceKey(urlHash, checkedAt), rawURL, "", checkedAt, snapshotTitle(rawURL, markdown), markdown); err != nil {
+		return time.Time{}, err
+	}
+	if err := tx.Commit(); err != nil {
 		return time.Time{}, fmt.Errorf("store: put snapshot: %w", err)
 	}
 	return now, nil

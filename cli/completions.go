@@ -58,6 +58,10 @@ func registerCompletions(root *cobra.Command) {
 		case "serve":
 			registerFlagCompletion(cmd, "transport", completeValues("stdio", "http"))
 			registerFlagCompletion(cmd, "compat", completeValues("firecrawl"))
+		case "archive":
+			for _, sub := range cmd.Commands() {
+				registerFlagCompletion(sub, "kind", completeValues("snapshot", "record", "report"))
+			}
 		}
 	}
 }

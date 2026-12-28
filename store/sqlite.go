@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -158,6 +159,43 @@ CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
 -- applied at Open so ListRecords/CountRecords have a table to read.
 CREATE TABLE IF NOT EXISTS records(run_id TEXT NOT NULL, url TEXT NOT NULL, record_json TEXT NOT NULL, ts TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_records_run ON records(run_id, ts, url);
+
+-- archive_docs + archive_fts: local full-text archive index (F-42a).
+-- Additive: schemaVersion stays 1 so v0.3.1 binaries still open the store.
+-- External-content triggers live strictly on archive_docs, never on source tables.
+CREATE TABLE IF NOT EXISTS archive_docs (
+    aid        INTEGER PRIMARY KEY,
+    kind       TEXT NOT NULL,
+    source_key TEXT NOT NULL,
+    url        TEXT NOT NULL DEFAULT '',
+    run_id     TEXT NOT NULL DEFAULT '',
+    checked_at TEXT NOT NULL DEFAULT '',
+    title      TEXT NOT NULL DEFAULT '',
+    body       TEXT NOT NULL,
+    indexed_at TEXT NOT NULL,
+    UNIQUE(kind, source_key)
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS archive_fts USING fts5(
+    title,
+    body,
+    content='archive_docs',
+    content_rowid='aid',
+    tokenize='unicode61 remove_diacritics 2'
+);
+
+CREATE TRIGGER IF NOT EXISTS archive_docs_ai AFTER INSERT ON archive_docs BEGIN
+    INSERT INTO archive_fts(rowid, title, body) VALUES (new.aid, new.title, new.body);
+END;
+
+CREATE TRIGGER IF NOT EXISTS archive_docs_ad AFTER DELETE ON archive_docs BEGIN
+    INSERT INTO archive_fts(archive_fts, rowid, title, body) VALUES('delete', old.aid, old.title, old.body);
+END;
+
+CREATE TRIGGER IF NOT EXISTS archive_docs_au AFTER UPDATE ON archive_docs BEGIN
+    INSERT INTO archive_fts(archive_fts, rowid, title, body) VALUES('delete', old.aid, old.title, old.body);
+    INSERT INTO archive_fts(rowid, title, body) VALUES (new.aid, new.title, new.body);
+END;
 `
 
 // schemaVersion is bumped only by a NON-additive change (a dropped or
@@ -231,6 +269,10 @@ func Open(path string) (*DB, error) {
 			_ = db.Close() //nolint:errcheck // error path; close failure would mask the real error
 			return nil, fmt.Errorf("store: stamp schema version: %w", err)
 		}
+	}
+	if _, err := wdb.BackfillArchive(context.Background(), defaultBackfillLimit); err != nil {
+		_ = db.Close() //nolint:errcheck // error path; close failure would mask the real error
+		return nil, err
 	}
 	_ = os.Chmod(path, 0o600) //nolint:errcheck // best effort: a store from before QA §3 may be 0644
 	return wdb, nil
@@ -874,6 +916,7 @@ var tables = map[string]bool{
 	"run_snapshots":  true,
 	"jobs":           true, // async Job Registry (serve --api)
 	"records":        true, // crawl records behind GET /runs/{id}/records
+	"archive_docs":   true, // F-42a full-text archive index
 }
 
 // TableCount counts rows in a table (test helper).

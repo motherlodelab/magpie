@@ -152,6 +152,11 @@ func TestCompletions_EnumFlags(t *testing.T) {
 			args: []string{"serve", "--compat", ""},
 			want: []string{"firecrawl"},
 		},
+		{
+			name: "archive search --kind",
+			args: []string{"archive", "search", "--kind", ""},
+			want: []string{"snapshot", "record", "report"},
+		},
 	}
 
 	for _, tt := range tests {

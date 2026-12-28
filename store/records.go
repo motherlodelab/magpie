@@ -22,11 +22,28 @@ type Record struct {
 	TS         string
 }
 
-// InsertRecord appends one crawl record.
+// InsertRecord appends one crawl record and indexes it in archive_docs in the
+// same transaction.
 func (d *DB) InsertRecord(runID, url, recordJSON string) error {
-	_, err := d.db.Exec(`INSERT INTO records(run_id, url, record_json, ts) VALUES(?,?,?,?)`,
-		runID, url, recordJSON, nowUTC())
+	ts := nowUTC()
+	tx, err := d.db.Begin()
 	if err != nil {
+		return fmt.Errorf("store: insert record: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() //nolint:errcheck // Rollback after Commit is a no-op
+	res, err := tx.Exec(`INSERT INTO records(run_id, url, record_json, ts) VALUES(?,?,?,?)`,
+		runID, url, recordJSON, ts)
+	if err != nil {
+		return fmt.Errorf("store: insert record: %w", err)
+	}
+	rowid, err := res.LastInsertId()
+	if err != nil {
+		return fmt.Errorf("store: insert record: %w", err)
+	}
+	if err := indexArchiveDocTx(tx, "record", recordSourceKey(runID, rowid), url, runID, ts, urlHost(url), formatRecordBody(recordJSON)); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: insert record: %w", err)
 	}
 	return nil
