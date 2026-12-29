@@ -563,7 +563,9 @@ func TestResearchCLI_ResumeCompletesWithoutRefetch(t *testing.T) {
 	if err := db.FinishRun(runID, 1, 0, "error"); err != nil {
 		t.Fatal(err)
 	}
-	_ = db.Close()
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	var extractCount, writeCount atomic.Int32
 	newTaskProvider(t, func(task, body string) string {
@@ -640,7 +642,7 @@ func TestResearchCLI_ResumeValidation(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer func() { _ = db.Close() }()
+				defer func() { _ = db.Close() }() //nolint:errcheck // test cleanup
 				if _, err := db.GetResearchRun("no-such-run-404"); err == nil {
 					t.Errorf("nonexistent --resume unexpectedly created a run row")
 				}
@@ -673,7 +675,9 @@ func TestResearchCLI_ResumeAlreadyDone(t *testing.T) {
 	if err := db.FinishRun(runID, 1, 0, "finished"); err != nil {
 		t.Fatal(err)
 	}
-	_ = db.Close()
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	stdout, stderr, err := runRoot(t, "research", "--resume", runID)
 	if err != nil {

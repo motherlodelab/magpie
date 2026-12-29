@@ -51,7 +51,7 @@ func matchRDAP(u *url.URL) bool {
 	}
 }
 
-func rdapServerForTLD(ctx context.Context, f Fetcher, tld string) (string, error) {
+func rdapServerForDomain(ctx context.Context, f Fetcher, domain string) (string, error) {
 	rdapBootstrapMu.Lock()
 	cached := rdapBootstrapCache
 	rdapBootstrapMu.Unlock()
@@ -72,7 +72,17 @@ func rdapServerForTLD(ctx context.Context, f Fetcher, tld string) (string, error
 			if len(svc) < 2 || len(svc[1]) == 0 {
 				continue
 			}
-			base := strings.TrimRight(svc[1][0], "/")
+			// RFC 9224 §4: prefer HTTPS base URL over HTTP.
+			base := ""
+			for _, u := range svc[1] {
+				if strings.HasPrefix(strings.ToLower(strings.TrimSpace(u)), "https://") {
+					base = strings.TrimRight(strings.TrimSpace(u), "/")
+					break
+				}
+			}
+			if base == "" {
+				base = strings.TrimRight(strings.TrimSpace(svc[1][0]), "/")
+			}
 			for _, label := range svc[0] {
 				l := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(label), "."))
 				if l != "" && base != "" {
@@ -88,11 +98,16 @@ func rdapServerForTLD(ctx context.Context, f Fetcher, tld string) (string, error
 		rdapBootstrapMu.Unlock()
 	}
 
-	base, ok := cached[strings.ToLower(tld)]
-	if !ok || base == "" {
-		return "", fmt.Errorf("vertical: rdap: no RDAP server for TLD %q", tld)
+	// RFC 9224 §5: longest-suffix match right-to-left.
+	parts := strings.Split(strings.ToLower(domain), ".")
+	for i := 0; i < len(parts); i++ {
+		suffix := strings.Join(parts[i:], ".")
+		if base, ok := cached[suffix]; ok && base != "" {
+			return base, nil
+		}
 	}
-	return base, nil
+	tld := parts[len(parts)-1]
+	return "", fmt.Errorf("vertical: rdap: no RDAP server for TLD %q", tld)
 }
 
 func extractRDAP(ctx context.Context, f Fetcher, u *url.URL) (map[string]any, error) {
@@ -100,9 +115,7 @@ func extractRDAP(ctx context.Context, f Fetcher, u *url.URL) (map[string]any, er
 	if !ok {
 		return nil, fmt.Errorf("vertical: rdap: invalid domain %q", u.String())
 	}
-	parts := strings.Split(domain, ".")
-	tld := parts[len(parts)-1]
-	base, err := rdapServerForTLD(ctx, f, tld)
+	base, err := rdapServerForDomain(ctx, f, domain)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +130,7 @@ func extractRDAP(ctx context.Context, f Fetcher, u *url.URL) (map[string]any, er
 		"rdap_url":      rdapURL,
 		"dnssec_signed": false,
 	}
-	if ldh := strings.ToLower(str(raw, "ldhName")); ldh != "" {
+	if ldh := strings.ToLower(strings.TrimSuffix(str(raw, "ldhName"), ".")); ldh != "" {
 		out["domain"] = ldh
 	}
 	if h := str(raw, "handle"); h != "" {

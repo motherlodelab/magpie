@@ -70,7 +70,11 @@ func Heal(ctx context.Context, db *store.DB, runID string, o HealOptions) (HealR
 	hash := selector.SchemaHash(o.Schema)
 	var oldDoc selector.SelectorDoc
 	hasPriorFPs := false
-	if rawOld, ok, _ := db.GetSelectors(o.Domain, hash); ok && rawOld != "" {
+	rawOld, ok, gerr := db.GetSelectors(o.Domain, hash)
+	if gerr != nil {
+		return HealResult{}, gerr
+	}
+	if ok && rawOld != "" {
 		if uerr := json.Unmarshal([]byte(rawOld), &oldDoc); uerr == nil {
 			if len(oldDoc.Fingerprints) > 0 || (oldDoc.Item != nil && oldDoc.Item.ContainerFP.Tag != "") {
 				hasPriorFPs = true
@@ -99,25 +103,21 @@ func Heal(ctx context.Context, db *store.DB, runID string, o HealOptions) (HealR
 	}
 	seen := map[string]bool{o.SeedURL: true}
 	queue := []string{o.SeedURL}
-	var fetched []fetchedPage
-	// Fetch bounded BFS pages first (zero LLM calls). Cap at 6 fetched pages
-	// (3 when deterministic heal is possible and succeeds on the first 3).
-	maxFetch := 6
-	for len(queue) > 0 && len(fetched) < maxFetch {
+	fetchNext := func(collected int) (fetchedPage, bool, error) {
 		if err := ctx.Err(); err != nil {
-			return HealResult{}, err
+			return fetchedPage{}, false, err
 		}
 		rawURL := queue[0]
 		queue = queue[1:]
 		resp, ferr := f.Fetch(ctx, fetch.FetchRequest{URL: rawURL})
 		if ferr != nil {
 			if err := ctx.Err(); err != nil {
-				return HealResult{}, err
+				return fetchedPage{}, false, err
 			}
-			continue
+			return fetchedPage{}, false, nil
 		}
 		if resp == nil || resp.StatusCode/100 != 2 {
-			continue
+			return fetchedPage{}, false, nil
 		}
 		finalURL := resp.FinalURL
 		if finalURL == "" {
@@ -126,17 +126,31 @@ func Heal(ctx context.Context, db *store.DB, runID string, o HealOptions) (HealR
 		cleaned, cerr := clean.Clean(ctx, clean.RawPage{HTML: resp.HTML, URL: rawURL, FinalURL: finalURL})
 		if cerr != nil {
 			if err := ctx.Err(); err != nil {
-				return HealResult{}, err
+				return fetchedPage{}, false, err
 			}
-			continue
+			return fetchedPage{}, false, nil
 		}
-		fetched = append(fetched, fetchedPage{rawURL: rawURL, finalURL: finalURL, html: resp.HTML, cleaned: cleaned})
 		for _, link := range harvestLinks(resp.HTML, finalURL, o.Domain) {
-			if !seen[link] && len(queue)+len(fetched) < 6 {
+			if !seen[link] && len(queue)+collected+1 < 6 {
 				seen[link] = true
 				queue = append(queue, link)
 			}
 		}
+		return fetchedPage{rawURL: rawURL, finalURL: finalURL, html: resp.HTML, cleaned: cleaned}, true, nil
+	}
+
+	var fetched []fetchedPage
+	// Fetch bounded BFS pages first (zero LLM calls). Cap at 6 fetched pages
+	// (3 when deterministic heal is possible and succeeds on the first 3).
+	for len(queue) > 0 && len(fetched) < 6 {
+		p, ok, err := fetchNext(len(fetched))
+		if err != nil {
+			return HealResult{}, err
+		}
+		if !ok {
+			continue
+		}
+		fetched = append(fetched, p)
 		// Once we have 3 fetched pages and prior fingerprints, try deterministic
 		// heal immediately so we don't fetch extra pages unnecessarily.
 		if hasPriorFPs && len(fetched) == 3 {
@@ -220,41 +234,15 @@ func Heal(ctx context.Context, db *store.DB, runID string, o HealOptions) (HealR
 		}
 	}
 	for len(queue) > 0 && len(samples) < 3 {
-		if err := ctx.Err(); err != nil {
+		p, ok, err := fetchNext(len(samples))
+		if err != nil {
 			return HealResult{}, err
 		}
-		rawURL := queue[0]
-		queue = queue[1:]
-		resp, ferr := f.Fetch(ctx, fetch.FetchRequest{URL: rawURL})
-		if ferr != nil {
-			if err := ctx.Err(); err != nil {
-				return HealResult{}, err
-			}
+		if !ok {
 			continue
 		}
-		if resp == nil || resp.StatusCode/100 != 2 {
-			continue
-		}
-		finalURL := resp.FinalURL
-		if finalURL == "" {
-			finalURL = rawURL
-		}
-		cleaned, cerr := clean.Clean(ctx, clean.RawPage{HTML: resp.HTML, URL: rawURL, FinalURL: finalURL})
-		if cerr != nil {
-			if err := ctx.Err(); err != nil {
-				return HealResult{}, err
-			}
-			continue
-		}
-		p := fetchedPage{rawURL: rawURL, finalURL: finalURL, html: resp.HTML, cleaned: cleaned}
 		if err := extractPage(p); err != nil {
 			return HealResult{}, err
-		}
-		for _, link := range harvestLinks(resp.HTML, finalURL, o.Domain) {
-			if !seen[link] && len(queue)+len(samples) < 6 {
-				seen[link] = true
-				queue = append(queue, link)
-			}
 		}
 	}
 	if len(samples) < 2 {

@@ -262,7 +262,7 @@ func isValidDomain(s string) bool {
 		}
 		for i := 0; i < len(lbl); i++ {
 			c := lbl[i]
-			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+			if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
 				return false
 			}
 		}

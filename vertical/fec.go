@@ -100,11 +100,8 @@ func extractFEC(ctx context.Context, f Fetcher, u *url.URL) (map[string]any, err
 	cleanQ.Del("api_key")
 	cleanURL.RawQuery = cleanQ.Encode()
 
-	q := reqURL.Query()
-	q.Set("api_key", apiKey)
-	reqURL.RawQuery = q.Encode()
-
-	raw, err := fetchJSON(ctx, f, reqURL.String(), "Accept: application/json")
+	authHeaders := []string{"Accept: application/json", "X-Api-Key: " + apiKey}
+	raw, err := fetchJSON(ctx, f, cleanURL.String(), authHeaders...)
 	if err != nil {
 		return nil, err
 	}
@@ -118,13 +115,6 @@ func extractFEC(ctx context.Context, f Fetcher, u *url.URL) (map[string]any, err
 	}
 
 	id := str(rec, "candidate_id", "committee_id")
-	if entityType == "" {
-		if str(rec, "committee_id") != "" && str(rec, "candidate_id") == "" {
-			entityType = "committee"
-		} else {
-			entityType = "candidate"
-		}
-	}
 
 	var cycles []int
 	if arr, ok := rec["cycles"].([]any); ok {
@@ -138,14 +128,31 @@ func extractFEC(ctx context.Context, f Fetcher, u *url.URL) (map[string]any, err
 		cycles = []int{}
 	}
 
+	totalsRec := rec
+	// OpenFEC biographical /candidate/{id}/ and /committee/{id}/ endpoints omit
+	// financial totals; fetch the latest cycle from /totals/ when needed.
+	if num(rec, "total_receipts", "receipts") == 0 &&
+		num(rec, "total_disbursements", "disbursements") == 0 &&
+		num(rec, "cash_on_hand_end_period", "cash_on_hand") == 0 &&
+		!strings.Contains(strings.ToLower(cleanURL.Path), "/totals") {
+		totalsURL := strings.TrimRight(cleanURL.Scheme+"://"+cleanURL.Host+cleanURL.Path, "/") + "/totals/?sort=-cycle&per_page=1"
+		if tRaw, terr := fetchJSON(ctx, f, totalsURL, authHeaders...); terr == nil {
+			if tRes, _ := tRaw["results"].([]any); len(tRes) > 0 {
+				if m := anyMap(tRes[0]); m != nil {
+					totalsRec = m
+				}
+			}
+		}
+	}
+
 	out := map[string]any{
 		"id":                  id,
 		"name":                str(rec, "name"),
 		"entity_type":         entityType,
 		"cycles":              cycles,
-		"total_receipts":      num(rec, "total_receipts", "receipts"),
-		"total_disbursements": num(rec, "total_disbursements", "disbursements"),
-		"cash_on_hand":        num(rec, "cash_on_hand_end_period", "cash_on_hand"),
+		"total_receipts":      num(totalsRec, "total_receipts", "receipts"),
+		"total_disbursements": num(totalsRec, "total_disbursements", "disbursements"),
+		"cash_on_hand":        num(totalsRec, "cash_on_hand_end_period", "cash_on_hand"),
 		"source_url":          cleanURL.String(),
 	}
 	if p := str(rec, "party", "party_full"); p != "" {

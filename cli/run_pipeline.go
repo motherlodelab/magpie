@@ -402,7 +402,7 @@ func execPipelineExtract(ctx context.Context, deps scrape.Deps, cfg config.Confi
 				MaxCost:      cfg.MaxCost,
 			})
 			if err != nil {
-				if continueOnError {
+				if continueOnError && ctx.Err() == nil {
 					if mergeAs != "" {
 						mergeRecord(rawURL, map[string]any{"error": err.Error()})
 					} else {
@@ -442,7 +442,7 @@ func execPipelineExtract(ctx context.Context, deps scrape.Deps, cfg config.Confi
 			Vertical:   verticalName,
 		})
 		if err != nil {
-			if continueOnError {
+			if continueOnError && ctx.Err() == nil {
 				if mergeAs != "" {
 					mergeRecord(rawURL, map[string]any{"error": err.Error()})
 				} else {

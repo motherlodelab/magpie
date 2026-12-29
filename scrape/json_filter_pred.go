@@ -232,9 +232,10 @@ func splitTopLevel(s string, sep byte) ([]string, error) {
 				esc = false
 				continue
 			}
-			if c == '\\' {
+			switch c {
+			case '\\':
 				esc = true
-			} else if c == '"' {
+			case '"':
 				inStr = false
 			}
 			continue
@@ -285,16 +286,18 @@ func findMatchingBracket(s string, open int) int {
 				esc = false
 				continue
 			}
-			if c == '\\' {
+			switch c {
+			case '\\':
 				esc = true
-			} else if c == '"' {
+			case '"':
 				inStr = false
 			}
 			continue
 		}
-		if c == '"' {
+		switch c {
+		case '"':
 			inStr = true
-		} else if c == ']' {
+		case ']':
 			return i
 		}
 	}
@@ -311,9 +314,10 @@ func matchingParenAtEnd(s string) bool {
 				esc = false
 				continue
 			}
-			if c == '\\' {
+			switch c {
+			case '\\':
 				esc = true
-			} else if c == '"' {
+			case '"':
 				inStr = false
 			}
 			continue
@@ -345,9 +349,10 @@ func splitKeyword(s, kw string) ([]string, error) {
 				esc = false
 				continue
 			}
-			if c == '\\' {
+			switch c {
+			case '\\':
 				esc = true
-			} else if c == '"' {
+			case '"':
 				inStr = false
 			}
 			continue
@@ -389,9 +394,10 @@ func findTopLevelOp(s, op string) int {
 				esc = false
 				continue
 			}
-			if c == '\\' {
+			switch c {
+			case '\\':
 				esc = true
-			} else if c == '"' {
+			case '"':
 				inStr = false
 			}
 			continue

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -77,8 +78,8 @@ func extractDNS(ctx context.Context, f Fetcher, u *url.URL) (map[string]any, err
 				aaaaRecs = append(aaaaRecs, ip.IP.String())
 			}
 		}
-	} else if ctx.Err() != nil {
-		return nil, ctx.Err()
+	} else if qctx.Err() != nil {
+		return nil, qctx.Err()
 	}
 	sort.Strings(aRecs)
 	sort.Strings(aaaaRecs)
@@ -89,26 +90,27 @@ func extractDNS(ctx context.Context, f Fetcher, u *url.URL) (map[string]any, err
 		if cn != "" && cn != domain {
 			cname = cn
 		}
-	} else if ctx.Err() != nil {
-		return nil, ctx.Err()
+	} else if qctx.Err() != nil {
+		return nil, qctx.Err()
 	}
 
 	var mxList []map[string]any
 	if mxs, err := res.LookupMX(qctx, domain); err == nil {
-		sort.Slice(mxs, func(i, j int) bool {
-			if mxs[i].Pref != mxs[j].Pref {
-				return mxs[i].Pref < mxs[j].Pref
+		sorted := slices.Clone(mxs)
+		sort.Slice(sorted, func(i, j int) bool {
+			if sorted[i].Pref != sorted[j].Pref {
+				return sorted[i].Pref < sorted[j].Pref
 			}
-			return mxs[i].Host < mxs[j].Host
+			return sorted[i].Host < sorted[j].Host
 		})
-		for _, m := range mxs {
+		for _, m := range sorted {
 			mxList = append(mxList, map[string]any{
 				"host": strings.ToLower(strings.TrimSuffix(m.Host, ".")),
 				"pref": int(m.Pref),
 			})
 		}
-	} else if ctx.Err() != nil {
-		return nil, ctx.Err()
+	} else if qctx.Err() != nil {
+		return nil, qctx.Err()
 	}
 
 	var nsRecs []string
@@ -118,8 +120,8 @@ func extractDNS(ctx context.Context, f Fetcher, u *url.URL) (map[string]any, err
 				nsRecs = append(nsRecs, h)
 			}
 		}
-	} else if ctx.Err() != nil {
-		return nil, ctx.Err()
+	} else if qctx.Err() != nil {
+		return nil, qctx.Err()
 	}
 	sort.Strings(nsRecs)
 
@@ -136,8 +138,8 @@ func extractDNS(ctx context.Context, f Fetcher, u *url.URL) (map[string]any, err
 				hasSPF = true
 			}
 		}
-	} else if ctx.Err() != nil {
-		return nil, ctx.Err()
+	} else if qctx.Err() != nil {
+		return nil, qctx.Err()
 	}
 
 	hasDMARC := false
@@ -148,8 +150,8 @@ func extractDNS(ctx context.Context, f Fetcher, u *url.URL) (map[string]any, err
 				break
 			}
 		}
-	} else if ctx.Err() != nil {
-		return nil, ctx.Err()
+	} else if qctx.Err() != nil {
+		return nil, qctx.Err()
 	}
 
 	out := map[string]any{

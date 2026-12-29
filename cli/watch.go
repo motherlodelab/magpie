@@ -56,8 +56,8 @@ contains("x") with and/or).`,
 	cmd.Flags().StringVar(&lang, "lang", "", "Accept-Language header value, e.g. fr-CA,fr;q=0.9")
 	cmd.Flags().StringSliceVar(&include, "include", nil, "comma-separated CSS selectors: watch only matching subtrees")
 	cmd.Flags().StringSliceVar(&exclude, "exclude", nil, "comma-separated CSS selectors: drop matching nodes")
-	cmd.Flags().StringVar(&jqExpr, "jq", "", "JSON path/filter expression (implies semantic JSON diff; bypasses HTML cleaning)")
-	cmd.Flags().BoolVar(&jsonDiff, "json-diff", false, "compare JSON responses semantically instead of HTML->Markdown word diff")
+	cmd.Flags().StringVar(&jqExpr, "jq", "", "JSON path/filter expression (static HTTP fetch; implies semantic JSON diff; bypasses HTML cleaning)")
+	cmd.Flags().BoolVar(&jsonDiff, "json-diff", false, "compare JSON responses semantically over static HTTP instead of HTML->Markdown word diff")
 	return cmd
 }
 

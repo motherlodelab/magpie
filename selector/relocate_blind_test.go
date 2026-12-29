@@ -86,7 +86,10 @@ func TestRelocateDocBlind_ListContainerAndFields(t *testing.T) {
 	catB := loadSelectorFixture(t, "catalog-B.html")
 	items := make([]any, 0, 24)
 	for i := 1; i <= 24; i++ {
-		p, _ := strconv.ParseFloat(strconv.Itoa(i+19)+".99", 64)
+		p, perr := strconv.ParseFloat(strconv.Itoa(i+19)+".99", 64)
+		if perr != nil {
+			t.Fatal(perr)
+		}
 		items = append(items, map[string]any{
 			"title": "Widget " + strconv.Itoa(i),
 			"url":   "/products/widget-" + strconv.Itoa(i),

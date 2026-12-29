@@ -181,7 +181,10 @@ func runResearch(ctx context.Context, question string, o researchOptions) error 
 	if resumeID != "" {
 		rr, gerr := db.GetResearchRun(resumeID)
 		if gerr != nil {
-			return fail(2, "research: resume: run %q not found", resumeID)
+			if strings.Contains(gerr.Error(), "unknown research run") {
+				return fail(2, "research: resume: run %q not found", resumeID)
+			}
+			return fmt.Errorf("research: resume %q: %w", resumeID, gerr)
 		}
 		if rr.Status == "done" {
 			facts, ferr := db.Facts(resumeID)

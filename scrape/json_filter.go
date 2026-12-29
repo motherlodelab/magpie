@@ -129,7 +129,7 @@ func parsePath(s string) ([]pathSeg, error) {
 			start := i
 			for i < len(s) && s[i] != '.' && s[i] != '[' {
 				c := s[i]
-				if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+				if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '_' && c != '-' {
 					return nil, fmt.Errorf("unexpected character %q in path %q", c, s)
 				}
 				i++
