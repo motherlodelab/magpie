@@ -60,6 +60,12 @@ type Options struct {
 	// Webhook URL for watch change notifications (operator-chosen
 	// endpoint; the POST client is scoped AllowPrivate).
 	Webhook string
+	// JQ is an optional jq-subset filter expression for JSON-aware watch
+	// (e.g. `.filings.recent | rows | select(.form == "10-K")`).
+	JQ string
+	// JSONDiff enables semantic JSON diffing in watch mode without requiring
+	// a JQ filter expression.
+	JSONDiff bool
 	// Vertical selects a zero-LLM typed extractor: "" (default) = off,
 	// "auto" = strict auto-dispatch, or an extractor name for explicit
 	// selection. Explicit selection with a schema ignores the schema.
@@ -254,6 +260,11 @@ func ValidateOptions(o Options) error {
 	}
 	if err := clean.ValidateScope(o.Scope); err != nil {
 		return &OptionsError{fmt.Sprintf("scrape: %v", err)}
+	}
+	if o.JQ != "" {
+		if _, err := ParseJSONFilter(o.JQ); err != nil {
+			return &OptionsError{fmt.Sprintf("scrape: watch: %v", err)}
+		}
 	}
 	if strings.EqualFold(o.Provider, "ollama") || (o.Provider == "" && o.OllamaHost != "") {
 		if _, err := ResolveOllamaHost(o.OllamaHost); err != nil {

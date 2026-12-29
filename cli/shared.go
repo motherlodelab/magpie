@@ -17,6 +17,7 @@ import (
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/scrape"
 	"github.com/motherlodelab/magpie/store"
+	"github.com/motherlodelab/magpie/vertical"
 
 	"github.com/spf13/cobra"
 )
@@ -215,6 +216,10 @@ func setKeyHint(provider string) string {
 // scrapeDeps builds the pipeline Deps over db with the CLI extractor
 // wiring. Shared so batch's goroutine fan-out uses the exact same
 // constructors as single scrapes (thread-safety contract: see Deps).
+// cliFetcherOverride is a test seam allowing CLI tests to inject a hermetic
+// vertical.Fetcher without hitting live network endpoints.
+var cliFetcherOverride vertical.Fetcher
+
 func scrapeDeps(db *store.DB, cfg config.Config) scrape.Deps {
 	return scrape.Deps{
 		DB: db,
@@ -225,6 +230,7 @@ func scrapeDeps(db *store.DB, cfg config.Config) scrape.Deps {
 		OAuthPreflight: func(p string) error {
 			return extract.PreflightOAuth(cliUltraClient, cliOAuthStore, p)
 		},
+		Fetcher: cliFetcherOverride,
 	}
 }
 

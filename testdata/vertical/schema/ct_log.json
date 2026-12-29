@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "cert_count": {
+      "type": "number"
+    },
+    "certs": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "common_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "number"
+          },
+          "issuer_name": {
+            "type": "string"
+          },
+          "name_values": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "not_after": {
+            "type": "string"
+          },
+          "not_before": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "common_name",
+          "name_values",
+          "issuer_name",
+          "not_before",
+          "not_after"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "domain": {
+      "type": "string"
+    },
+    "earliest_not_before": {
+      "type": "string"
+    },
+    "issuers": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "latest_not_after": {
+      "type": "string"
+    },
+    "subdomains": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [],
+  "title": "CT Log",
+  "type": "object"
+}

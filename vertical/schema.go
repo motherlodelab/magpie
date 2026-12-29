@@ -246,4 +246,36 @@ var schemas = map[string]map[string]any{
 		"abstract": tString(), "journal": tString(), "published": tString(),
 		"doi": tString(), "url": tString(),
 	}),
+	"dns": verticalSchema("DNS", map[string]any{
+		"domain": tString(), "a": tStrings(), "aaaa": tStrings(), "cname": tString(),
+		"mx": tArrayOf(tObject(map[string]any{
+			"host": tString(), "pref": tNumber(),
+		}, "host", "pref")),
+		"ns": tStrings(), "txt": tStrings(),
+		"has_spf": tBool(), "has_dmarc": tBool(),
+	}),
+	"rdap": verticalSchema("RDAP", map[string]any{
+		"domain": tString(), "handle": tString(), "registrar": tString(),
+		"status": tStrings(), "nameservers": tStrings(),
+		"registered_at": tString(), "expires_at": tString(), "updated_at": tString(),
+		"dnssec_signed": tBool(), "rdap_url": tString(),
+	}),
+	"ct_log": verticalSchema("CT Log", map[string]any{
+		"domain": tString(), "cert_count": tNumber(),
+		"subdomains": tStrings(), "issuers": tStrings(),
+		"earliest_not_before": tString(), "latest_not_after": tString(),
+		"certs": tArrayOf(tObject(map[string]any{
+			"id": tNumber(), "common_name": tString(), "name_values": tStrings(),
+			"issuer_name": tString(), "not_before": tString(), "not_after": tString(),
+		}, "id", "common_name", "name_values", "issuer_name", "not_before", "not_after")),
+	}),
+	"fec": verticalSchema("FEC", map[string]any{
+		"id": tString(), "name": tString(), "entity_type": tString(),
+		"party": tString(), "office": tString(), "state": tString(),
+		"cycles":              tArrayOf(tNumber()),
+		"total_receipts":      tNumber(),
+		"total_disbursements": tNumber(),
+		"cash_on_hand":        tNumber(),
+		"source_url":          tString(),
+	}),
 }

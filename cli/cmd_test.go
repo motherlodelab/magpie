@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/core"
 	"github.com/motherlodelab/magpie/extract"
+	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/scrape"
 
 	"github.com/spf13/cobra"
@@ -1676,5 +1678,75 @@ func TestLocalFileContentType(t *testing.T) {
 		if got := localFileContentType(name); got != want {
 			t.Errorf("localFileContentType(%q) = %q, want %q", name, got, want)
 		}
+	}
+}
+
+type fakeCLIVerticalFetcher struct {
+	bodies map[string][]byte
+}
+
+func (f *fakeCLIVerticalFetcher) Fetch(_ context.Context, req fetch.FetchRequest) (*fetch.FetchResponse, error) {
+	for substr, body := range f.bodies {
+		if strings.Contains(req.URL, substr) {
+			return &fetch.FetchResponse{URL: req.URL, FinalURL: req.URL, StatusCode: 200, HTML: body}, nil
+		}
+	}
+	return &fetch.FetchResponse{URL: req.URL, FinalURL: req.URL, StatusCode: 404}, nil
+}
+
+func TestCLIVertical_BareDomainDispatch(t *testing.T) {
+	testEnv(t, "cache.db")
+	boot, err := os.ReadFile(filepath.Join("..", "testdata", "vertical", "rdap_bootstrap.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rdapBody, err := os.ReadFile(filepath.Join("..", "testdata", "vertical", "rdap_example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := cliFetcherOverride
+	cliFetcherOverride = &fakeCLIVerticalFetcher{bodies: map[string][]byte{
+		"data.iana.org/rdap/dns.json":                 boot,
+		"rdap.verisign.com/com/v1/domain/example.com": rdapBody,
+	}}
+	t.Cleanup(func() { cliFetcherOverride = old })
+
+	stdout, stderr, err := runRoot(t, "vertical", "--name", "rdap", "example.com")
+	if err != nil {
+		t.Fatalf("magpie vertical --name rdap example.com: %v\nstderr:\n%s", err, stderr)
+	}
+	var env map[string]any
+	if err := json.Unmarshal([]byte(stdout), &env); err != nil {
+		t.Fatalf("unmarshal stdout: %v\n%s", err, stdout)
+	}
+	rec, _ := env["record"].(map[string]any)
+	if rec == nil || rec["domain"] != "example.com" || rec["registrar"] != "RESERVED-Internet Assigned Numbers Authority" {
+		t.Errorf("record = %v, want example.com RDAP record", rec)
+	}
+}
+
+func TestWatchCLI_InvalidJQExits2(t *testing.T) {
+	testEnv(t, "cache.db")
+	var fetches atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fetches.Add(1)
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<html><body>not json</body></html>") //nolint:errcheck // test server
+	}))
+	t.Cleanup(srv.Close)
+
+	// Invalid --jq fails pre-I/O with exit 2 (0 fetches).
+	_, _, err := runRoot(t, "watch", "--every", "1m", "--once", "--jq", "invalid[[[", srv.URL)
+	if got := codeOf(err); got != 2 {
+		t.Errorf("invalid --jq exit = %d (%v), want 2", got, err)
+	}
+	if fetches.Load() != 0 {
+		t.Errorf("invalid --jq made %d fetches, want 0", fetches.Load())
+	}
+
+	// Non-JSON response in --json-diff mode wraps scrape.ErrNotJSON -> exit 8.
+	_, _, err = runRoot(t, "watch", "--every", "1m", "--once", "--json-diff", srv.URL)
+	if !errors.Is(err, scrape.ErrNotJSON) || codeOf(err) != 8 {
+		t.Errorf("non-JSON --json-diff = (%v, exit %d), want ErrNotJSON / exit 8", err, codeOf(err))
 	}
 }

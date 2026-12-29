@@ -463,6 +463,7 @@ func (in *ResearchIn) UnmarshalJSON(data []byte) error {
 		CorpusDirs      json.RawMessage `json:"corpus_dirs"`
 		FromRun         string          `json:"from_run"`
 		RunID           string          `json:"run_id"`
+		Resume          json.RawMessage `json:"resume"`
 	}
 	if err := json.Unmarshal(data, &sh); err != nil {
 		return err
@@ -470,6 +471,9 @@ func (in *ResearchIn) UnmarshalJSON(data []byte) error {
 	in.Question, in.Effort, in.MaxCostUSD = sh.Question, sh.Effort, sh.MaxCostUSD
 	in.Provider, in.Model, in.JudgeProvider, in.JudgeModel = sh.Provider, sh.Model, sh.JudgeProvider, sh.JudgeModel
 	in.From, in.To, in.FromRun, in.RunID = sh.From, sh.To, sh.FromRun, sh.RunID
+	if err := decodeFlexField("resume", sh.Resume, &in.Resume); err != nil {
+		return err
+	}
 	if err := decodeFlexField("allow_domains", sh.AllowDomains, &in.AllowDomains); err != nil {
 		return err
 	}

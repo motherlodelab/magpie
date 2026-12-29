@@ -116,6 +116,8 @@ func TestList_ExactNameSet(t *testing.T) {
 		"ebay_item": true, "amazon_product": true,
 		// Horizon 2 (F-14) additions.
 		"wikipedia": true, "pubmed": true,
+		// Phase O (recon) additions.
+		"dns": true, "rdap": true, "ct_log": true, "fec": true,
 	}
 	got := map[string]bool{}
 	for _, info := range vertical.List() {
@@ -386,4 +388,48 @@ func extractInline(t *testing.T, ex vertical.Extractor, host, jsonld string) map
 		t.Fatalf("Extract: %v", err)
 	}
 	return rec
+}
+
+func TestNormalizeDomainInput(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		in     string
+		want   string
+		wantOK bool
+	}{
+		{"example.com", "https://example.com", true},
+		{"EXAMPLE.COM.", "https://example.com", true},
+		{"sub.example.co.uk", "https://sub.example.co.uk", true},
+		{"https://example.com/foo", "https://example.com/foo", true},
+		{"rdap://example.com", "rdap://example.com", true},
+		{"127.0.0.1", "", false},
+		{"not a domain", "", false},
+		{"", "", false},
+		{"http://[invalid", "", false},
+		{"localhost", "", false},
+	}
+	for _, tc := range cases {
+		got, ok := vertical.NormalizeDomainInputForTest(tc.in)
+		if ok != tc.wantOK || got != tc.want {
+			t.Errorf("NormalizeDomainInput(%q) = (%q, %v), want (%q, %v)", tc.in, got, ok, tc.want, tc.wantOK)
+		}
+	}
+}
+
+func TestPhaseO_ScopeRuling(t *testing.T) {
+	t.Parallel()
+	registered := map[string]bool{}
+	for _, info := range vertical.List() {
+		registered[info.Name] = true
+	}
+	for _, want := range []string{"dns", "rdap", "ct_log", "fec"} {
+		if !registered[want] {
+			t.Errorf("Phase O vertical %q not registered", want)
+		}
+	}
+	for _, banned := range []string{"hibp", "breach", "virustotal", "shodan", "cve", "dkim_audit"} {
+		if registered[banned] {
+			t.Errorf("prohibited out-of-scope vertical %q must not be registered", banned)
+		}
+	}
 }

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -13,13 +14,14 @@ import (
 	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/research"
 	"github.com/motherlodelab/magpie/scrape"
+	"github.com/motherlodelab/magpie/store"
 
 	"github.com/spf13/cobra"
 )
 
 type researchOptions struct {
 	Effort, Provider, Model, JudgeProvider, JudgeModel string
-	From, To, FromRun, Export, Out                     string
+	From, To, FromRun, Export, Out, Resume             string
 	Allow, Deny, Prefer, Search, Matrix, Corpus        []string
 	Yes, JSON                                          bool
 }
@@ -27,7 +29,7 @@ type researchOptions struct {
 func newResearchCmd() *cobra.Command {
 	var o researchOptions
 	cmd := &cobra.Command{
-		Use:   "research <question>",
+		Use:   "research [question]",
 		Short: "Deep research: plan, search, read, verify every quote, write a cited report",
 		Long: `Research a question across the web and write a report whose every
 citation is a footnote to a page magpie fetched and stored. The model
@@ -39,13 +41,18 @@ required when stdin is not a terminal; Ctrl-C before the plan is approved
 means "don't run"). The cap is the global --max-cost (default $1.00):
 research stops at 85% of it so the report still gets written. Once the
 run is under way, Ctrl-C once writes from what's verified; twice stops
-(facts are kept in the run).
+(facts are kept in the run). Use --resume <run_id> to continue an
+interrupted or failed run without re-fetching stored pages or facts.
 
 By default only the keyless search backends run (duckduckgo, plus searxng
 when MAGPIE_SEARXNG_URL is set); name keyed ones with --search-provider.`,
-		Args: cobra.ExactArgs(1),
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runResearch(cmd.Context(), args[0], o)
+			var question string
+			if len(args) > 0 {
+				question = args[0]
+			}
+			return runResearch(cmd.Context(), question, o)
 		},
 	}
 	f := cmd.Flags()
@@ -65,6 +72,7 @@ when MAGPIE_SEARXNG_URL is set); name keyed ones with --search-provider.`,
 	f.StringVar(&o.To, "to", "", "latest published date to keep, YYYY-MM-DD")
 	f.StringVar(&o.Export, "export", "", "export report format: "+strings.Join(research.ExportFormats, "|"))
 	f.StringVar(&o.Out, "out", "", "write output or export to file instead of stdout")
+	f.StringVar(&o.Resume, "resume", "", "resume an interrupted or failed research run by run_id")
 	f.BoolVar(&o.Yes, "yes", false, "run the drafted plan without asking")
 	f.BoolVar(&o.JSON, "json", false, "print the whole report (facts, verdicts, unreadable pages) as JSON")
 	return cmd
@@ -89,12 +97,32 @@ type researchInputs struct {
 // `magpie run` (whose --dry-run stops here; a recipe implies --yes).
 func validateResearch(question string, o researchOptions) (researchInputs, error) {
 	var in researchInputs
-	if strings.TrimSpace(question) == "" {
-		return in, fail(2, "research: question: required")
+	resumeID := strings.TrimSpace(o.Resume)
+	q := strings.TrimSpace(question)
+	switch {
+	case resumeID != "" && q != "":
+		return in, fail(2, "research: --resume cannot be combined with a question (the stored question is used)")
+	case resumeID == "" && q == "":
+		return in, fail(2, "research: question: required (or --resume <run_id>)")
 	}
 	cfg, err := resolveConfig()
 	if err != nil {
 		return in, err
+	}
+	capUSD := cfg.MaxCost
+	if capUSD <= 0 {
+		capUSD = research.DefaultMaxCostUSD
+	}
+	if o.Export != "" {
+		if !research.ValidExportFormat(o.Export) {
+			return in, fail(2, "research: --export %q: want one of %s", o.Export, strings.Join(research.ExportFormats, ", "))
+		}
+		if o.JSON {
+			return in, fail(2, "research: --export and --json cannot be combined")
+		}
+	}
+	if resumeID != "" {
+		return researchInputs{cfg: cfg, capUSD: capUSD}, nil
 	}
 	from, ferr := parseDay("from", o.From)
 	to, terr := parseDay("to", o.To)
@@ -116,18 +144,6 @@ func validateResearch(question string, o researchOptions) (researchInputs, error
 	judgeModel := o.JudgeModel
 	if o.JudgeProvider != "" && judgeModel == "" {
 		judgeModel = config.DefaultModel(o.JudgeProvider)
-	}
-	capUSD := cfg.MaxCost
-	if capUSD <= 0 {
-		capUSD = research.DefaultMaxCostUSD
-	}
-	if o.Export != "" {
-		if !research.ValidExportFormat(o.Export) {
-			return in, fail(2, "research: --export %q: want one of %s", o.Export, strings.Join(research.ExportFormats, ", "))
-		}
-		if o.JSON {
-			return in, fail(2, "research: --export and --json cannot be combined")
-		}
 	}
 	opts, err := research.Options{
 		Provider: provider, Model: model, JudgeProvider: o.JudgeProvider, JudgeModel: judgeModel,
@@ -154,19 +170,58 @@ func runResearch(ctx context.Context, question string, o researchOptions) error 
 		return err
 	}
 	cfg, opts, model, capUSD := in.cfg, in.opts, in.model, in.capUSD
-
-	est := research.EstimateRun(opts)
-	price := fmt.Sprintf("≈ $%.2f", est.USD)
-	if est.Unpriced {
-		price = "price unknown for " + model
-	}
-	fmt.Fprintf(os.Stderr, "estimate: ~%d LLM calls, ≤ %d tool calls, %s (cap $%.2f)\n", est.LLMCalls, est.ToolCalls, price, capUSD)
+	resumeID := strings.TrimSpace(o.Resume)
 
 	db, err := openCmdDB(cfg)
 	if err != nil {
 		return err
 	}
 	defer closeDB(db)
+
+	if resumeID != "" {
+		rr, gerr := db.GetResearchRun(resumeID)
+		if gerr != nil {
+			return fail(2, "research: resume: run %q not found", resumeID)
+		}
+		if rr.Status == "done" {
+			facts, ferr := db.Facts(resumeID)
+			if ferr != nil {
+				return ferr
+			}
+			unreadable, uerr := research.ListUnreadable(db, resumeID)
+			if uerr != nil {
+				return uerr
+			}
+			spent, _ := db.RunCost(resumeID) //nolint:errcheck // best-effort display
+			rep := research.Report{
+				RunID:      resumeID,
+				Status:     rr.Status,
+				Markdown:   rr.Report,
+				Facts:      facts,
+				Unreadable: unreadable,
+				SpentUSD:   spent,
+			}
+			if rr.Matrix != "" {
+				var m research.Matrix
+				if jerr := json.Unmarshal([]byte(rr.Matrix), &m); jerr == nil {
+					rep.Matrix = &m
+				}
+			}
+			if err := writeResearchOutput(ctx, db, rep, o); err != nil {
+				return err
+			}
+			fmt.Fprintf(os.Stderr, "run_id=%s status=%s resumed=already_done spent=$%.4f\n", rep.RunID, rep.Status, rep.SpentUSD)
+			return nil
+		}
+		fmt.Fprintf(os.Stderr, "resuming run_id=%s (cap $%.2f)\n", resumeID, capUSD)
+	} else {
+		est := research.EstimateRun(opts)
+		price := fmt.Sprintf("≈ $%.2f", est.USD)
+		if est.Unpriced {
+			price = "price unknown for " + model
+		}
+		fmt.Fprintf(os.Stderr, "estimate: ~%d LLM calls, ≤ %d tool calls, %s (cap $%.2f)\n", est.LLMCalls, est.ToolCalls, price, capUSD)
+	}
 
 	// Ctrl-C before the plan is approved means "don't run" (approvePlan
 	// reads it); once the run is approved, the watcher owns it: the first
@@ -182,28 +237,58 @@ func runResearch(ctx context.Context, question string, o researchOptions) error 
 	signal.Notify(sig, os.Interrupt)
 	defer signal.Stop(sig)
 
-	rep, err := research.Run(ctx, scrapeDeps(db, cfg), research.Job{
-		Question: question, Options: opts, Control: ctl, OnEvent: printEvent,
-		Approve: func(p research.Plan) (research.Plan, error) {
-			p, err := approvePlan(p, o.Yes, sig)
-			if err == nil {
-				wg.Go(func() { interrupts(sig, done, ctl, cancel) })
-			}
-			return p, err
-		},
-	})
+	var job research.Job
+	if resumeID != "" {
+		// Plan is already approved on resume; start interrupt watcher immediately.
+		wg.Go(func() { interrupts(sig, done, ctl, cancel) })
+		job = research.Job{
+			RunID:   resumeID,
+			Options: research.Options{MaxCostUSD: capUSD},
+			Control: ctl,
+			OnEvent: printEvent,
+		}
+	} else {
+		job = research.Job{
+			Question: question, Options: opts, Control: ctl, OnEvent: printEvent,
+			Approve: func(p research.Plan) (research.Plan, error) {
+				p, err := approvePlan(p, o.Yes, sig)
+				if err == nil {
+					wg.Go(func() { interrupts(sig, done, ctl, cancel) })
+				}
+				return p, err
+			},
+		}
+	}
+
+	rep, err := research.Run(ctx, scrapeDeps(db, cfg), job)
 	tagRunProject(db, rep.RunID)
 	switch {
 	case errors.Is(err, errDeclined):
 		fmt.Fprintln(os.Stderr, "not run")
 		return nil
-	case err != nil && ctx.Err() != nil:
-		return fmt.Errorf("research: stopped — facts kept in run %s", rep.RunID)
 	case err != nil:
+		if rep.RunID != "" {
+			status := rep.Status
+			if status == "" {
+				status = "failed"
+			}
+			fmt.Fprintf(os.Stderr, "run_id=%s status=%s (resume with: magpie research --resume %s)\n", rep.RunID, status, rep.RunID)
+		}
+		if ctx.Err() != nil {
+			return fmt.Errorf("research: stopped — facts kept in run %s", rep.RunID)
+		}
 		// The missing key may be the judge's or a search backend's (the
 		// error names which), so the generic hint is the honest one.
 		return keyHint(err, "")
 	}
+	if err := writeResearchOutput(ctx, db, rep, o); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "run_id=%s status=%s spent=$%.4f\n", rep.RunID, rep.Status, rep.SpentUSD)
+	return nil
+}
+
+func writeResearchOutput(ctx context.Context, db *store.DB, rep research.Report, o researchOptions) error {
 	switch {
 	case o.Export != "":
 		rr, rerr := db.GetResearchRun(rep.RunID)
@@ -236,7 +321,6 @@ func runResearch(ctx context.Context, question string, o researchOptions) error 
 	default:
 		fmt.Print(rep.Markdown)
 	}
-	fmt.Fprintf(os.Stderr, "run_id=%s status=%s spent=$%.4f\n", rep.RunID, rep.Status, rep.SpentUSD)
 	return nil
 }
 

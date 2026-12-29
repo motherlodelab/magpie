@@ -1,0 +1,26 @@
+[
+  {
+    "id": 1001,
+    "common_name": "*.api.example.com",
+    "name_value": "*.api.example.com\napi.example.com\nexample.com",
+    "issuer_name": "C=US, O=Let's Encrypt, CN=R3",
+    "not_before": "2025-01-01T00:00:00",
+    "not_after": "2025-04-01T00:00:00"
+  },
+  {
+    "id": 1002,
+    "common_name": "www.example.com",
+    "name_value": "www.example.com\nexample.com\nunrelated.other.org",
+    "issuer_name": "C=US, O=DigiCert Inc, CN=DigiCert Global G2 TLS RSA SHA256 2020 CA1",
+    "not_before": "2025-06-01T00:00:00",
+    "not_after": "2026-06-01T00:00:00"
+  },
+  {
+    "id": 1003,
+    "common_name": "api.example.com",
+    "name_value": "api.example.com",
+    "issuer_name": "C=US, O=Let's Encrypt, CN=R3",
+    "not_before": "2026-01-10T00:00:00",
+    "not_after": "2026-04-10T00:00:00"
+  }
+]

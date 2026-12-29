@@ -736,8 +736,8 @@ func TestVertical_MCP(t *testing.T) {
 
 	list := decodeOut(t, callTool(t, cs, "list_extractors", map[string]any{}, ""))
 	exs, ok := list["extractors"].([]any)
-	if !ok || len(exs) != 29 {
-		t.Fatalf("extractors = %#v, want exactly 29 (10 pre-H + 5 Phase H + upwork_job + 5 Phase V + 6 Phase W + 2 H2 F-14)", list["extractors"])
+	if !ok || len(exs) != 33 {
+		t.Fatalf("extractors = %#v, want exactly 33 (10 pre-H + 5 Phase H + upwork_job + 5 Phase V + 6 Phase W + 2 H2 F-14 + 4 Phase O)", list["extractors"])
 	}
 	names := map[string]bool{}
 	for _, e := range exs {

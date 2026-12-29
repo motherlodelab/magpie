@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/motherlodelab/magpie/crawl"
@@ -475,5 +476,278 @@ func TestHeal_BoundaryValidation(t *testing.T) {
 	})
 	if !errors.Is(err, ErrHealTooFew) {
 		t.Errorf("nil response fetcher err = %v, want ErrHealTooFew (no panic)", err)
+	}
+}
+
+func TestScrapeHeal_DeterministicZeroLLM(t *testing.T) {
+	db := openHealDB(t)
+	sch, err := extract.ParseSchema([]byte(`$schema: "https://json-schema.org/draft/2020-12/schema"
+type: object
+additionalProperties: false
+required: [price, title]
+properties:
+  price:
+    type: number
+    x-magpie: { coerce: "eur_decimal" }
+  title:
+    type: string
+    x-magpie: { trim: true }
+  ean:
+    type: string
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prodA, err := os.ReadFile("../testdata/selector/product-A.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prodB, err := os.ReadFile("../testdata/selector/product-B.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	truth := map[string]any{
+		"title": "Widget",
+		"price": 12.99,
+		"ean":   "4001234567890",
+	}
+	// Pre-seed cache.db with product-A SelectorDoc (containing ElementFPs).
+	baseDoc, err := selector.Synthesize(t.Context(), []selector.SynthSample{
+		{URL: "http://ex.test/p1", HTML: string(prodA), Truth: truth},
+		{URL: "http://ex.test/p2", HTML: string(prodA), Truth: truth},
+	}, sch, nil, nil)
+	if err != nil {
+		t.Fatalf("Synthesize(product-A): %v", err)
+	}
+	rawBase, err := json.Marshal(baseDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Serve product-B (renamed price class) with a link from /seed to /second.
+	bWithLink := strings.Replace(string(prodB), "</body>", `<a href="/second">next</a></body>`, 1)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/seed", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(bWithLink)) //nolint:errcheck // httptest local
+	})
+	mux.HandleFunc("/second", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write(prodB) //nolint:errcheck // httptest local
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	host := strings.TrimPrefix(srv.URL, "http://")
+
+	if err := db.PutSelectors(host, selector.SchemaHash(sch), string(rawBase), baseDoc.SamplesUsed); err != nil {
+		t.Fatal(err)
+	}
+
+	var llmCalls atomic.Int32
+	fx := &healFakeExtractor{
+		extract: func(_ int, _ extract.ExtractInput) (map[string]any, error) {
+			llmCalls.Add(1)
+			return truth, nil
+		},
+	}
+
+	runID := store.NewRunID()
+	if err := db.BeginRun(runID, "cache-heal"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Heal(t.Context(), db, runID, HealOptions{
+		Domain:    host,
+		SeedURL:   srv.URL + "/seed",
+		Provider:  "openai",
+		Model:     "gpt-4o-mini",
+		Schema:    sch,
+		Extractor: fx,
+	})
+	if err != nil {
+		t.Fatalf("Heal(deterministic): %v", err)
+	}
+	if res.Method != "deterministic" {
+		t.Errorf("Method = %q, want deterministic", res.Method)
+	}
+	if got := llmCalls.Load(); got != 0 {
+		t.Errorf("llmCalls = %d, want 0", got)
+	}
+
+	// Vacuity guard: verify the healed selector actually extracts product-B values.
+	rawHealed, ok, err := db.GetSelectors(host, selector.SchemaHash(sch))
+	if err != nil || !ok {
+		t.Fatalf("GetSelectors after heal: ok=%v err=%v", ok, err)
+	}
+	var healedDoc selector.SelectorDoc
+	if err := json.Unmarshal([]byte(rawHealed), &healedDoc); err != nil {
+		t.Fatal(err)
+	}
+	rec, missing := selector.NewApplier(healedDoc, sch).Apply(string(prodB), nil)
+	if len(missing) > 0 {
+		t.Fatalf("Apply healed selectors on product-B missing fields: %v (rec=%v)", missing, rec)
+	}
+	if rec["price"] != 12.99 || rec["title"] != "Widget" {
+		t.Errorf("healed extraction = %v, want price=12.99 title=Widget", rec)
+	}
+
+	// Also verify o.Extractor == nil succeeds on deterministic heal!
+	if err := db.PutSelectors(host, selector.SchemaHash(sch), string(rawBase), baseDoc.SamplesUsed); err != nil {
+		t.Fatal(err)
+	}
+	resNil, err := Heal(t.Context(), db, runID, HealOptions{
+		Domain:  host,
+		SeedURL: srv.URL + "/seed",
+		Schema:  sch,
+	})
+	if err != nil || resNil.Method != "deterministic" {
+		t.Errorf("Heal(nil Extractor, deterministic) = (%+v, %v), want deterministic nil err", resNil, err)
+	}
+}
+
+func TestScrapeHeal_FallsBackToLLMBelowThreshold(t *testing.T) {
+	db := openHealDB(t)
+	sch := healPriceSchema(t)
+
+	// Pre-seed cache.db with a doc whose structure is completely different from the redesigned page.
+	oldHTML := `<html><body><section class="legacy"><header><h1>Old</h1></header><div class="tag"><span id="old-price">9.99</span></div></section></body></html>`
+	baseDoc, err := selector.Synthesize(t.Context(), []selector.SynthSample{
+		{URL: "http://ex.test/1", HTML: oldHTML, Truth: map[string]any{"name": "Old", "price": 9.99}},
+		{URL: "http://ex.test/2", HTML: oldHTML, Truth: map[string]any{"name": "Old", "price": 9.99}},
+	}, sch, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawBase, err := json.Marshal(baseDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var fetchCounts sync.Map
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		v, _ := fetchCounts.LoadOrStore(r.URL.Path, &atomic.Int32{})
+		v.(*atomic.Int32).Add(1) //nolint:forcetypeassert // test counter
+		links := ""
+		if r.URL.Path == "/seed" {
+			links = `<a href="/second">x</a>`
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<html><body><article><p class="new-title">Redesigned Widget</p><em data-cost="49.50">49.50</em></article>` + links + `</body></html>`)) //nolint:errcheck // httptest local
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	host := strings.TrimPrefix(srv.URL, "http://")
+
+	if err := db.PutSelectors(host, selector.SchemaHash(sch), string(rawBase), baseDoc.SamplesUsed); err != nil {
+		t.Fatal(err)
+	}
+
+	var llmCalls atomic.Int32
+	fx := &healFakeExtractor{
+		extract: func(_ int, _ extract.ExtractInput) (map[string]any, error) {
+			llmCalls.Add(1)
+			return map[string]any{"name": "Redesigned Widget", "price": 49.50}, nil
+		},
+	}
+
+	runID := store.NewRunID()
+	if err := db.BeginRun(runID, "cache-heal"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Heal(t.Context(), db, runID, HealOptions{
+		Domain:    host,
+		SeedURL:   srv.URL + "/seed",
+		Provider:  "openai",
+		Model:     "gpt-4o-mini",
+		Schema:    sch,
+		Extractor: fx,
+	})
+	if err != nil {
+		t.Fatalf("Heal(fallback LLM): %v", err)
+	}
+	if res.Method != "llm" {
+		t.Errorf("Method = %q, want llm", res.Method)
+	}
+	if got := llmCalls.Load(); got < 2 {
+		t.Errorf("llmCalls = %d, want >= 2", got)
+	}
+	// Verify no URL was fetched twice.
+	fetchCounts.Range(func(k, v any) bool {
+		if c := v.(*atomic.Int32).Load(); c != 1 { //nolint:forcetypeassert // test counter
+			t.Errorf("path %v fetched %d times, want 1", k, c)
+		}
+		return true
+	})
+
+	// Also verify below-threshold decline with nil Extractor wraps ErrHealNoExtractor (exit 7).
+	if err := db.PutSelectors(host, selector.SchemaHash(sch), string(rawBase), baseDoc.SamplesUsed); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Heal(t.Context(), db, runID, HealOptions{
+		Domain:  host,
+		SeedURL: srv.URL + "/seed",
+		Schema:  sch,
+	})
+	if !errors.Is(err, ErrHealNoExtractor) {
+		t.Errorf("nil Extractor after decline err = %v, want ErrHealNoExtractor", err)
+	}
+	if code := ExitCode(err); code != 7 {
+		t.Errorf("ExitCode(ErrHealNoExtractor) = %d, want 7", code)
+	}
+}
+
+func TestScrapeHeal_NoPriorDocUsesLLM(t *testing.T) {
+	db := openHealDB(t)
+	sch := healPriceSchema(t)
+
+	var fetches atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetches.Add(1)
+		links := ""
+		if r.URL.Path == "/seed" {
+			links = `<a href="/second">x</a>`
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<html><body><h1>Widget</h1><span class="price">12.99</span>` + links + `</body></html>`)) //nolint:errcheck // httptest local
+	}))
+	t.Cleanup(srv.Close)
+	host := strings.TrimPrefix(srv.URL, "http://")
+
+	// Empty cache DB with nil Extractor fails pre-I/O (0 fetches).
+	_, err := Heal(t.Context(), db, "run-no-prior", HealOptions{
+		Domain:  host,
+		SeedURL: srv.URL + "/seed",
+		Schema:  sch,
+	})
+	if !errors.Is(err, ErrHealNoExtractor) {
+		t.Errorf("empty cache + nil Extractor err = %v, want ErrHealNoExtractor", err)
+	}
+	if got := fetches.Load(); got != 0 {
+		t.Errorf("fetches = %d, want 0 (pre-I/O check)", got)
+	}
+
+	// Empty cache DB with Extractor uses LLM path and succeeds.
+	fx := &healFakeExtractor{
+		extract: func(_ int, _ extract.ExtractInput) (map[string]any, error) {
+			return map[string]any{"name": "Widget", "price": 12.99}, nil
+		},
+	}
+	runID := store.NewRunID()
+	if err := db.BeginRun(runID, "cache-heal"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Heal(t.Context(), db, runID, HealOptions{
+		Domain:    host,
+		SeedURL:   srv.URL + "/seed",
+		Provider:  "openai",
+		Model:     "gpt-4o-mini",
+		Schema:    sch,
+		Extractor: fx,
+	})
+	if err != nil {
+		t.Fatalf("Heal(no prior doc): %v", err)
+	}
+	if res.Method != "llm" {
+		t.Errorf("Method = %q, want llm", res.Method)
 	}
 }

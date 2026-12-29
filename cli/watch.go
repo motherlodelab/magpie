@@ -24,20 +24,28 @@ func newWatchCmd() *cobra.Command {
 	var once bool
 	var render, lang string
 	var include, exclude []string
+	var jqExpr string
+	var jsonDiff bool
 	cmd := &cobra.Command{
 		Use:   "watch <url>",
-		Short: "Watch a URL for changes: snapshot → word-diff → webhook",
+		Short: "Watch a URL for changes: snapshot → word-diff (or JSON diff) → webhook",
 		Long: `Store a markdown snapshot of the URL, then report a word-diff whenever
 the content changes. --once runs a single check (the cron/systemd-timer
 mode); otherwise the loop repeats every --every until Ctrl-C (exit 0).
-On change (and only on change) the word-diff prints and --webhook
-receives one POST {url, changed, old_hash, new_hash, diff}. Silence on
-no-change, like magpie diff. Zero LLM.`,
+On change (and only on change) the diff prints and --webhook receives one
+POST {url, changed, old_hash, new_hash, diff}. Silence on no-change, like
+magpie diff. Zero LLM.
+
+For JSON endpoints, pass --json-diff or --jq <expr> to bypass HTML cleaning
+and compute a semantic JSON diff (added/removed/changed keys, array growth).
+Supported --jq subset: .a.b, .["k"], .[0], .items[], rows (zip parallel-array
+objects like SEC filings.recent), | select(.field == "v" / != / > / >= / < / <= /
+contains("x") with and/or).`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runWatch(cmd.Context(), args[0], watchOptions{
 				Every: every, Webhook: webhook, Once: once, Render: render, Lang: lang,
-				Include: include, Exclude: exclude,
+				Include: include, Exclude: exclude, JQ: jqExpr, JSONDiff: jsonDiff,
 			})
 		},
 	}
@@ -48,17 +56,21 @@ no-change, like magpie diff. Zero LLM.`,
 	cmd.Flags().StringVar(&lang, "lang", "", "Accept-Language header value, e.g. fr-CA,fr;q=0.9")
 	cmd.Flags().StringSliceVar(&include, "include", nil, "comma-separated CSS selectors: watch only matching subtrees")
 	cmd.Flags().StringSliceVar(&exclude, "exclude", nil, "comma-separated CSS selectors: drop matching nodes")
+	cmd.Flags().StringVar(&jqExpr, "jq", "", "JSON path/filter expression (implies semantic JSON diff; bypasses HTML cleaning)")
+	cmd.Flags().BoolVar(&jsonDiff, "json-diff", false, "compare JSON responses semantically instead of HTML->Markdown word diff")
 	return cmd
 }
 
 type watchOptions struct {
-	Every   string
-	Webhook string
-	Once    bool
-	Render  string
-	Lang    string
-	Include []string
-	Exclude []string
+	Every    string
+	Webhook  string
+	Once     bool
+	Render   string
+	Lang     string
+	Include  []string
+	Exclude  []string
+	JQ       string
+	JSONDiff bool
 }
 
 // validateWatch is watch's pre-I/O gate: --every (present, a duration, at
@@ -77,7 +89,7 @@ func validateWatch(o watchOptions) (cfg config.Config, interval time.Duration, e
 		return cfg, 0, fail(2, "watch: --every %s is below the %s floor", o.Every, watchEveryFloor)
 	}
 	if err := scrape.ValidateOptions(scrape.Options{
-		Render: o.Render, Lang: o.Lang,
+		Render: o.Render, Lang: o.Lang, JQ: o.JQ, JSONDiff: o.JSONDiff,
 		Scope: clean.Scope{Include: o.Include, Exclude: o.Exclude},
 	}); err != nil {
 		return cfg, 0, err
@@ -101,7 +113,7 @@ func runWatch(ctx context.Context, rawURL string, o watchOptions) error {
 	defer closeDB(db)
 	deps := scrapeDeps(db, cfg)
 	opts := scrape.Options{
-		Render: o.Render, Lang: o.Lang, Webhook: o.Webhook,
+		Render: o.Render, Lang: o.Lang, Webhook: o.Webhook, JQ: o.JQ, JSONDiff: o.JSONDiff,
 		Scope: clean.Scope{Include: o.Include, Exclude: o.Exclude},
 	}
 

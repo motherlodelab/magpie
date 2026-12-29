@@ -1,0 +1,15 @@
+{
+  "results": [
+    {
+      "candidate_id": "P80001571",
+      "name": "TRUMP, DONALD J.",
+      "party": "REP",
+      "office": "P",
+      "state": "US",
+      "cycles": [2016, 2020, 2024],
+      "total_receipts": 385000000.5,
+      "total_disbursements": 350000000.25,
+      "cash_on_hand_end_period": 35000000.25
+    }
+  ]
+}

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
@@ -23,6 +24,10 @@ var ErrNoMatch = errors.New("no vertical extractor matches")
 
 // ErrURLMismatch marks an explicit --vertical name that does not handle the URL.
 var ErrURLMismatch = errors.New("vertical extractor does not handle URL")
+
+// ErrMissingKey marks a credentialed BYOK vertical whose required API key env
+// var is unset (ExitCode → 7).
+var ErrMissingKey = errors.New("vertical: missing API key")
 
 // Fetcher is the single-method fetch surface extractors need. Satisfied by
 // *fetch.StaticFetcher directly (one-way import: fetch never imports vertical).
@@ -42,10 +47,11 @@ type Info struct {
 
 // Extractor is one zero-LLM typed extractor.
 type Extractor struct {
-	Info    Info
-	Match   func(u *url.URL) bool
-	Extract func(ctx context.Context, f Fetcher, u *url.URL) (map[string]any, error)
-	OptIn   bool // true = explicit-only, skipped by MatchURL
+	Info           Info
+	Match          func(u *url.URL) bool
+	Extract        func(ctx context.Context, f Fetcher, u *url.URL) (map[string]any, error)
+	NormalizeInput func(raw string) (string, bool) // optional: rewrites bare identifiers (no "://") before URL validation
+	OptIn          bool                            // true = explicit-only, skipped by MatchURL
 }
 
 // registry is the extractor set: built-ins self-register via init();
@@ -235,4 +241,72 @@ func lastSegment(p string) string {
 		return ""
 	}
 	return segs[len(segs)-1]
+}
+
+// isValidDomain checks RFC 1035/1123 multi-label hostname syntax and rejects
+// IP literals.
+func isValidDomain(s string) bool {
+	if s == "" || len(s) > 253 || !strings.Contains(s, ".") {
+		return false
+	}
+	if net.ParseIP(s) != nil {
+		return false
+	}
+	labels := strings.Split(s, ".")
+	for _, lbl := range labels {
+		if len(lbl) == 0 || len(lbl) > 63 {
+			return false
+		}
+		if lbl[0] == '-' || lbl[len(lbl)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(lbl); i++ {
+			c := lbl[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// normalizeDomainInput rewrites bare domain identifiers (e.g. "example.com")
+// to "https://example.com" while leaving already-schemed URLs unchanged.
+// Rejects IP literals, whitespace, and malformed hostnames.
+func normalizeDomainInput(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", false
+	}
+	if strings.Contains(s, "://") {
+		u, err := url.Parse(s)
+		if err != nil {
+			return "", false
+		}
+		host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+		if !isValidDomain(host) {
+			return "", false
+		}
+		return s, true
+	}
+	if strings.ContainsAny(s, " \t\r\n/?#") {
+		return "", false
+	}
+	host := strings.ToLower(strings.TrimSuffix(s, "."))
+	if !isValidDomain(host) {
+		return "", false
+	}
+	return "https://" + host, true
+}
+
+// domainFromURL extracts a validated lowercase domain from u.
+func domainFromURL(u *url.URL) (string, bool) {
+	if u == nil {
+		return "", false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if !isValidDomain(host) {
+		return "", false
+	}
+	return host, true
 }

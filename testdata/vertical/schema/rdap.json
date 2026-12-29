@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "dnssec_signed": {
+      "type": "boolean"
+    },
+    "domain": {
+      "type": "string"
+    },
+    "expires_at": {
+      "type": "string"
+    },
+    "handle": {
+      "type": "string"
+    },
+    "nameservers": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "rdap_url": {
+      "type": "string"
+    },
+    "registered_at": {
+      "type": "string"
+    },
+    "registrar": {
+      "type": "string"
+    },
+    "status": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "updated_at": {
+      "type": "string"
+    }
+  },
+  "required": [],
+  "title": "RDAP",
+  "type": "object"
+}

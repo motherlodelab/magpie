@@ -1,10 +1,13 @@
 package cli
 
 import (
+	"context"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +17,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/recipe"
 	"github.com/motherlodelab/magpie/store"
 	"github.com/parquet-go/parquet-go"
@@ -713,5 +717,204 @@ steps:
 	}
 	if sinkRuns[0].ProjectID != "acme" {
 		t.Errorf("sink.db run %s project_id = %q, want acme", sinkRuns[0].RunID, sinkRuns[0].ProjectID)
+	}
+}
+
+type fakeDossierFetcher struct {
+	bodies map[string][]byte
+	failOn string
+}
+
+func (f *fakeDossierFetcher) Fetch(_ context.Context, req fetch.FetchRequest) (*fetch.FetchResponse, error) {
+	if f.failOn != "" && strings.Contains(req.URL, f.failOn) {
+		return &fetch.FetchResponse{URL: req.URL, FinalURL: req.URL, StatusCode: 500}, nil
+	}
+	for substr, body := range f.bodies {
+		if strings.Contains(req.URL, substr) {
+			return &fetch.FetchResponse{URL: req.URL, FinalURL: req.URL, StatusCode: 200, HTML: body}, nil
+		}
+	}
+	return &fetch.FetchResponse{URL: req.URL, FinalURL: req.URL, StatusCode: 404}, nil
+}
+
+func (f *fakeDossierFetcher) LookupIPAddr(_ context.Context, host string) ([]net.IPAddr, error) {
+	return []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}}, nil
+}
+
+func (f *fakeDossierFetcher) LookupCNAME(_ context.Context, host string) (string, error) {
+	return host + ".", nil
+}
+
+func (f *fakeDossierFetcher) LookupMX(_ context.Context, _ string) ([]*net.MX, error) {
+	return []*net.MX{{Host: "mail.example.com.", Pref: 10}}, nil
+}
+
+func (f *fakeDossierFetcher) LookupNS(_ context.Context, _ string) ([]*net.NS, error) {
+	return []*net.NS{{Host: "a.iana-servers.net."}}, nil
+}
+
+func (f *fakeDossierFetcher) LookupTXT(_ context.Context, name string) ([]string, error) {
+	if strings.HasPrefix(name, "_dmarc.") {
+		return []string{"v=DMARC1; p=reject"}, nil
+	}
+	if name == "example.com" {
+		return []string{"v=spf1 ~all"}, nil
+	}
+	return nil, errors.New("no txt")
+}
+
+func installFakeDossierFetcher(t *testing.T, failOn string) {
+	t.Helper()
+	boot, err := os.ReadFile(filepath.Join("..", "testdata", "vertical", "rdap_bootstrap.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rdapBody, err := os.ReadFile(filepath.Join("..", "testdata", "vertical", "rdap_example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctBody, err := os.ReadFile(filepath.Join("..", "testdata", "vertical", "ct_log_example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := cliFetcherOverride
+	cliFetcherOverride = &fakeDossierFetcher{
+		failOn: failOn,
+		bodies: map[string][]byte{
+			"data.iana.org/rdap/dns.json":                 boot,
+			"rdap.verisign.com/com/v1/domain/example.com": rdapBody,
+			"crt.sh/": ctBody,
+		},
+	}
+	t.Cleanup(func() { cliFetcherOverride = old })
+}
+
+func TestPipeline_MergeAsSingleDossier(t *testing.T) {
+	testEnv(t, "cache.db")
+	installFakeDossierFetcher(t, "")
+	resetGlobals()
+	work := t.TempDir()
+	outPath := filepath.Join(work, "dossier.jsonl")
+
+	doc := `version: 1
+kind: pipeline
+steps:
+  - id: target
+    type: source
+    config:
+      mode: urls
+      urls: ["https://example.com"]
+  - id: dns
+    type: extract
+    config: { vertical: dns, merge_as: dns }
+  - id: rdap
+    type: extract
+    config: { vertical: rdap, merge_as: rdap }
+  - id: ct_log
+    type: extract
+    config: { vertical: ct_log, merge_as: ct_log }
+  - id: sink
+    type: sink
+    config: { format: jsonl, out: "` + outPath + `" }
+`
+	p := writeRecipe(t, work, "merge.yaml", doc)
+	_, stderr, err := runRecipeRoot(t, p)
+	if err != nil {
+		t.Fatalf("pipeline merge_as: %v\nstderr:\n%s", err, stderr)
+	}
+	raw, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("jsonl lines = %d, want 1 merged dossier record:\n%s", len(lines), string(raw))
+	}
+	var rec map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &rec); err != nil {
+		t.Fatalf("unmarshal dossier: %v", err)
+	}
+	for _, k := range []string{"dns", "rdap", "ct_log"} {
+		sec, _ := rec[k].(map[string]any)
+		if sec == nil || sec["domain"] != "example.com" {
+			t.Errorf("dossier[%q] = %v, want non-nil map for example.com", k, rec[k])
+		}
+	}
+}
+
+func TestPipeline_ContinueOnErrorRecordsError(t *testing.T) {
+	testEnv(t, "cache.db")
+	installFakeDossierFetcher(t, "crt.sh")
+	resetGlobals()
+	work := t.TempDir()
+	outPath := filepath.Join(work, "dossier-err.jsonl")
+
+	doc := `version: 1
+kind: pipeline
+steps:
+  - id: target
+    type: source
+    config:
+      mode: urls
+      urls: ["https://example.com"]
+  - id: dns
+    type: extract
+    config: { vertical: dns, merge_as: dns, continue_on_error: true }
+  - id: ct_log
+    type: extract
+    config: { vertical: ct_log, merge_as: ct_log, continue_on_error: true }
+  - id: sink
+    type: sink
+    config: { format: jsonl, out: "` + outPath + `" }
+`
+	p := writeRecipe(t, work, "err.yaml", doc)
+	_, stderr, err := runRecipeRoot(t, p)
+	if err != nil {
+		t.Fatalf("pipeline continue_on_error: %v\nstderr:\n%s", err, stderr)
+	}
+	raw, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(string(raw))), &rec); err != nil {
+		t.Fatal(err)
+	}
+	if dnsSec, _ := rec["dns"].(map[string]any); dnsSec == nil || dnsSec["domain"] != "example.com" {
+		t.Errorf("dns section lost: %v", rec["dns"])
+	}
+	ctSec, _ := rec["ct_log"].(map[string]any)
+	if ctSec == nil || ctSec["error"] == nil || ctSec["error"] == "" {
+		t.Errorf("ct_log section = %v, want non-empty error map", rec["ct_log"])
+	}
+}
+
+func TestEntityDossierRecipe_ValidatesAndRuns(t *testing.T) {
+	testEnv(t, "cache.db")
+	installFakeDossierFetcher(t, "")
+	resetGlobals()
+	recipePath, err := filepath.Abs(filepath.Join("..", "examples", "recipes", "entity-dossier.magpie.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err := runRecipeRoot(t, recipePath, "--var", "domain=example.com")
+	if err != nil {
+		t.Fatalf("run entity-dossier.magpie.yaml: %v\nstderr:\n%s", err, stderr)
+	}
+	lines := strings.Split(strings.TrimSpace(stdout), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("stdout lines = %d, want 1:\n%s", len(lines), stdout)
+	}
+	var rec map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &rec); err != nil {
+		t.Fatalf("unmarshal stdout: %v\n%s", err, stdout)
+	}
+	if rec["url"] != "https://example.com" {
+		t.Errorf("url = %v, want https://example.com", rec["url"])
+	}
+	for _, k := range []string{"dns", "rdap", "ct_log"} {
+		if sec, _ := rec[k].(map[string]any); sec == nil || sec["domain"] != "example.com" {
+			t.Errorf("dossier[%q] = %v, want example.com section", k, rec[k])
+		}
 	}
 }

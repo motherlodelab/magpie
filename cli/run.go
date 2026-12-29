@@ -276,7 +276,7 @@ func toBatchOptions(s *recipe.BatchSpec) batchOptions {
 }
 
 func toWatchOptions(s *recipe.WatchSpec) watchOptions {
-	return watchOptions{Every: s.Every, Webhook: s.Webhook, Once: s.Once, Render: s.Render, Lang: s.Lang}
+	return watchOptions{Every: s.Every, Webhook: s.Webhook, Once: s.Once, Render: s.Render, Lang: s.Lang, JQ: s.JQ, JSONDiff: s.JSONDiff}
 }
 
 // toResearchOptions implies --yes: a recipe never prompts for its plan.
