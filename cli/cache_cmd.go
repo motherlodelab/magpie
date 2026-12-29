@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
@@ -32,7 +33,34 @@ func newCacheCmd() *cobra.Command {
 	_ = heal.MarkFlagRequired("domain")   //nolint:errcheck // flags registered just above
 	_ = heal.MarkFlagRequired("schema")   //nolint:errcheck // flags registered just above
 	_ = heal.MarkFlagRequired("seed-url") //nolint:errcheck // flags registered just above
-	cmd.AddCommand(inspect, clear, heal)
+
+	var exportDomain, exportHash, exportOut string
+	exportCmd := &cobra.Command{
+		Use:   "export",
+		Short: "Export cached selectors to a portable JSON pack",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runCacheExport(cmd, exportDomain, exportHash, exportOut)
+		},
+	}
+	exportCmd.Flags().StringVar(&exportDomain, "domain", "", "filter by domain")
+	exportCmd.Flags().StringVar(&exportHash, "schema-hash", "", "filter by schema hash")
+	exportCmd.Flags().StringVarP(&exportOut, "out", "o", "", "output file path (default stdout)")
+
+	var onConflict string
+	var dryRun bool
+	importCmd := &cobra.Command{
+		Use:   "import <file|->",
+		Short: "Import cached selectors from a portable JSON pack",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runCacheImport(cmd, args[0], onConflict, dryRun)
+		},
+	}
+	importCmd.Flags().StringVar(&onConflict, "on-conflict", store.ConflictSkip, "conflict policy: skip|overwrite")
+	importCmd.Flags().BoolVar(&dryRun, "dry-run", false, "validate pack and report counts without writing")
+
+	cmd.AddCommand(inspect, clear, heal, exportCmd, importCmd)
 	return cmd
 }
 
@@ -223,4 +251,122 @@ func runCacheHeal(cmd *cobra.Command, _ []string) error {
 	finishHeal(res.Samples, 0, "finished")
 	fmt.Fprintf(os.Stderr, "cache: healed %s (%d fields from %d samples)\n", domain, res.Fields, res.Samples)
 	return nil
+}
+
+func runCacheExport(cmd *cobra.Command, domain, schemaHash, outPath string) error {
+	db, err := openCacheDB()
+	if err != nil {
+		return err
+	}
+	defer closeDB(db)
+
+	rows, err := db.ExportSelectors(domain, schemaHash)
+	if err != nil {
+		return err
+	}
+	docs := make([]selector.SelectorDoc, 0, len(rows))
+	for _, r := range rows {
+		var doc selector.SelectorDoc
+		if err := json.Unmarshal([]byte(r.FieldsJSON), &doc); err != nil {
+			return fmt.Errorf("cache export: corrupt selector doc for %s/%s: %w", r.Domain, r.SchemaHash, err)
+		}
+		if doc.Domain == "" {
+			doc.Domain = r.Domain
+		}
+		if doc.SchemaHash == "" {
+			doc.SchemaHash = r.SchemaHash
+		}
+		if doc.EngineVersion == 0 {
+			doc.EngineVersion = r.EngineVersion
+		}
+		if doc.SamplesUsed == 0 {
+			doc.SamplesUsed = r.SamplesUsed
+		}
+		if doc.SynthesizedAt == "" {
+			doc.SynthesizedAt = r.SynthesizedAt
+		}
+		docs = append(docs, doc)
+	}
+	raw, err := selector.MarshalPack(docs, Version)
+	if err != nil {
+		return fmt.Errorf("cache export: %w", err)
+	}
+	payload := append(raw, '\n')
+	if outPath == "" {
+		if _, err := cmd.OutOrStdout().Write(payload); err != nil {
+			return fmt.Errorf("cache export: write stdout: %w", err)
+		}
+		return nil
+	}
+	if err := os.WriteFile(outPath, payload, 0o644); err != nil {
+		return fmt.Errorf("cache export: write %s: %w", outPath, err)
+	}
+	return nil
+}
+
+func runCacheImport(cmd *cobra.Command, src, onConflict string, dryRun bool) error {
+	if onConflict != store.ConflictSkip && onConflict != store.ConflictOverwrite {
+		return fail(2, "cache import: --on-conflict %q must be skip|overwrite", onConflict)
+	}
+	data, err := readPackInput(cmd, src)
+	if err != nil {
+		return err
+	}
+	pack, err := selector.ValidatePack(data)
+	if err != nil {
+		return fmt.Errorf("cache import: %w", err)
+	}
+	rows := make([]store.SelectorEntry, 0, len(pack.Entries))
+	for _, doc := range pack.Entries {
+		raw, err := json.Marshal(doc)
+		if err != nil {
+			return fmt.Errorf("cache import: marshal %s/%s: %w", doc.Domain, doc.SchemaHash, err)
+		}
+		rows = append(rows, store.SelectorEntry{
+			Domain:        doc.Domain,
+			SchemaHash:    doc.SchemaHash,
+			FieldsJSON:    string(raw),
+			SamplesUsed:   doc.SamplesUsed,
+			EngineVersion: doc.EngineVersion,
+			SynthesizedAt: doc.SynthesizedAt,
+		})
+	}
+	db, err := openCacheDB()
+	if err != nil {
+		return err
+	}
+	defer closeDB(db)
+
+	report, err := db.ImportSelectors(rows, onConflict, dryRun)
+	if err != nil {
+		return err
+	}
+	prefix := "cache"
+	if dryRun {
+		prefix = "cache (dry-run)"
+	}
+	if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s: imported=%d skipped=%d overwritten=%d\n",
+		prefix, report.Imported, report.Skipped, report.Overwritten); err != nil {
+		return fmt.Errorf("cache import: write output: %w", err)
+	}
+	return nil
+}
+
+func readPackInput(cmd *cobra.Command, src string) ([]byte, error) {
+	var r io.Reader
+	if src == "-" {
+		r = cmd.InOrStdin()
+	} else {
+		f, err := os.Open(src)
+		if err != nil {
+			return nil, fmt.Errorf("cache import: open %s: %w", src, err)
+		}
+		defer func() { _ = f.Close() }() //nolint:errcheck // read-only; close unactionable
+		r = f
+	}
+	data, err := io.ReadAll(io.LimitReader(r, selector.MaxPackBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("cache import: read %s: %w", src, err)
+	}
+	return data, nil
 }

@@ -867,42 +867,19 @@ func (d *DB) ExecRaw(stmt string) error {
 	return nil
 }
 
-// SelectorEntry is one selector_cache row (inspect helper).
+// SelectorEntry is one selector_cache row (inspect/export/import helper).
 type SelectorEntry struct {
 	Domain        string
 	SchemaHash    string
 	FieldsJSON    string
 	SamplesUsed   int
+	EngineVersion int
 	SynthesizedAt string
 }
 
 // ListSelectors lists cached selector docs, optionally filtered by domain.
 func (d *DB) ListSelectors(domain string) ([]SelectorEntry, error) {
-	q := `SELECT domain, schema_hash, fields_json, samples_used, synthesized_at FROM selector_cache`
-	var args []any
-	if domain == "" {
-		q += ` ORDER BY domain, schema_hash`
-	} else {
-		q += ` WHERE domain=? ORDER BY schema_hash`
-		args = []any{domain}
-	}
-	rows, err := d.db.Query(q, args...)
-	if err != nil {
-		return nil, fmt.Errorf("store: list selectors: %w", err)
-	}
-	defer func() { _ = rows.Close() }() //nolint:errcheck // drain-only close
-	var out []SelectorEntry
-	for rows.Next() {
-		var e SelectorEntry
-		if err := rows.Scan(&e.Domain, &e.SchemaHash, &e.FieldsJSON, &e.SamplesUsed, &e.SynthesizedAt); err != nil {
-			return nil, fmt.Errorf("store: list selectors: %w", err)
-		}
-		out = append(out, e)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: list selectors: %w", err)
-	}
-	return out, nil
+	return d.ExportSelectors(domain, "")
 }
 
 // SelectorDomainRow aggregates one domain's selector_cache rows
