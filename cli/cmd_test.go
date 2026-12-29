@@ -26,7 +26,7 @@ import (
 )
 
 func resetGlobals() {
-	cfgFile, cacheDB, apiKey, proxyFile = "", "", "", ""
+	cfgFile, cacheDB, apiKey, proxyFile, projectID = "", "", "", "", ""
 	maxCost = 0
 }
 

@@ -192,6 +192,7 @@ func runResearch(ctx context.Context, question string, o researchOptions) error 
 			return p, err
 		},
 	})
+	tagRunProject(db, rep.RunID)
 	switch {
 	case errors.Is(err, errDeclined):
 		fmt.Fprintln(os.Stderr, "not run")

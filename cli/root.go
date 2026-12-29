@@ -8,6 +8,7 @@ import (
 	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/scrape"
+	"github.com/motherlodelab/magpie/store"
 
 	"github.com/spf13/cobra"
 )
@@ -18,6 +19,7 @@ var (
 	maxCost   float64
 	apiKey    string
 	proxyFile string
+	projectID string
 )
 
 // Execute runs the magpie command tree and returns the process exit code.
@@ -68,6 +70,7 @@ func rootCmd() *cobra.Command {
 	root.PersistentFlags().Float64Var(&maxCost, "max-cost", 0, "USD cost ceiling (abort before exceeding; flat-rate providers codex, opencode-go, zai-coding, google-ai-ultra exempt)")
 	root.PersistentFlags().StringVar(&apiKey, "api-key", "", "LLM provider API key (overrides env/keyring; never sent to a search engine)")
 	root.PersistentFlags().StringVar(&proxyFile, "proxy-file", "", "proxy pool file: one URL (http|https|socks5) or host:port:user:pass per line; # comments (overrides MAGPIE_PROXY)")
+	root.PersistentFlags().StringVar(&projectID, "project", "", "project ID to tag runs with in the local store")
 	root.AddCommand(newScrapeCmd(), newExtractCmd(), newConfigCmd(), newAuthCmd(), newCrawlCmd(), newCacheCmd(), newArchiveCmd(), newServeCmd(), newBuildCmd(),
 		newBatchCmd(), newMapCmd(), newProbeCmd(), newSummarizeCmd(), newDiffCmd(), newBrandCmd(), newVerticalCmd(), newShopifyCmd(), newSearchCmd(), newWatchCmd(), newWebhookCmd(), newInitCmd(), newProfileCmd(), newSessionCmd(), newResearchCmd(), newVersionCmd(), newDoctorCmd(),
 		newSchemaCmd(), newRunCmd())
@@ -141,4 +144,15 @@ func (e *cmdError) Error() string { return e.msg }
 
 func fail(code int, format string, args ...any) error {
 	return &cmdError{code: code, msg: fmt.Sprintf(format, args...)}
+}
+
+// tagRunProject tags a run_history row with the root --project flag when set.
+// Warn-only: the run already executed, so tagging failure never drops output.
+func tagRunProject(db *store.DB, runID string) {
+	if projectID == "" || runID == "" || db == nil {
+		return
+	}
+	if err := db.SetRunProject(runID, projectID); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: tag run project: %v\n", err)
+	}
 }
