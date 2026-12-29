@@ -65,7 +65,21 @@ func SetJSONLogging(enabled bool, w io.Writer) {
 	if w == nil {
 		w = stderrWriter{}
 	}
-	h := slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo})
+	h := slog.NewJSONHandler(w, &slog.HandlerOptions{
+		Level: slog.LevelInfo,
+		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+			if len(groups) != 0 {
+				return a
+			}
+			switch a.Key {
+			case slog.TimeKey:
+				a.Key = "ts"
+			case slog.MessageKey:
+				a.Key = "event"
+			}
+			return a
+		},
+	})
 	jsonLogger.Store(slog.New(h))
 }
 
@@ -81,7 +95,6 @@ func LogEvent(level slog.Level, event string, f LogFields) {
 		return
 	}
 	attrs := make([]slog.Attr, 0, 12)
-	attrs = append(attrs, slog.String("event", event))
 	if f.RunID != "" {
 		attrs = append(attrs, slog.String("run_id", f.RunID))
 	}

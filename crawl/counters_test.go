@@ -154,4 +154,7 @@ func TestCrawl_PersistsCacheHitsChallengesAndHeals(t *testing.T) {
 	if info2.CacheHeals < 1 {
 		t.Errorf("CacheHeals = %d, want >= 1", info2.CacheHeals)
 	}
+	if info2.CacheMisses < 1 {
+		t.Errorf("CacheMisses = %d, want >= 1", info2.CacheMisses)
+	}
 }

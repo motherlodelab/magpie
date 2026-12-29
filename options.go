@@ -89,8 +89,11 @@ func WithMaxCost(usd float64) ClientOption {
 	}
 }
 
-// WithProxyFile loads and activates a proxy pool file for fetches performed by
-// the client. The pool override is cleared on [Client.Close].
+// WithProxyFile loads and activates a proxy pool file via the process-global
+// fetch proxy pool ([fetch.ConfigureProxyPool]). Because the pool is shared
+// process-wide, concurrent Clients with different proxy files are not isolated
+// from one another. Closing a Client only clears the pool if that Client
+// configured it and no newer Client has replaced it.
 func WithProxyFile(path string) ClientOption {
 	return func(o *clientOptions) {
 		o.proxyFile = path

@@ -89,3 +89,25 @@ func (c *Chain) Close(ctx context.Context) error {
 	}
 	return errors.Join(errs...)
 }
+
+// JoinChains returns a non-owning composite Chain that runs every non-nil
+// input chain in order without copying or taking ownership of their runners.
+// Callers remain responsible for closing the underlying constituent chains.
+func JoinChains(chains ...*Chain) *Chain {
+	total := 0
+	for _, c := range chains {
+		if c != nil {
+			total += len(c.steps)
+		}
+	}
+	if total == 0 {
+		return nil
+	}
+	steps := make([]chainStep, 0, total)
+	for _, c := range chains {
+		if c != nil {
+			steps = append(steps, c.steps...)
+		}
+	}
+	return &Chain{steps: steps}
+}

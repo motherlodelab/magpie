@@ -182,3 +182,90 @@ INSERT INTO run_history(run_id, command, started_at, pages_ok, status) VALUES('l
 		t.Errorf("StatsSummary(zero) = %+v, want Runs=1 CacheHits=2 Ratio=0.5", sum)
 	}
 }
+
+func TestStatsSummaryByProject_IsolationAndExcludesForgotten(t *testing.T) {
+	t.Parallel()
+	db := openTempDB(t)
+	since := mustTime(t, "2026-10-01T00:00:00Z")
+
+	seedRun(t, db, "pa-1", "crawl", "finished", 10, 1, "2026-10-02T10:00:00Z")
+	seedRun(t, db, "pa-forgotten", "research", "forgotten", 7, 0, "2026-10-02T11:00:00Z")
+	seedRun(t, db, "pb-1", "scrape", "finished", 4, 2, "2026-10-03T10:00:00Z")
+	seedRun(t, db, "unassigned-1", "scrape", "finished", 3, 0, "2026-10-04T10:00:00Z")
+
+	if err := db.SetRunProject("pa-1", "alpha"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetRunProject("pa-forgotten", "alpha"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetRunProject("pb-1", "beta"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.IncrementRunCounters("pa-1", 6, 1, 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.IncrementRunCounters("pa-forgotten", 5, 0, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.IncrementCacheMisses("pa-1", 4); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.IncrementRunCounters("pb-1", 2, 0, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.LogLLMCall("pa-1", store.LLMCall{Provider: "openai", Model: "gpt-4o-mini", PromptTokens: 100, CompletionTokens: 10, USDEstimate: 0.20, Purpose: "extract"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.LogLLMCall("pb-1", store.LLMCall{Provider: "anthropic", Model: "claude-sonnet-5", PromptTokens: 200, CompletionTokens: 20, USDEstimate: 0.50, Purpose: "extract"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ExecRaw("UPDATE llm_calls SET ts='2026-10-02T10:00:00Z' WHERE run_id='pa-1'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ExecRaw("UPDATE llm_calls SET ts='2026-10-03T10:00:00Z' WHERE run_id='pb-1'"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Project alpha: must include pa-1 and EXCLUDE pa-forgotten tombstone.
+	alpha, err := db.StatsSummaryByProject(since, "alpha")
+	if err != nil {
+		t.Fatalf("StatsSummaryByProject(alpha): %v", err)
+	}
+	if alpha.Runs != 1 || alpha.PagesOK != 10 || alpha.PagesErr != 1 || alpha.CacheHits != 6 || alpha.CacheMisses != 4 || alpha.CacheHeals != 1 || alpha.Challenges != 2 {
+		t.Errorf("alpha = %+v, want Runs=1 PagesOK=10 PagesErr=1 Hits=6 Misses=4 Heals=1 Challenges=2", alpha)
+	}
+	if !near(alpha.USDTotal, 0.20) || len(alpha.ByProvider) != 1 || alpha.ByProvider[0].Provider != "openai" {
+		t.Errorf("alpha spend = (%v, %+v), want (0.20, [openai])", alpha.USDTotal, alpha.ByProvider)
+	}
+
+	// Project beta: isolated from alpha and unassigned.
+	beta, err := db.StatsSummaryByProject(since, "beta")
+	if err != nil {
+		t.Fatalf("StatsSummaryByProject(beta): %v", err)
+	}
+	if beta.Runs != 1 || beta.PagesOK != 4 || beta.PagesErr != 2 || beta.CacheHits != 2 || beta.Challenges != 1 {
+		t.Errorf("beta = %+v, want Runs=1 PagesOK=4 PagesErr=2 Hits=2 Challenges=1", beta)
+	}
+	if !near(beta.USDTotal, 0.50) || len(beta.ByProvider) != 1 || beta.ByProvider[0].Provider != "anthropic" {
+		t.Errorf("beta spend = (%v, %+v), want (0.50, [anthropic])", beta.USDTotal, beta.ByProvider)
+	}
+
+	// Unassigned project: only unassigned-1.
+	unassigned, err := db.StatsSummaryByProject(since, store.UnassignedProjectID)
+	if err != nil {
+		t.Fatalf("StatsSummaryByProject(unassigned): %v", err)
+	}
+	if unassigned.Runs != 1 || unassigned.PagesOK != 3 || unassigned.PagesErr != 0 {
+		t.Errorf("unassigned = %+v, want Runs=1 PagesOK=3 PagesErr=0", unassigned)
+	}
+
+	// All projects (vacuity guard): alpha + beta + unassigned, STILL excluding pa-forgotten.
+	all, err := db.StatsSummaryByProject(since, "")
+	if err != nil {
+		t.Fatalf("StatsSummaryByProject(all): %v", err)
+	}
+	if all.Runs != 3 || all.PagesOK != 17 || all.PagesErr != 3 || all.CacheHits != 8 || all.CacheMisses != 4 {
+		t.Errorf("all = %+v, want Runs=3 PagesOK=17 PagesErr=3 Hits=8 Misses=4", all)
+	}
+}

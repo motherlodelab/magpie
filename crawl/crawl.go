@@ -93,12 +93,12 @@ func Run(ctx context.Context, opts Options) (_ Result, err error) {
 	if err != nil {
 		return Result{}, err
 	}
-	chain, err := loadCrawlWASM(ctx, opts.WASMTransforms)
+	extra, err := loadCrawlWASM(ctx, opts.WASMTransforms)
 	if err != nil {
 		return Result{}, err
 	}
-	cc.wasmChain = chain
-	defer func() { _ = cc.wasmChain.Close(context.WithoutCancel(ctx)) }() //nolint:errcheck // teardown unactionable
+	defer func() { _ = extra.Close(context.WithoutCancel(ctx)) }() //nolint:errcheck // teardown unactionable
+	cc.wasmChain = wasm.JoinChains(opts.WASMChain, extra)
 	// QA B3: once the row is open, no error return may leave it `running`
 	// (begin's resume tail, seed's sitemap/frontier errors, newWriter).
 	// Paths that already finished it (robots_blocked, finish) are kept.

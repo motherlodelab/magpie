@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/motherlodelab/magpie/recipe"
 	"github.com/motherlodelab/magpie/store"
+	"github.com/parquet-go/parquet-go"
 )
 
 func newPipelineFixtureSite(t *testing.T) (url string, hits *atomic.Int32) {
@@ -417,4 +419,299 @@ steps:
 			t.Errorf("webhook payload count = %#v, want 1", payload["count"])
 		}
 	})
+
+	t.Run("parquet_roundtrip_column_order", func(t *testing.T) {
+		testEnv(t, "cache.db")
+		resetGlobals()
+		work := t.TempDir()
+		t.Chdir(work)
+
+		doc := fmt.Sprintf(`version: 1
+kind: pipeline
+steps:
+  - id: seeds
+    type: source
+    config:
+      mode: urls
+      urls: ["%s/docs/intro", "%s/docs/guide"]
+  - id: extract
+    type: extract
+    config:
+      format: markdown
+      render: static
+  - id: sink
+    type: sink
+    config:
+      format: parquet
+      out: "./out/pages.parquet"
+`, siteURL, siteURL)
+		path := writeRecipe(t, t.TempDir(), "pq.yaml", doc)
+		_, stderr, err := runRecipeRoot(t, path)
+		if err != nil {
+			t.Fatalf("parquet pipeline failed: %v\nstderr:\n%s", err, stderr)
+		}
+
+		type pqRow struct {
+			URL      string `parquet:"url,optional"`
+			Title    string `parquet:"title,optional"`
+			Markdown string `parquet:"markdown,optional"`
+		}
+		rows, err := parquet.ReadFile[pqRow](filepath.Join(work, "out", "pages.parquet"))
+		if err != nil {
+			t.Fatalf("parquet.ReadFile: %v", err)
+		}
+		if len(rows) != 2 {
+			t.Fatalf("parquet rows = %d, want 2", len(rows))
+		}
+		if rows[0].URL != siteURL+"/docs/intro" {
+			t.Errorf("row[0].URL = %q, want %q (columns swapped?)", rows[0].URL, siteURL+"/docs/intro")
+		}
+		if rows[0].Title != "Intro Page" {
+			t.Errorf("row[0].Title = %q, want %q (columns swapped?)", rows[0].Title, "Intro Page")
+		}
+		if !strings.Contains(rows[0].Markdown, "Welcome to Magpie pipelines introduction.") {
+			t.Errorf("row[0].Markdown = %q, missing body", rows[0].Markdown)
+		}
+		if rows[1].URL != siteURL+"/docs/guide" || rows[1].Title != "Guide Page" {
+			t.Errorf("row[1] = %+v, want /docs/guide + Guide Page", rows[1])
+		}
+	})
+
+	t.Run("zero_record_xlsx_and_parquet_skip_file_creation", func(t *testing.T) {
+		testEnv(t, "cache.db")
+		resetGlobals()
+		work := t.TempDir()
+		t.Chdir(work)
+
+		doc := fmt.Sprintf(`version: 1
+kind: pipeline
+steps:
+  - id: seeds
+    type: source
+    config:
+      mode: urls
+      urls: ["%s/blog/news"]
+  - id: filter
+    type: filter
+    config:
+      include: ["/docs/**"]
+  - id: extract
+    type: extract
+    config:
+      format: markdown
+      render: static
+  - id: xlsx_sink
+    type: sink
+    config:
+      format: xlsx
+      out: "./out/empty.xlsx"
+  - id: pq_sink
+    type: sink
+    config:
+      format: parquet
+      out: "./out/empty.parquet"
+`, siteURL)
+		path := writeRecipe(t, t.TempDir(), "empty.yaml", doc)
+		_, stderr, err := runRecipeRoot(t, path)
+		if err != nil {
+			t.Fatalf("empty pipeline failed: %v\nstderr:\n%s", err, stderr)
+		}
+		for _, p := range []string{filepath.Join(work, "out", "empty.xlsx"), filepath.Join(work, "out", "empty.parquet")} {
+			if _, err := os.Stat(p); !os.IsNotExist(err) {
+				t.Errorf("0-record sink created stray file %s", p)
+			}
+		}
+	})
+}
+
+func TestRunCmd_PipelineWASMAndProjectTag(t *testing.T) {
+	dbPath := testEnv(t, "cache.db")
+	resetGlobals()
+	repoRoot, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatalf("abs repo root: %v", err)
+	}
+	work := t.TempDir()
+	t.Chdir(work)
+
+	// Compile real examples/wasm/redact-pii plugin.
+	redactWasm := filepath.Join(work, "redact.wasm")
+	buildWasm := func(srcDir, outPath string) {
+		t.Helper()
+		cmd := exec.Command("go", "build", "-buildmode=c-shared", "-o", outPath, ".")
+		cmd.Dir = srcDir
+		cmd.Env = append(os.Environ(), "GOOS=wasip1", "GOARCH=wasm")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("compile wasm %s: %v\n%s", srcDir, err, out)
+		}
+	}
+	buildWasm(filepath.Join(repoRoot, "examples", "wasm", "redact-pii"), redactWasm)
+
+	// Compile a drop-null plugin that drops records whose title is "Drop Me".
+	dropSrcDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dropSrcDir, "go.mod"), []byte("module dropguest\n\ngo 1.24\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropMain := `package main
+
+import (
+	"encoding/json"
+	"unsafe"
+)
+
+//go:wasmimport magpie magpie_get_input
+func magpieGetInput() uint64
+
+//go:wasmimport magpie magpie_set_output
+func magpieSetOutput(ptr, length uint32)
+
+var allocs [][]byte
+
+//go:wasmexport magpie_api_version
+func magpieAPIVersion() uint32 { return 10000 }
+
+//go:wasmexport magpie_alloc
+func magpieAlloc(size uint32) uint32 {
+	if size == 0 {
+		return 0
+	}
+	b := make([]byte, size)
+	allocs = append(allocs, b)
+	return uint32(uintptr(unsafe.Pointer(&b[0])))
+}
+
+func unpack(v uint64) []byte {
+	ptr, length := uint32(v>>32), uint32(v)
+	if ptr == 0 || length == 0 {
+		return nil
+	}
+	return unsafe.Slice((*byte)(unsafe.Pointer(uintptr(ptr))), length)
+}
+
+//go:wasmexport run
+func run() uint32 {
+	var rec map[string]any
+	if err := json.Unmarshal(unpack(magpieGetInput()), &rec); err != nil {
+		return 1
+	}
+	if rec["title"] == "Drop Me" {
+		out := []byte("null")
+		magpieSetOutput(uint32(uintptr(unsafe.Pointer(&out[0]))), uint32(len(out)))
+		return 0
+	}
+	out, err := json.Marshal(rec)
+	if err != nil {
+		return 2
+	}
+	magpieSetOutput(uint32(uintptr(unsafe.Pointer(&out[0]))), uint32(len(out)))
+	return 0
+}
+
+func main() {}
+`
+	if err := os.WriteFile(filepath.Join(dropSrcDir, "main.go"), []byte(dropMain), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropWasm := filepath.Join(work, "drop.wasm")
+	buildWasm(dropSrcDir, dropWasm)
+
+	mux := http.NewServeMux()
+	pad := strings.Repeat("Structured pipeline test content for extraction. ", 8)
+	mux.HandleFunc("GET /keep", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprintf(w, `<!doctype html><html><head><title>Keep Page</title></head><body><main><h1>Keep</h1><p>Contact alice@example.com for details.</p><p>%s</p></main></body></html>`, pad) //nolint:errcheck // test server
+	})
+	mux.HandleFunc("GET /drop", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprintf(w, `<!doctype html><html><head><title>Drop Me</title></head><body><main><h1>Drop</h1><p>This record should be dropped by WASM.</p><p>%s</p></main></body></html>`, pad) //nolint:errcheck // test server
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	doc := fmt.Sprintf(`version: 1
+kind: pipeline
+steps:
+  - id: seeds
+    type: source
+    config:
+      mode: urls
+      urls: ["%s/keep", "%s/drop"]
+  - id: extract
+    type: extract
+    config:
+      format: markdown
+      render: static
+  - id: transform
+    type: transform
+    config:
+      wasm:
+        - %q
+        - %q
+  - id: jsonl_sink
+    type: sink
+    config:
+      format: jsonl
+      out: "./out/final.jsonl"
+  - id: sqlite_sink
+    type: sink
+    config:
+      format: sqlite
+      out: "./out/sink.db"
+`, srv.URL, srv.URL, redactWasm, dropWasm)
+
+	pipelinePath := writeRecipe(t, t.TempDir(), "wasm-project.yaml", doc)
+	_, stderr, err := runRoot(t, "--project", "acme", "run", pipelinePath)
+	if err != nil {
+		t.Fatalf("pipeline with wasm + --project failed: %v\nstderr:\n%s", err, stderr)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(work, "out", "final.jsonl"))
+	if err != nil {
+		t.Fatalf("read final.jsonl: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("expected 1 surviving record after drop-null WASM, got %d:\n%s", len(lines), string(raw))
+	}
+	var rec map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &rec); err != nil {
+		t.Fatalf("unmarshal jsonl record: %v", err)
+	}
+	md, _ := rec["markdown"].(string)
+	if strings.Contains(md, "alice@example.com") {
+		t.Errorf("PII email was not redacted: %q", md)
+	}
+	if !strings.Contains(md, "[REDACTED]") {
+		t.Errorf("expected [REDACTED] in markdown: %q", md)
+	}
+
+	// Verify cache.db runs are tagged with project_id == "acme".
+	cacheDB, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open cache.db: %v", err)
+	}
+	defer func() { _ = cacheDB.Close() }() //nolint:errcheck // test cleanup
+	runs, err := cacheDB.ListRuns(20)
+	if err != nil || len(runs) == 0 {
+		t.Fatalf("cache.db ListRuns = %v, err = %v", runs, err)
+	}
+	for _, r := range runs {
+		if r.ProjectID != "acme" {
+			t.Errorf("cache.db run %s (%s) project_id = %q, want acme", r.RunID, r.Command, r.ProjectID)
+		}
+	}
+
+	// Verify sqlite sink run is also tagged with project_id == "acme".
+	sinkDB, err := store.Open(filepath.Join(work, "out", "sink.db"))
+	if err != nil {
+		t.Fatalf("open sink.db: %v", err)
+	}
+	defer func() { _ = sinkDB.Close() }() //nolint:errcheck // test cleanup
+	sinkRuns, err := sinkDB.ListRuns(10)
+	if err != nil || len(sinkRuns) != 1 {
+		t.Fatalf("sink.db ListRuns = %v, err = %v", sinkRuns, err)
+	}
+	if sinkRuns[0].ProjectID != "acme" {
+		t.Errorf("sink.db run %s project_id = %q, want acme", sinkRuns[0].RunID, sinkRuns[0].ProjectID)
+	}
 }

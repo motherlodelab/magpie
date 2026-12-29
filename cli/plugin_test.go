@@ -80,22 +80,37 @@ func TestPluginInit_AllLangs(t *testing.T) {
 		}
 	}
 
-	// JS scaffold.
+	// JS (AssemblyScript) scaffold.
 	jsDir := filepath.Join(base, "js-plug")
 	root = rootCmd()
 	root.SetArgs([]string{"plugin", "init", "my-js-plug", "--lang", "js", "--dir", jsDir})
 	if err := root.Execute(); err != nil {
 		t.Fatalf("plugin init js: %v", err)
 	}
-	for _, f := range []string{"package.json", "transform.js", "README.md"} {
+	for _, f := range []string{"package.json", filepath.Join("assembly", "index.ts"), "README.md"} {
 		if _, err := os.Stat(filepath.Join(jsDir, f)); err != nil {
 			t.Errorf("js scaffold missing %s: %v", f, err)
 		}
 	}
-	jsSrc := string(mustRead(t, filepath.Join(jsDir, "transform.js")))
-	for _, sym := range []string{"magpie_api_version", "magpie_alloc", "magpie_get_input", "run"} {
-		if !strings.Contains(jsSrc, sym) {
-			t.Errorf("js transform.js missing %q", sym)
+	pkgSrc := string(mustRead(t, filepath.Join(jsDir, "package.json")))
+	if !strings.Contains(pkgSrc, "asc assembly/index.ts") || !strings.Contains(pkgSrc, `"assemblyscript"`) {
+		t.Errorf("js package.json missing asc build script / assemblyscript devDependency:\n%s", pkgSrc)
+	}
+	asSrc := string(mustRead(t, filepath.Join(jsDir, "assembly", "index.ts")))
+	for _, sym := range []string{
+		`@external("magpie", "magpie_log")`,
+		`@external("magpie", "magpie_get_input")`,
+		`@external("magpie", "magpie_set_output")`,
+		`@external("magpie", "magpie_config_get")`,
+		"magpie_api_version(): u32",
+		"magpie_alloc(size: u32): u32",
+		"heap.alloc",
+		">> 32",
+		"0xffffffff",
+		"run(): i32",
+	} {
+		if !strings.Contains(asSrc, sym) {
+			t.Errorf("assembly/index.ts missing %q", sym)
 		}
 	}
 

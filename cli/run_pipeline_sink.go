@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -69,13 +70,13 @@ func execPipelineSink(ctx context.Context, cmdDB *store.DB, st recipe.PipelineSt
 		return closeFn()
 
 	case "xlsx":
+		cols := pipelineColumns(state.records)
+		if len(state.records) == 0 || len(cols) == 0 {
+			return nil
+		}
 		w, closeFn, err := openPipelineOut(outPath)
 		if err != nil {
 			return fmt.Errorf("pipeline: step %q: %w", st.ID, err)
-		}
-		cols := pipelineColumns(state.records)
-		if len(cols) == 0 {
-			return closeFn()
 		}
 		xw, err := xlsx.New(w, cols)
 		if err != nil {
@@ -99,22 +100,28 @@ func execPipelineSink(ctx context.Context, cmdDB *store.DB, st recipe.PipelineSt
 		return closeFn()
 
 	case "parquet":
+		cols := pipelineColumns(state.records)
+		if len(state.records) == 0 || len(cols) == 0 {
+			return nil
+		}
 		w, closeFn, err := openPipelineOut(outPath)
 		if err != nil {
 			return fmt.Errorf("pipeline: step %q: %w", st.ID, err)
-		}
-		cols := pipelineColumns(state.records)
-		if len(state.records) == 0 || len(cols) == 0 {
-			return closeFn()
 		}
 		group := parquet.Group{}
 		for _, col := range cols {
 			group[col] = parquet.Optional(parquet.String())
 		}
-		pw := parquet.NewGenericWriter[any](w, parquet.NewSchema("record", group))
+		schema := parquet.NewSchema("record", group)
+		schemaCols := schema.Columns()
+		pqCols := make([]string, len(schemaCols))
+		for i, path := range schemaCols {
+			pqCols[i] = path[0]
+		}
+		pw := parquet.NewGenericWriter[any](w, schema)
 		for _, rec := range state.records {
-			row := make(parquet.Row, len(cols))
-			for i, col := range cols {
+			row := make(parquet.Row, len(pqCols))
+			for i, col := range pqCols {
 				v, ok := rec[col]
 				if !ok || v == nil {
 					row[i] = parquet.NullValue().Level(0, 0, i)
@@ -152,6 +159,7 @@ func execPipelineSink(ctx context.Context, cmdDB *store.DB, st recipe.PipelineSt
 			_ = closeTarget() //nolint:errcheck // error-path teardown
 			return fmt.Errorf("pipeline: step %q: begin run: %w", st.ID, err)
 		}
+		tagRunProject(targetDB, runID)
 		for _, rec := range state.records {
 			raw, err := json.Marshal(rec)
 			if err != nil {
@@ -332,4 +340,33 @@ func cfgStringSlice(cfg map[string]any, key string) ([]string, bool) {
 	default:
 		return nil, false
 	}
+}
+
+func compilePipelineGlob(g string) (*regexp.Regexp, error) {
+	if len(g) > 1024 {
+		return nil, fmt.Errorf("glob exceeds 1024 chars: %q", g)
+	}
+	if strings.Count(g, "**") > 4 {
+		return nil, fmt.Errorf("glob %q: at most 4 **", g)
+	}
+	var b strings.Builder
+	b.WriteString("^")
+	for i := 0; i < len(g); {
+		switch {
+		case strings.HasPrefix(g[i:], "**"):
+			b.WriteString(".*")
+			i += 2
+		case g[i] == '*':
+			b.WriteString("[^/]*")
+			i++
+		case g[i] == '?':
+			b.WriteString("[^/]")
+			i++
+		default:
+			b.WriteString(regexp.QuoteMeta(string(g[i])))
+			i++
+		}
+	}
+	b.WriteString("$")
+	return regexp.Compile(b.String()) //nolint:wrapcheck // caller adds step/field context
 }

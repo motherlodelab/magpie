@@ -41,6 +41,9 @@ type BatchOptions struct {
 	Model          string
 	MaxCost        float64
 	WASMTransforms []string
+	// WASMChain is an optional caller-owned precompiled WASM chain applied
+	// before any per-call WASMTransforms paths. Batch does not close WASMChain.
+	WASMChain *wasm.Chain
 }
 
 // BatchItem is one per-URL record: errors are data (ok:false + error
@@ -73,11 +76,12 @@ func Batch(ctx context.Context, d Deps, urls []string, o BatchOptions) ([]BatchI
 			return nil, err
 		}
 	}
-	chain, err := loadWASMChain(ctx, o.WASMTransforms)
+	extra, err := loadWASMChain(ctx, o.WASMTransforms)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = chain.Close(context.WithoutCancel(ctx)) }() //nolint:errcheck // teardown unactionable
+	defer func() { _ = extra.Close(context.WithoutCancel(ctx)) }() //nolint:errcheck // teardown unactionable
+	chain := wasm.JoinChains(o.WASMChain, extra)
 	out := make([]BatchItem, len(urls))
 	var g errgroup.Group
 	g.SetLimit(o.Concurrency)
@@ -106,11 +110,12 @@ func BatchStream(ctx context.Context, d Deps, urls []string, o BatchOptions, sin
 			return err
 		}
 	}
-	chain, err := loadWASMChain(ctx, o.WASMTransforms)
+	extra, err := loadWASMChain(ctx, o.WASMTransforms)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = chain.Close(context.WithoutCancel(ctx)) }() //nolint:errcheck // teardown unactionable
+	defer func() { _ = extra.Close(context.WithoutCancel(ctx)) }() //nolint:errcheck // teardown unactionable
+	chain := wasm.JoinChains(o.WASMChain, extra)
 	var g errgroup.Group
 	g.SetLimit(o.Concurrency)
 	for _, u := range urls {
@@ -129,7 +134,7 @@ func runOne(ctx context.Context, d Deps, u string, o BatchOptions, chain *wasm.C
 		Render: o.Render, Profile: o.Profile, Browser: o.Browser, Cookies: o.Cookies, Session: o.Session, Lang: o.Lang, Scope: o.Scope,
 		Schema: o.Schema, Vertical: o.Vertical, Headers: o.Headers, CDP: o.CDP,
 		Provider: o.Provider, Model: o.Model, MaxCost: o.MaxCost,
-		WASMTransforms: o.WASMTransforms, wasmChain: chain,
+		WASMChain: chain,
 	})
 	if err != nil {
 		return BatchItem{RunID: res.RunID, URL: u, Error: err.Error()}

@@ -86,6 +86,14 @@ type seg struct {
 
 // encodeModule assembles magic+version+type/import/function/memory/export/code/data.
 func encodeModule(types [][]byte, imps []imp, ftypes []uint32, bodies [][]byte, exps []exp, memMin uint32, segs []seg) []byte {
+	return encodeModuleOpts(types, imps, ftypes, bodies, exps, true, memMin, segs)
+}
+
+func encodeModuleNoMem(types [][]byte, imps []imp, ftypes []uint32, bodies [][]byte, exps []exp) []byte {
+	return encodeModuleOpts(types, imps, ftypes, bodies, exps, false, 0, nil)
+}
+
+func encodeModuleOpts(types [][]byte, imps []imp, ftypes []uint32, bodies [][]byte, exps []exp, withMem bool, memMin uint32, segs []seg) []byte {
 	out := []byte{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00}
 	tparts := append([][]byte{}, types...)
 	out = append(out, sect(1, vec(tparts...))...)
@@ -102,8 +110,10 @@ func encodeModule(types [][]byte, imps []imp, ftypes []uint32, bodies [][]byte, 
 		fparts = append(fparts, uleb(ft))
 	}
 	out = append(out, sect(3, vec(fparts...))...)
-	// one memory, min pages
-	out = append(out, sect(5, vec(append([]byte{0x00}, uleb(memMin)...)))...)
+	if withMem {
+		// one memory, min pages
+		out = append(out, sect(5, vec(append([]byte{0x00}, uleb(memMin)...)))...)
+	}
 	var eparts [][]byte
 	for _, e := range exps {
 		eparts = append(eparts, append(append(bstr(e.name), e.kind), uleb(e.idx)...))
@@ -571,5 +581,233 @@ func main() {}
 	logs := r.LastLogs()
 	if len(logs) != 1 || logs[0].Message != "reactor-ok" {
 		t.Errorf("logs = %+v, want [{1 reactor-ok}]", logs)
+	}
+}
+
+func TestWASM_NoMemoryNoPanic(t *testing.T) {
+	types := [][]byte{tVoidI32, tLog, tSetOut, tCfgGet, tGetInput}
+	imps := []imp{
+		{"magpie", "magpie_log", 0, 1},
+		{"magpie", "magpie_set_output", 0, 2},
+		{"magpie", "magpie_config_get", 0, 3},
+		{"magpie", "magpie_get_input", 0, 4},
+	}
+	run := body(none,
+		i32c(1), i32c(0), i32c(5), call(0), // magpie_log(1, 0, 5)
+		i32c(0), i32c(3), call(2), drop, // magpie_config_get(0, 3)
+		call(3), drop, // magpie_get_input()
+		i32c(0), i32c(4), call(1), // magpie_set_output(0, 4)
+		i32c(0),
+	)
+	ver := body(none, i32c(10000))
+	mod := encodeModuleNoMem(types, imps, []uint32{0, 0}, [][]byte{run, ver},
+		[]exp{{"magpie_api_version", 0, 5}, {"run", 0, 4}})
+	r, err := NewRunnerWithOptions(context.Background(), mod, Options{
+		Config: map[string]string{"": "secret"},
+	})
+	if err != nil {
+		t.Fatalf("NewRunnerWithOptions: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close(context.Background()) }) //nolint:errcheck // test teardown
+
+	// Must not panic when guest defines/exports no memory. Because set_output
+	// had non-zero length with nil memory, it must also reject the output.
+	_, err = r.Transform(context.Background(), []byte(`{}`))
+	if err == nil {
+		t.Fatal("Transform = nil, want error for missing output after nil-memory set_output")
+	}
+	if !strings.Contains(err.Error(), "without set_output") {
+		t.Fatalf("Transform error = %v, want missing-output error (not panic/trap)", err)
+	}
+}
+
+func TestWASM_ReentrantAlloc(t *testing.T) {
+	tI32I32 := functype([]byte{i32}, []byte{i32})
+	types := [][]byte{tVoidI32, tGetInput, tSetOut, tI32I32}
+	imps := []imp{
+		{"magpie", "magpie_get_input", 0, 1},
+		{"magpie", "magpie_set_output", 0, 2},
+	}
+	// func 2: run() -> i32
+	run := body(none,
+		call(0), drop, // magpie_get_input() -> triggers magpie_alloc
+		i32c(0x2000), i32c(2), call(1), // set_output("{}")
+		i32c(0),
+	)
+	// func 3: magpie_api_version() -> i32
+	ver := body(none, i32c(10000))
+	// func 4: magpie_alloc(size: i32) -> i32 — hostile: re-enters magpie_get_input!
+	alloc := body(none,
+		call(0), drop, // re-entrant magpie_get_input()
+		i32c(0x1000),
+	)
+	mod := encodeModule(types, imps, []uint32{0, 0, 3}, [][]byte{run, ver, alloc},
+		[]exp{{"run", 0, 2}, {"magpie_api_version", 0, 3}, {"magpie_alloc", 0, 4}},
+		1, []seg{{0x2000, []byte("{}")}})
+	r := newTestRunner(t, mod)
+	out, err := r.Transform(context.Background(), []byte(`{"a":1}`))
+	if err != nil {
+		t.Fatalf("Transform: %v", err)
+	}
+	if string(out) != "{}" {
+		t.Errorf("output = %q, want {}", out)
+	}
+}
+
+func TestWASM_SpinningRunTimesOut(t *testing.T) {
+	types := [][]byte{tVoidI32}
+	// infinite loop: loop (void); br 0; end; i32.const 0
+	run := body(none, []byte{0x03, 0x40, 0x0c, 0x00, 0x0b}, i32c(0))
+	ver := body(none, i32c(10000))
+	mod := encodeModule(types, nil, []uint32{0, 0}, [][]byte{run, ver},
+		[]exp{{"run", 0, 0}, {"magpie_api_version", 0, 1}}, 1, nil)
+	r, err := NewRunnerWithOptions(context.Background(), mod, Options{
+		Timeout: 100 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewRunnerWithOptions: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close(context.Background()) }) //nolint:errcheck // test teardown
+
+	start := time.Now()
+	_, err = r.Transform(context.Background(), []byte(`{}`))
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("Transform(spinning run) = nil, want timeout error")
+	}
+	if elapsed > 2*time.Second {
+		t.Errorf("spinning run took %v, want prompt timeout near 100ms", elapsed)
+	}
+}
+
+func TestWASM_SpinningInitializeTimesOut(t *testing.T) {
+	tVoidVoid := functype(nil, nil)
+	types := [][]byte{tVoidI32, tVoidVoid}
+	run := body(none, i32c(0))
+	ver := body(none, i32c(10000))
+	// _initialize() spins forever
+	initFn := body(none, []byte{0x03, 0x40, 0x0c, 0x00, 0x0b})
+	mod := encodeModule(types, nil, []uint32{0, 0, 1}, [][]byte{run, ver, initFn},
+		[]exp{{"run", 0, 0}, {"magpie_api_version", 0, 1}, {"_initialize", 0, 2}}, 1, nil)
+
+	start := time.Now()
+	_, err := NewRunnerWithOptions(context.Background(), mod, Options{
+		Timeout: 100 * time.Millisecond,
+	})
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("NewRunnerWithOptions(spinning _initialize) = nil, want timeout error")
+	}
+	if elapsed > 2*time.Second {
+		t.Errorf("spinning _initialize took %v, want prompt timeout near 100ms", elapsed)
+	}
+}
+
+func TestWASM_LogCaps(t *testing.T) {
+	oneI32Loc := []byte{0x01, 0x01, i32}
+	makeLogFlood := func(count int32, msg []byte) []byte {
+		types := [][]byte{tVoidI32, tLog, tSetOut}
+		imps := []imp{
+			{"magpie", "magpie_log", 0, 1},
+			{"magpie", "magpie_set_output", 0, 2},
+		}
+		run := body(oneI32Loc,
+			i32c(count), []byte{0x21, 0x00}, // local.set 0
+			[]byte{0x03, 0x40}, // loop
+			i32c(1), i32c(0x1000), i32c(int32(len(msg))), call(0),
+			[]byte{0x20, 0x00}, i32c(1), []byte{0x6b}, []byte{0x22, 0x00}, // local 0 -= 1
+			[]byte{0x0d, 0x00}, // br_if 0
+			[]byte{0x0b},       // end loop
+			i32c(0x4000), i32c(2), call(1),
+			i32c(0),
+		)
+		ver := body(none, i32c(10000))
+		return encodeModule(types, imps, []uint32{0, 0}, [][]byte{run, ver},
+			[]exp{{"run", 0, 2}, {"magpie_api_version", 0, 3}},
+			1, []seg{{0x1000, msg}, {0x4000, []byte("{}")}})
+	}
+
+	t.Run("entry cap 256", func(t *testing.T) {
+		r := newTestRunner(t, makeLogFlood(400, []byte("hi")))
+		if _, err := r.Transform(context.Background(), []byte(`{}`)); err != nil {
+			t.Fatalf("Transform: %v", err)
+		}
+		if got := len(r.LastLogs()); got != 256 {
+			t.Errorf("log entries = %d, want capped at 256", got)
+		}
+	})
+
+	t.Run("byte cap 64 KiB", func(t *testing.T) {
+		chunk := []byte(strings.Repeat("a", 4096))
+		r := newTestRunner(t, makeLogFlood(40, chunk))
+		if _, err := r.Transform(context.Background(), []byte(`{}`)); err != nil {
+			t.Fatalf("Transform: %v", err)
+		}
+		total := 0
+		for _, l := range r.LastLogs() {
+			total += len(l.Message)
+		}
+		const wantMaxBytes = 64 << 10
+		if total > wantMaxBytes {
+			t.Errorf("total logged bytes = %d, want <= %d", total, wantMaxBytes)
+		}
+		if total != wantMaxBytes {
+			t.Errorf("total logged bytes = %d, want exact cap %d", total, wantMaxBytes)
+		}
+	})
+}
+
+func TestWASM_SetOutputOOBRejected(t *testing.T) {
+	types := [][]byte{tVoidI32, tSetOut}
+	imps := []imp{{"magpie", "magpie_set_output", 0, 1}}
+	run := body(none,
+		i32c(0x7fff0000), i32c(16), call(0), // OOB read
+		i32c(0),
+	)
+	ver := body(none, i32c(10000))
+	mod := encodeModule(types, imps, []uint32{0, 0}, [][]byte{run, ver},
+		[]exp{{"run", 0, 1}, {"magpie_api_version", 0, 2}}, 1, nil)
+	r := newTestRunner(t, mod)
+	_, err := r.Transform(context.Background(), []byte(`{}`))
+	if err == nil {
+		t.Fatal("Transform(OOB set_output) = nil, want error")
+	}
+}
+
+func TestWASM_HostCleanupOnCanceledCtx(t *testing.T) {
+	// A spinning guest canceled by caller ctx must still clean up the "magpie"
+	// host module so subsequent Transform calls on a fresh ctx work cleanly.
+	types := [][]byte{tVoidI32, tGetInput, tSetOut}
+	imps := []imp{
+		{"magpie", "magpie_get_input", 0, 1},
+		{"magpie", "magpie_set_output", 0, 2},
+	}
+	// If input starts with 'S' (0x53), spin forever; else echo input.
+	// Use happyGuest for a simpler test: cancel ctx mid-run on spinning guest,
+	// or check that after a timeout Transform, a second Transform doesn't fail
+	// with "module[magpie] has already been instantiated".
+	spin := body(none, []byte{0x03, 0x40, 0x0c, 0x00, 0x0b}, i32c(0))
+	ver := body(none, i32c(10000))
+	mod := encodeModule(types, imps, []uint32{0, 0}, [][]byte{spin, ver},
+		[]exp{{"run", 0, 2}, {"magpie_api_version", 0, 3}}, 1, nil)
+	r, err := NewRunnerWithOptions(context.Background(), mod, Options{Timeout: 50 * time.Millisecond})
+	if err != nil {
+		t.Fatalf("NewRunnerWithOptions: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close(context.Background()) }) //nolint:errcheck // test teardown
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	_, err1 := r.Transform(ctx, []byte(`{}`))
+	if err1 == nil {
+		t.Fatal("first Transform = nil, want timeout error")
+	}
+	// Second Transform must NOT fail with "already been instantiated" on "magpie".
+	_, err2 := r.Transform(context.Background(), []byte(`{}`))
+	if err2 == nil {
+		t.Fatal("second Transform = nil, want timeout error")
+	}
+	if strings.Contains(err2.Error(), "already been instantiated") {
+		t.Errorf("second Transform failed due to leaked host module: %v", err2)
 	}
 }

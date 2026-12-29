@@ -9,6 +9,7 @@ import (
 	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/extract"
+	"github.com/motherlodelab/magpie/plugin/wasm"
 	"github.com/motherlodelab/magpie/selector"
 	"github.com/motherlodelab/magpie/session"
 	"github.com/motherlodelab/magpie/store"
@@ -171,6 +172,9 @@ type Options struct {
 	// WASMTransforms lists ordered .wasm transform plugin paths applied to
 	// extracted records (JSON null drops the record).
 	WASMTransforms []string
+	// WASMChain is an optional caller-owned precompiled WASM chain applied
+	// before any per-call WASMTransforms paths. Run does not close WASMChain.
+	WASMChain *wasm.Chain
 }
 
 // Result summarizes a finished crawl.

@@ -2,7 +2,9 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"crypto/subtle"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,7 +14,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/loopback"
+	"github.com/motherlodelab/magpie/scrape"
 	"github.com/motherlodelab/magpie/store"
 )
 
@@ -228,5 +232,107 @@ func TestMetricsRegistry_ConcurrentRace(t *testing.T) {
 	}
 	if !strings.Contains(out, "magpie_active_jobs 0") {
 		t.Errorf("active_jobs mismatch:\n%s", out)
+	}
+}
+
+func TestMetrics_CardinalityCollapse(t *testing.T) {
+	t.Parallel()
+	reg := NewMetricsRegistry(nil)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("/api/v1/", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	wrapped := reg.Middleware(mux)
+
+	for i := 0; i < 100; i++ {
+		rec := httptest.NewRecorder()
+		wrapped.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/scanner/random-%d", i), nil))
+	}
+	for i := 0; i < 20; i++ {
+		rec := httptest.NewRecorder()
+		wrapped.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/bogus-%d", i), nil))
+	}
+	rec := httptest.NewRecorder()
+	wrapped.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+
+	out := reg.Render()
+	if strings.Contains(out, "/scanner/random-") {
+		t.Errorf("random scanner paths leaked into Prometheus labels:\n%s", out)
+	}
+	if strings.Contains(out, "/api/v1/bogus-") {
+		t.Errorf("unknown /api/v1 paths leaked into Prometheus labels:\n%s", out)
+	}
+	if !strings.Contains(out, `magpie_requests_total{endpoint="/_other",status="404"} 120`) {
+		t.Errorf("expected 120 collapsed /_other 404 requests; got:\n%s", out)
+	}
+	if !strings.Contains(out, `magpie_requests_total{endpoint="/healthz",status="200"} 1`) {
+		t.Errorf("expected /healthz 200 to stay uncollapsed; got:\n%s", out)
+	}
+
+	// Defense-in-depth map cap: direct RecordRequest with 600 unique endpoints
+	// must cap cardinality and overflow excess into "/_other".
+	capReg := NewMetricsRegistry(nil)
+	for i := 0; i < 600; i++ {
+		capReg.RecordRequest(fmt.Sprintf("/custom/%d", i), http.StatusOK)
+	}
+	capOut := capReg.Render()
+	if !strings.Contains(capOut, `magpie_requests_total{endpoint="/_other",status="200"} 88`) {
+		t.Errorf("expected 88 overflowed keys into /_other (cap 512); got:\n%s", capOut)
+	}
+}
+
+type metricsStubExtractor struct {
+	rec map[string]any
+}
+
+func (e metricsStubExtractor) Extract(_ context.Context, _ extract.ExtractInput) (extract.ExtractResult, error) {
+	return extract.ExtractResult{Record: e.rec}, nil
+}
+
+func (e metricsStubExtractor) Name() string { return "stub" }
+
+func TestMetrics_PersistedCacheMiss(t *testing.T) {
+	t.Parallel()
+	db, err := store.Open(filepath.Join(t.TempDir(), "miss.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() }) //nolint:errcheck // test teardown
+
+	fx := newFixture(t)
+	sch, err := extract.ParseSchema([]byte(`{"type":"object","required":["title"],"properties":{"title":{"type":"string"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps := scrape.Deps{
+		DB:        db,
+		APIKeyFor: func(string) string { return "test-key" },
+		ExtractorFor: func(_, _, _ string, _ *extract.Schema, _ string) (extract.Extractor, error) {
+			return metricsStubExtractor{rec: map[string]any{"title": "Widget"}}, nil
+		},
+	}
+	res, err := scrape.Run(context.Background(), deps, fx.URL+"/page1", scrape.Options{
+		Schema:   sch,
+		Render:   "static",
+		Provider: "openai",
+		Model:    "gpt-4o-mini",
+		UseCache: true,
+	})
+	if err != nil {
+		t.Fatalf("scrape.Run: %v", err)
+	}
+	if res.FromCache {
+		t.Fatal("expected cold cache miss (FromCache=false)")
+	}
+
+	out := NewMetricsRegistry(db).Render()
+	if !strings.Contains(out, `magpie_selector_cache_total{outcome="miss"} 1`) {
+		t.Errorf("expected persisted outcome=miss 1 in metrics; got:\n%s", out)
 	}
 }

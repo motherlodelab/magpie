@@ -71,6 +71,7 @@ func runSummarize(ctx context.Context, rawURL string, o summarizeOptions) error 
 	if err != nil {
 		return keyHint(err, provider)
 	}
+	tagRunProject(db, res.RunID)
 	doc, merr := marshalOut(map[string]any{
 		"url": res.URL, "final_url": res.FinalURL, "title": res.Title,
 		"summary": res.Summary, "provider": res.Provider, "model": res.Model,

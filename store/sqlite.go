@@ -338,6 +338,7 @@ var projectColumn = []struct{ name, def string }{
 // binaries keep opening the store.
 var counterColumns = []struct{ name, def string }{
 	{"cache_hits", "INTEGER NOT NULL DEFAULT 0"},
+	{"cache_misses", "INTEGER NOT NULL DEFAULT 0"},
 	{"cache_heals", "INTEGER NOT NULL DEFAULT 0"},
 	{"challenges", "INTEGER NOT NULL DEFAULT 0"},
 }
@@ -512,13 +513,14 @@ type RunInfo struct {
 	ErrorMsg         string
 	ProjectID        string `json:"project_id,omitempty"`
 	CacheHits        int
+	CacheMisses      int
 	CacheHeals       int
 	Challenges       int
 }
 
 // runCols is the run_history column list scanned into RunInfo — one home
 // so GetRun and ListRuns cannot drift apart.
-const runCols = "run_id, command, started_at, finished_at, status, pages_ok, pages_err, prompt_tokens, completion_tokens, usd_estimate, fetch_pages, fetch_bytes, fetch_ms, proxy, error_kind, error_msg, project_id, cache_hits, cache_heals, challenges"
+const runCols = "run_id, command, started_at, finished_at, status, pages_ok, pages_err, prompt_tokens, completion_tokens, usd_estimate, fetch_pages, fetch_bytes, fetch_ms, proxy, error_kind, error_msg, project_id, cache_hits, cache_misses, cache_heals, challenges"
 
 // GetRun reads a run_history status row; unknown ids error loudly.
 func (d *DB) GetRun(runID string) (RunInfo, error) {
@@ -526,7 +528,7 @@ func (d *DB) GetRun(runID string) (RunInfo, error) {
 	var finished sql.NullString
 	err := d.db.QueryRow(`SELECT `+runCols+` FROM run_history WHERE run_id=?`, runID).Scan(
 		&r.RunID, &r.Command, &r.StartedAt, &finished, &r.Status, &r.PagesOK, &r.PagesErr, &r.PromptTokens, &r.CompletionTokens, &r.USDEstimate,
-		&r.FetchPages, &r.FetchBytes, &r.FetchMs, &r.Proxy, &r.ErrorKind, &r.ErrorMsg, &r.ProjectID, &r.CacheHits, &r.CacheHeals, &r.Challenges)
+		&r.FetchPages, &r.FetchBytes, &r.FetchMs, &r.Proxy, &r.ErrorKind, &r.ErrorMsg, &r.ProjectID, &r.CacheHits, &r.CacheMisses, &r.CacheHeals, &r.Challenges)
 	if err == sql.ErrNoRows {
 		return RunInfo{}, fmt.Errorf("store: unknown run_id %q", runID)
 	}

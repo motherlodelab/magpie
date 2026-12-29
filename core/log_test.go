@@ -54,9 +54,14 @@ func TestJSONLogging_DisabledByDefaultAndEmitsNDJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[0]), &first); err != nil {
 		t.Fatalf("line 0 invalid JSON: %v (%q)", err, lines[0])
 	}
-	for _, k := range []string{"time", "level", "msg", "event", "run_id", "url", "domain", "status", "ms", "usd"} {
+	for _, k := range []string{"ts", "level", "event", "run_id", "url", "domain", "status", "ms", "usd"} {
 		if _, ok := first[k]; !ok {
 			t.Errorf("line 0 missing key %q in %v", k, first)
+		}
+	}
+	for _, dup := range []string{"time", "msg"} {
+		if _, ok := first[dup]; ok {
+			t.Errorf("line 0 should rename/omit %q in %v", dup, first)
 		}
 	}
 	if first["event"] != EventExtract || first["run_id"] != "r1" || first["domain"] != "example.com" {

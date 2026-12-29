@@ -88,6 +88,14 @@ func (c *crawlContext) recordCacheHit(finalURL, domain string) {
 	})
 }
 
+func (c *crawlContext) recordCacheMiss() {
+	if c.db != nil && c.runID != "" {
+		if cerr := c.db.IncrementCacheMisses(c.runID, 1); cerr != nil {
+			fmt.Fprintf(os.Stderr, "warning: increment cache misses: %v\n", cerr)
+		}
+	}
+}
+
 func (c *crawlContext) recordChallenge(rawURL, vendor, status string, ms int64) {
 	if c.db != nil && c.runID != "" {
 		if cerr := c.db.IncrementRunCounters(c.runID, 0, 0, 1); cerr != nil {
