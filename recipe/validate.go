@@ -13,8 +13,10 @@ import (
 // validateXxx helpers, which both `magpie run` and the flag path call, so
 // no rule is written twice.
 func (r *Recipe) Validate() error {
-	if r.Scrape == nil && r.Crawl == nil && r.Batch == nil && r.Watch == nil && r.Research == nil {
-		return errors.New("recipe: substitute before validate")
+	if r.Scrape == nil && r.Crawl == nil && r.Batch == nil && r.Watch == nil && r.Research == nil && r.Pipeline == nil {
+		if r.Kind != KindPipeline || r.root != nil {
+			return errors.New("recipe: substitute before validate")
+		}
 	}
 	switch r.Kind {
 	case KindScrape:
@@ -44,6 +46,12 @@ func (r *Recipe) Validate() error {
 		if strings.TrimSpace(r.Research.Question) == "" {
 			return errors.New("recipe: research: question is required")
 		}
+	case KindPipeline:
+		steps := r.Steps
+		if r.Pipeline != nil {
+			steps = r.Pipeline.Steps
+		}
+		return validatePipeline(steps)
 	}
 	return nil
 }

@@ -24,9 +24,9 @@ func newRunCmd() *cobra.Command {
 	var dryRun bool
 	cmd := &cobra.Command{
 		Use:   "run <recipe.yaml>",
-		Short: "Run a recipe file: one saved scrape|crawl|batch|watch|research run",
+		Short: "Run a recipe file: one saved scrape|crawl|batch|watch|research|pipeline run",
 		Long: `Run a recipe — a .magpie.yaml file naming one command (kind: scrape|
-crawl|batch|watch|research) and one snake_case key per flag — exactly as
+crawl|batch|watch|research|pipeline) and one snake_case key per flag — exactly as
 its flags would. Values may reference variables (${NAME}, ${NAME:-default})
 filled from --var overrides over the file's vars defaults. Every rule the
 command enforces runs before anything is fetched or created, with the
@@ -89,6 +89,8 @@ func runRecipe(ctx context.Context, path string, varFlags []string, dryRun bool)
 		return runWatch(ctx, r.Watch.URL, toWatchOptions(r.Watch))
 	case recipe.KindResearch:
 		return runResearch(ctx, r.Research.Question, toResearchOptions(r.Research))
+	case recipe.KindPipeline:
+		return runPipeline(ctx, r.Pipeline)
 	}
 	return fail(2, "recipe: kind %q", r.Kind) // unreachable: Parse refuses unknown kinds
 }
@@ -121,6 +123,9 @@ func dryRunRecipe(r *recipe.Recipe) error {
 		o := toResearchOptions(r.Research)
 		_, verr = validateResearch(r.Research.Question, o)
 		opts = o
+	case recipe.KindPipeline:
+		verr = validatePipelineRun(r.Pipeline)
+		opts = pipelineDryRunOptions{Steps: r.Pipeline.Steps}
 	}
 	if verr != nil {
 		return verr
@@ -199,6 +204,8 @@ func resolveRecipePaths(r *recipe.Recipe, dir string) {
 		r.Crawl.Schema, r.Crawl.SeedsFile = schema(r.Crawl.Schema), join(r.Crawl.SeedsFile)
 	case r.Batch != nil:
 		r.Batch.Schema = schema(r.Batch.Schema)
+	case r.Pipeline != nil:
+		resolvePipelinePaths(r.Pipeline, dir)
 	}
 }
 

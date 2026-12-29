@@ -30,7 +30,7 @@ func TestRun_InvalidRecipe_NoIO(t *testing.T) {
 		{"watch unknown key", "version: 1\nkind: watch\nurl: " + site.url + "\nevery: 5m\nschema: x\n", `recipe: watch: unknown field "schema"`},
 		{"research unknown key", "version: 1\nkind: research\nquestion: q\nurl: x\n", `recipe: research: unknown field "url"`},
 		{"bad version", "version: 2\nkind: scrape\nurl: " + site.url + "\n", "recipe: unsupported version 2 (this binary supports 1)"},
-		{"unknown kind", "version: 1\nkind: shopify\nurl: " + site.url + "\n", `recipe: kind must be one of scrape|crawl|batch|watch|research (got "shopify")`},
+		{"unknown kind", "version: 1\nkind: shopify\nurl: " + site.url + "\n", `recipe: kind must be one of scrape|crawl|batch|watch|research|pipeline (got "shopify")`},
 		{"scrape missing url", "version: 1\nkind: scrape\n", "recipe: scrape: url is required"},
 		{"crawl missing url", "version: 1\nkind: crawl\nschema: " + schema + "\n", "recipe: crawl: url or seeds_file is required"},
 		{"batch missing urls", "version: 1\nkind: batch\n", "recipe: batch: urls is required (at least one)"},

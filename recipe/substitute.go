@@ -92,6 +92,15 @@ func (r *Recipe) Substitute(vars map[string]string) error {
 			}
 		}
 	}
+	if r.Kind == KindPipeline {
+		ps, err := decodePipelineSpec(r.root)
+		if err != nil {
+			return err
+		}
+		r.Pipeline = ps
+		r.Steps = ps.Steps
+		return nil
+	}
 	spec := newSpec(r.Kind)
 	if err := r.root.Decode(spec); err != nil {
 		return fmt.Errorf("recipe: %s: %s", r.Kind, yamlErr(err))

@@ -41,10 +41,11 @@ const (
 	KindBatch    Kind = "batch"
 	KindWatch    Kind = "watch"
 	KindResearch Kind = "research"
+	KindPipeline Kind = "pipeline"
 )
 
 // Kinds lists every kind, in the order error messages name them.
-var Kinds = []Kind{KindScrape, KindCrawl, KindBatch, KindWatch, KindResearch}
+var Kinds = []Kind{KindScrape, KindCrawl, KindBatch, KindWatch, KindResearch, KindPipeline}
 
 // commonKeys are shared by every kind, beside the kind's own keys.
 var commonKeys = map[string]bool{"version": true, "kind": true, "name": true, "description": true, "vars": true}
@@ -68,6 +69,9 @@ type Recipe struct {
 	Batch    *BatchSpec
 	Watch    *WatchSpec
 	Research *ResearchSpec
+	Pipeline *PipelineSpec
+
+	Steps []PipelineStep `yaml:"steps,omitempty"`
 
 	root     *yaml.Node // the document mapping; kind keys decode after substitution
 	resolved map[string]string
@@ -147,6 +151,11 @@ func Parse(data []byte) (*Recipe, error) {
 		}
 		return nil, fmt.Errorf("recipe: %s: unknown field %q", r.Kind, k.Value)
 	}
+	if r.Kind == KindPipeline {
+		if err := validatePipelineNode(root); err != nil {
+			return nil, err
+		}
+	}
 	return r, nil
 }
 
@@ -160,7 +169,11 @@ func SpecKeys(kind Kind) ([]string, error) {
 	}
 	keys := make([]string, 0, t.NumField())
 	for i := range t.NumField() {
-		keys = append(keys, t.Field(i).Tag.Get("yaml"))
+		tag := t.Field(i).Tag.Get("yaml")
+		if name, _, ok := strings.Cut(tag, ","); ok {
+			tag = name
+		}
+		keys = append(keys, tag)
 	}
 	return keys, nil
 }
@@ -177,6 +190,8 @@ func specType(kind Kind) reflect.Type {
 		return reflect.TypeOf(WatchSpec{})
 	case KindResearch:
 		return reflect.TypeOf(ResearchSpec{})
+	case KindPipeline:
+		return reflect.TypeOf(PipelineSpec{})
 	}
 	return nil
 }
@@ -193,6 +208,8 @@ func newSpec(kind Kind) any {
 		return &WatchSpec{}
 	case KindResearch:
 		return &ResearchSpec{}
+	case KindPipeline:
+		return &PipelineSpec{}
 	}
 	return nil
 }
