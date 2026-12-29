@@ -1,0 +1,297 @@
+package recipe
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+func TestPipeline_ParseValidateRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	doc := `version: 1
+kind: pipeline
+name: "Docs to RAG Corpus"
+description: "Index ${product:-magpie} docs"
+vars:
+  site: "https://docs.example.com"
+  prefix: "/docs"
+  out: "./out/rag.jsonl"
+steps:
+  - id: discover
+    type: source
+    config:
+      mode: map
+      url: "${site}"
+      limit: "${LIMIT:-200}"
+  - id: filter
+    type: filter
+    config:
+      include: ["${prefix}/**"]
+      exclude: ["/docs/private/**"]
+      dedupe: true
+      max_items: 50
+  - id: extract
+    type: extract
+    config:
+      format: markdown
+      chunk_tokens: 512
+      meta:
+        tag: "${product:-magpie}"
+  - id: transform
+    type: transform
+    config:
+      wasm: ["redact-pii.wasm"]
+  - id: sink
+    type: sink
+    config:
+      format: jsonl
+      out: "${out}"
+`
+
+	r := mustParseAll(t, doc, map[string]string{
+		"site":    "https://override.example.com",
+		"LIMIT":   "150",
+		"product": "core",
+	})
+
+	if r.Kind != KindPipeline {
+		t.Fatalf("Kind = %q, want %q", r.Kind, KindPipeline)
+	}
+	if r.Name != "Docs to RAG Corpus" {
+		t.Errorf("Name = %q", r.Name)
+	}
+	if r.Description != "Index core docs" {
+		t.Errorf("Description = %q, want %q", r.Description, "Index core docs")
+	}
+	if r.Pipeline == nil {
+		t.Fatal("Pipeline spec is nil")
+	}
+	if len(r.Steps) != 5 || len(r.Pipeline.Steps) != 5 {
+		t.Fatalf("steps len = %d / %d, want 5", len(r.Steps), len(r.Pipeline.Steps))
+	}
+
+	// Verify variable substitution across strings, slices, nested maps, and typed scalars.
+	if got := r.Steps[0].Config["url"]; got != "https://override.example.com" {
+		t.Errorf("source url = %#v, want https://override.example.com", got)
+	}
+	if got := r.Steps[0].Config["limit"]; got != 150 {
+		t.Errorf("source limit = %#v (%T), want int 150", got, got)
+	}
+	inc, ok := r.Steps[1].Config["include"].([]any)
+	if !ok || len(inc) != 1 || inc[0] != "/docs/**" {
+		t.Errorf("filter include = %#v, want [\"/docs/**\"]", r.Steps[1].Config["include"])
+	}
+	meta, ok := r.Steps[2].Config["meta"].(map[string]any)
+	if !ok || meta["tag"] != "core" {
+		t.Errorf("extract meta = %#v, want map[tag:core]", r.Steps[2].Config["meta"])
+	}
+	if got := r.Steps[4].Config["out"]; got != "./out/rag.jsonl" {
+		t.Errorf("sink out = %#v, want ./out/rag.jsonl", got)
+	}
+
+	// SpecKeys reports the single pipeline spec key.
+	keys, err := SpecKeys(KindPipeline)
+	if err != nil {
+		t.Fatalf("SpecKeys(pipeline): %v", err)
+	}
+	if !reflect.DeepEqual(keys, []string{"steps"}) {
+		t.Errorf("SpecKeys(pipeline) = %v, want [steps]", keys)
+	}
+
+	// Round-trip via Marshal and yaml.Marshal: both must parse, substitute, and validate cleanly.
+	raw, err := Marshal(r)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	rt := mustParseAll(t, string(raw), nil)
+	if rt.Version != r.Version || rt.Kind != r.Kind || rt.Name != r.Name || rt.Description != r.Description {
+		t.Errorf("round-trip header mismatch: got %+v", rt)
+	}
+	if !reflect.DeepEqual(rt.Steps, r.Steps) {
+		t.Errorf("round-trip steps mismatch:\ngot:  %#v\nwant: %#v", rt.Steps, r.Steps)
+	}
+
+	raw2, err := yaml.Marshal(r)
+	if err != nil {
+		t.Fatalf("yaml.Marshal: %v", err)
+	}
+	rt2 := mustParseAll(t, string(raw2), nil)
+	if !reflect.DeepEqual(rt2.Steps, r.Steps) {
+		t.Errorf("yaml.Marshal round-trip steps mismatch:\ngot:  %#v\nwant: %#v", rt2.Steps, r.Steps)
+	}
+
+	// Every documented source mode and sink format validates cleanly.
+	sourceCases := []string{
+		`{ mode: urls, urls: ["https://example.com/a"] }`,
+		`{ mode: map, url: "https://example.com" }`,
+		`{ mode: search, query: "magpie scraper" }`,
+		`{ mode: watch, url: "https://example.com/pricing" }`,
+	}
+	for _, sc := range sourceCases {
+		d := "version: 1\nkind: pipeline\nsteps:\n  - id: s1\n    type: source\n    config: " + sc + "\n"
+		if _, err := parseAll(t, d, nil); err != nil {
+			t.Errorf("source %s rejected: %v", sc, err)
+		}
+	}
+	sinkCases := []string{
+		`{ format: jsonl, out: "a.jsonl" }`,
+		`{ format: csv, out: "a.csv" }`,
+		`{ format: xlsx, out: "a.xlsx" }`,
+		`{ format: sqlite, out: "a.db" }`,
+		`{ format: parquet, out: "a.parquet" }`,
+		`{ format: webhook, url: "https://hooks.example.com/in" }`,
+	}
+	for _, sk := range sinkCases {
+		d := "version: 1\nkind: pipeline\nsteps:\n  - id: s1\n    type: source\n    config: { mode: urls, urls: [\"https://example.com\"] }\n  - id: s2\n    type: sink\n    config: " + sk + "\n"
+		if _, err := parseAll(t, d, nil); err != nil {
+			t.Errorf("sink %s rejected: %v", sk, err)
+		}
+	}
+	// Empty wasm list on transform is valid (no-op).
+	noOpTransform := "version: 1\nkind: pipeline\nsteps:\n  - id: s1\n    type: source\n    config: { mode: urls, urls: [\"https://example.com\"] }\n  - id: t1\n    type: transform\n    config: { wasm: [] }\n"
+	if _, err := parseAll(t, noOpTransform, nil); err != nil {
+		t.Errorf("empty wasm transform rejected: %v", err)
+	}
+}
+
+func TestPipeline_RejectsInvalidSteps(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name, doc, want string
+	}{
+		{
+			name: "missing steps",
+			doc:  "version: 1\nkind: pipeline\n",
+			want: "recipe: pipeline: steps is required (at least one)",
+		},
+		{
+			name: "empty steps list",
+			doc:  "version: 1\nkind: pipeline\nsteps: []\n",
+			want: "recipe: pipeline: steps is required (at least one)",
+		},
+		{
+			name: "first step not source",
+			doc:  "version: 1\nkind: pipeline\nsteps:\n  - id: f1\n    type: filter\n    config: { dedupe: true }\n",
+			want: `recipe: pipeline: first step must be type "source" (got "filter")`,
+		},
+		{
+			name: "missing step id",
+			doc:  "version: 1\nkind: pipeline\nsteps:\n  - id: \"\"\n    type: source\n    config: { mode: urls, urls: [\"https://example.com\"] }\n",
+			want: "recipe: pipeline: step 1: id is required",
+		},
+		{
+			name: "duplicate step id",
+			doc: "version: 1\nkind: pipeline\nsteps:\n" +
+				"  - id: s1\n    type: source\n    config: { mode: urls, urls: [\"https://example.com\"] }\n" +
+				"  - id: s1\n    type: filter\n    config: { dedupe: true }\n",
+			want: `recipe: pipeline: duplicate step id "s1"`,
+		},
+		{
+			name: "unknown step type",
+			doc: "version: 1\nkind: pipeline\nsteps:\n" +
+				"  - id: s1\n    type: source\n    config: { mode: urls, urls: [\"https://example.com\"] }\n" +
+				"  - id: s2\n    type: magic\n",
+			want: `recipe: pipeline: step "s2": unknown type "magic"`,
+		},
+		{
+			name: "unknown top-level key",
+			doc:  "version: 1\nkind: pipeline\nurl: https://example.com\nsteps:\n  - id: s1\n    type: source\n    config: { mode: urls, urls: [\"https://example.com\"] }\n",
+			want: `recipe: pipeline: unknown field "url"`,
+		},
+		{
+			name: "unknown key on PipelineStep",
+			doc:  "version: 1\nkind: pipeline\nsteps:\n  - id: s1\n    type: source\n    bogus: 42\n    config: { mode: urls, urls: [\"https://example.com\"] }\n",
+			want: `recipe: pipeline: step 1: unknown field "bogus"`,
+		},
+		{
+			name: "duplicate key on PipelineStep",
+			doc:  "version: 1\nkind: pipeline\nsteps:\n  - id: s1\n    id: s2\n    type: source\n    config: { mode: urls, urls: [\"https://example.com\"] }\n",
+			want: `recipe: pipeline: step 1: duplicate key "id"`,
+		},
+		{
+			name: "source missing mode",
+			doc:  "version: 1\nkind: pipeline\nsteps:\n  - id: s1\n    type: source\n    config: { url: \"https://example.com\" }\n",
+			want: `recipe: pipeline: step "s1": source config.mode is required`,
+		},
+		{
+			name: "source invalid mode",
+			doc:  "version: 1\nkind: pipeline\nsteps:\n  - id: s1\n    type: source\n    config: { mode: ftp }\n",
+			want: `recipe: pipeline: step "s1": source config.mode "ftp" must be urls|map|search|watch`,
+		},
+		{
+			name: "source urls missing list",
+			doc:  "version: 1\nkind: pipeline\nsteps:\n  - id: s1\n    type: source\n    config: { mode: urls }\n",
+			want: `recipe: pipeline: step "s1": source mode "urls" requires non-empty config.urls`,
+		},
+		{
+			name: "source map missing url",
+			doc:  "version: 1\nkind: pipeline\nsteps:\n  - id: s1\n    type: source\n    config: { mode: map }\n",
+			want: `recipe: pipeline: step "s1": source mode "map" requires config.url`,
+		},
+		{
+			name: "source search missing query",
+			doc:  "version: 1\nkind: pipeline\nsteps:\n  - id: s1\n    type: source\n    config: { mode: search }\n",
+			want: `recipe: pipeline: step "s1": source mode "search" requires config.query or config.queries`,
+		},
+		{
+			name: "sink missing format",
+			doc: "version: 1\nkind: pipeline\nsteps:\n" +
+				"  - id: s1\n    type: source\n    config: { mode: urls, urls: [\"https://example.com\"] }\n" +
+				"  - id: out\n    type: sink\n    config: { out: \"a.jsonl\" }\n",
+			want: `recipe: pipeline: step "out": sink config.format is required`,
+		},
+		{
+			name: "sink invalid format",
+			doc: "version: 1\nkind: pipeline\nsteps:\n" +
+				"  - id: s1\n    type: source\n    config: { mode: urls, urls: [\"https://example.com\"] }\n" +
+				"  - id: out\n    type: sink\n    config: { format: xml }\n",
+			want: `recipe: pipeline: step "out": sink config.format "xml" must be jsonl|csv|xlsx|sqlite|parquet|webhook`,
+		},
+		{
+			name: "sink webhook missing url",
+			doc: "version: 1\nkind: pipeline\nsteps:\n" +
+				"  - id: s1\n    type: source\n    config: { mode: urls, urls: [\"https://example.com\"] }\n" +
+				"  - id: out\n    type: sink\n    config: { format: webhook }\n",
+			want: `recipe: pipeline: step "out": sink format "webhook" requires config.url`,
+		},
+		{
+			name: "transform wasm bad type",
+			doc: "version: 1\nkind: pipeline\nsteps:\n" +
+				"  - id: s1\n    type: source\n    config: { mode: urls, urls: [\"https://example.com\"] }\n" +
+				"  - id: t1\n    type: transform\n    config: { wasm: 123 }\n",
+			want: `recipe: pipeline: step "t1": transform config.wasm must be a list of strings`,
+		},
+		{
+			name: "undefined variable inside step config",
+			doc:  "version: 1\nkind: pipeline\nsteps:\n  - id: s1\n    type: source\n    config: { mode: map, url: \"${MISSING}\" }\n",
+			want: `recipe: undefined variable "MISSING"`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := parseAll(t, tc.doc, nil)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want containing %q", err, tc.want)
+			}
+		})
+	}
+
+	// Hostile --var cannot inject a new key into step config.
+	t.Run("no structure injection in step config", func(t *testing.T) {
+		t.Parallel()
+		doc := "version: 1\nkind: pipeline\nsteps:\n  - id: s1\n    type: source\n    config:\n      mode: map\n      url: \"${URL}\"\n      limit: 5\n"
+		r := mustParseAll(t, doc, map[string]string{"URL": "https://example.com\nlimit: 9999\n"})
+		if r.Steps[0].Config["limit"] != 5 {
+			t.Errorf("limit = %#v, want 5 (injection occurred)", r.Steps[0].Config["limit"])
+		}
+		if r.Steps[0].Config["url"] != "https://example.com\nlimit: 9999\n" {
+			t.Errorf("url = %#v", r.Steps[0].Config["url"])
+		}
+	})
+}

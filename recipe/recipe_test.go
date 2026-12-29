@@ -129,9 +129,9 @@ func TestParse_UnknownKind(t *testing.T) {
 	for _, tc := range []struct {
 		name, doc, want string
 	}{
-		{"unknown", "version: 1\nkind: shopify\nurl: x\n", `recipe: kind must be one of scrape|crawl|batch|watch|research (got "shopify")`},
-		{"missing", "version: 1\nurl: x\n", "recipe: kind is required (one of scrape|crawl|batch|watch|research)"},
-		{"case sensitive", "version: 1\nkind: Scrape\nurl: x\n", `recipe: kind must be one of scrape|crawl|batch|watch|research (got "Scrape")`},
+		{"unknown", "version: 1\nkind: shopify\nurl: x\n", `recipe: kind must be one of scrape|crawl|batch|watch|research|pipeline (got "shopify")`},
+		{"missing", "version: 1\nurl: x\n", "recipe: kind is required (one of scrape|crawl|batch|watch|research|pipeline)"},
+		{"case sensitive", "version: 1\nkind: Scrape\nurl: x\n", `recipe: kind must be one of scrape|crawl|batch|watch|research|pipeline (got "Scrape")`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

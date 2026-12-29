@@ -1,0 +1,549 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/motherlodelab/magpie/clean"
+	"github.com/motherlodelab/magpie/config"
+	"github.com/motherlodelab/magpie/crawl"
+	"github.com/motherlodelab/magpie/extract"
+	"github.com/motherlodelab/magpie/plugin/wasm"
+	"github.com/motherlodelab/magpie/recipe"
+	"github.com/motherlodelab/magpie/scrape"
+)
+
+type pipelineDryRunOptions struct {
+	Steps []recipe.PipelineStep `json:"steps"`
+}
+
+type pipelineState struct {
+	urls    []string
+	records []map[string]any
+}
+
+// resolvePipelinePaths resolves input paths (extract schema paths and
+// transform wasm paths) relative to the recipe file's directory while
+// leaving sink output paths relative to the current working directory.
+func resolvePipelinePaths(spec *recipe.PipelineSpec, dir string) {
+	if spec == nil {
+		return
+	}
+	join := func(p string) string {
+		if p == "" || p == "-" || filepath.IsAbs(p) {
+			return p
+		}
+		return filepath.Join(dir, p)
+	}
+	for i := range spec.Steps {
+		st := &spec.Steps[i]
+		if st.Config == nil {
+			continue
+		}
+		switch st.Type {
+		case recipe.StepExtract:
+			if s, ok := st.Config["schema"].(string); ok && s != "" && schemaRefIsPath(s) {
+				st.Config["schema"] = join(s)
+			}
+		case recipe.StepTransform:
+			if paths, ok := cfgStringSlice(st.Config, "wasm"); ok && len(paths) > 0 {
+				resolved := make([]any, len(paths))
+				for j, p := range paths {
+					resolved[j] = join(p)
+				}
+				st.Config["wasm"] = resolved
+			}
+		}
+	}
+}
+
+// validatePipelineRun performs pre-I/O checks on every step before opening
+// the cache DB or touching the network (shared by --dry-run and real run).
+func validatePipelineRun(spec *recipe.PipelineSpec) error {
+	if spec == nil || len(spec.Steps) == 0 {
+		return fail(2, "recipe: pipeline: steps is required (at least one)")
+	}
+	for _, st := range spec.Steps {
+		cfg := st.Config
+		switch st.Type {
+		case recipe.StepSource:
+			mode := cfgString(cfg, "mode")
+			switch mode {
+			case "map":
+				if _, ok := parseHTTPURL(cfgString(cfg, "url")); !ok {
+					return fail(2, "pipeline: step %q: source url must be an http(s) URL, got %q", st.ID, cfgString(cfg, "url"))
+				}
+			case "urls":
+				urls, _ := cfgStringSlice(cfg, "urls")
+				for _, u := range urls {
+					if _, ok := parseHTTPURL(u); !ok {
+						return fail(2, "pipeline: step %q: source urls entry must be an http(s) URL, got %q", st.ID, u)
+					}
+				}
+			case "watch":
+				if u := cfgString(cfg, "url"); u != "" {
+					if _, ok := parseHTTPURL(u); !ok {
+						return fail(2, "pipeline: step %q: source url must be an http(s) URL, got %q", st.ID, u)
+					}
+				}
+				urls, _ := cfgStringSlice(cfg, "urls")
+				for _, u := range urls {
+					if _, ok := parseHTTPURL(u); !ok {
+						return fail(2, "pipeline: step %q: source urls entry must be an http(s) URL, got %q", st.ID, u)
+					}
+				}
+			}
+		case recipe.StepFilter:
+			inc, _ := cfgStringSlice(cfg, "include")
+			exc, _ := cfgStringSlice(cfg, "exclude")
+			for _, g := range inc {
+				if _, err := compilePipelineGlob(g); err != nil {
+					return fail(2, "pipeline: step %q: include glob: %v", st.ID, err)
+				}
+			}
+			for _, g := range exc {
+				if _, err := compilePipelineGlob(g); err != nil {
+					return fail(2, "pipeline: step %q: exclude glob: %v", st.ID, err)
+				}
+			}
+		case recipe.StepExtract:
+			o := scrape.Options{
+				Render:     cfgString(cfg, "render"),
+				PageFormat: cfgString(cfg, "format"),
+				Vertical:   cfgString(cfg, "vertical"),
+				Provider:   cfgString(cfg, "provider"),
+			}
+			if err := scrape.ValidateOptions(o); err != nil {
+				return err
+			}
+		case recipe.StepSink:
+			if cfgString(cfg, "format") == "webhook" {
+				target := cfgString(cfg, "url")
+				if target == "" {
+					target = cfgString(cfg, "out")
+				}
+				if _, ok := parseHTTPURL(target); !ok {
+					return fail(2, "pipeline: step %q: webhook url must be an http(s) URL, got %q", st.ID, target)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func runPipeline(ctx context.Context, spec *recipe.PipelineSpec) error {
+	if err := validatePipelineRun(spec); err != nil {
+		return err
+	}
+	cfg, err := resolveConfig()
+	if err != nil {
+		return err
+	}
+	db, err := openCmdDB(cfg)
+	if err != nil {
+		return err
+	}
+	defer closeDB(db)
+
+	deps := scrapeDeps(db, cfg)
+	state := &pipelineState{}
+	for _, st := range spec.Steps {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var serr error
+		switch st.Type {
+		case recipe.StepSource:
+			serr = execPipelineSource(ctx, deps, st, state)
+		case recipe.StepFilter:
+			serr = execPipelineFilter(st, state)
+		case recipe.StepExtract:
+			serr = execPipelineExtract(ctx, deps, cfg, st, state)
+		case recipe.StepTransform:
+			serr = execPipelineTransform(ctx, st, state)
+		case recipe.StepSink:
+			serr = execPipelineSink(ctx, db, st, state)
+		default:
+			serr = fail(2, "pipeline: step %q: unknown type %q", st.ID, st.Type)
+		}
+		if serr != nil {
+			return serr
+		}
+	}
+	return nil
+}
+
+func execPipelineSource(ctx context.Context, deps scrape.Deps, st recipe.PipelineStep, state *pipelineState) error {
+	cfg := st.Config
+	mode := cfgString(cfg, "mode")
+	limit := cfgInt(cfg, "limit")
+	var urls []string
+	switch mode {
+	case "urls":
+		urls, _ = cfgStringSlice(cfg, "urls")
+	case "map":
+		site := cfgString(cfg, "url")
+		found, _, err := crawl.ListSitemapURLs(ctx, nil, site)
+		if err != nil {
+			return fmt.Errorf("pipeline: step %q: %w", st.ID, err)
+		}
+		urls = found
+	case "search":
+		var queries []string
+		if q := strings.TrimSpace(cfgString(cfg, "query")); q != "" {
+			queries = append(queries, q)
+		}
+		if qs, ok := cfgStringSlice(cfg, "queries"); ok {
+			queries = append(queries, qs...)
+		}
+		providers, _ := cfgStringSlice(cfg, "providers")
+		if p := cfgString(cfg, "provider"); p != "" && len(providers) == 0 {
+			providers = []string{p}
+		}
+		searchLimit := limit
+		if searchLimit <= 0 {
+			searchLimit = 10
+		}
+		if searchLimit > scrape.MaxSearchLimit {
+			searchLimit = scrape.MaxSearchLimit
+		}
+		merge := cfgString(cfg, "merge")
+		if merge == "" {
+			merge = "rrf"
+		}
+		var recs []scrape.SearchRecord
+		var err error
+		if len(queries) == 1 && len(providers) <= 1 {
+			prov := ""
+			if len(providers) == 1 {
+				prov = providers[0]
+			}
+			recs, err = scrape.Search(ctx, deps, queries[0], scrape.SearchOptions{
+				Provider: prov, Limit: searchLimit,
+			})
+		} else {
+			res, merr := scrape.SearchMulti(ctx, deps, queries, providers, scrape.SearchMultiOptions{
+				Limit: searchLimit, Merge: merge,
+			})
+			recs, err = res.Records, merr
+		}
+		if err != nil {
+			return err
+		}
+		for _, r := range recs {
+			if r.URL != "" {
+				urls = append(urls, r.URL)
+			}
+		}
+	case "watch":
+		if u := strings.TrimSpace(cfgString(cfg, "url")); u != "" {
+			urls = append(urls, u)
+		}
+		if us, ok := cfgStringSlice(cfg, "urls"); ok {
+			urls = append(urls, us...)
+		}
+	}
+	if limit > 0 && len(urls) > limit {
+		urls = urls[:limit]
+	}
+	state.urls = append(state.urls, urls...)
+	return nil
+}
+
+func execPipelineFilter(st recipe.PipelineStep, state *pipelineState) error {
+	cfg := st.Config
+	incRaw, _ := cfgStringSlice(cfg, "include")
+	excRaw, _ := cfgStringSlice(cfg, "exclude")
+	dedupe := cfgBool(cfg, "dedupe")
+	maxItems := cfgInt(cfg, "max_items")
+
+	type compiledGlob struct {
+		pathOnly bool
+		re       *regexp.Regexp
+	}
+	compile := func(patterns []string) ([]compiledGlob, error) {
+		out := make([]compiledGlob, 0, len(patterns))
+		for _, p := range patterns {
+			re, err := compilePipelineGlob(p)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, compiledGlob{pathOnly: strings.HasPrefix(p, "/"), re: re})
+		}
+		return out, nil
+	}
+	inc, err := compile(incRaw)
+	if err != nil {
+		return fail(2, "pipeline: step %q: include glob: %v", st.ID, err)
+	}
+	exc, err := compile(excRaw)
+	if err != nil {
+		return fail(2, "pipeline: step %q: exclude glob: %v", st.ID, err)
+	}
+	matches := func(raw string, globs []compiledGlob) bool {
+		u, perr := url.Parse(raw)
+		urlPath := raw
+		if perr == nil {
+			urlPath = u.EscapedPath()
+			if urlPath == "" {
+				urlPath = "/"
+			}
+		}
+		for _, g := range globs {
+			if g.pathOnly {
+				if g.re.MatchString(urlPath) {
+					return true
+				}
+			} else if g.re.MatchString(raw) {
+				return true
+			}
+		}
+		return false
+	}
+
+	seen := map[string]bool{}
+	filtered := make([]string, 0, len(state.urls))
+	for _, raw := range state.urls {
+		if dedupe {
+			if seen[raw] {
+				continue
+			}
+			seen[raw] = true
+		}
+		if len(inc) > 0 && !matches(raw, inc) {
+			continue
+		}
+		if len(exc) > 0 && matches(raw, exc) {
+			continue
+		}
+		filtered = append(filtered, raw)
+		if maxItems > 0 && len(filtered) >= maxItems {
+			break
+		}
+	}
+	state.urls = filtered
+	return nil
+}
+
+func execPipelineExtract(ctx context.Context, deps scrape.Deps, cfg config.Config, st recipe.PipelineStep, state *pipelineState) error {
+	scfg := st.Config
+	format := cfgString(scfg, "format")
+	if format == "" {
+		format = "markdown"
+	}
+	render := cfgString(scfg, "render")
+	if render == "" {
+		render = cfg.Render
+	}
+	provider := cfgString(scfg, "provider")
+	if provider == "" {
+		provider = cfg.ExtractProvider
+	}
+	model := cfgString(scfg, "model")
+	if model == "" {
+		model = cfg.Model
+	}
+	verticalName := cfgString(scfg, "vertical")
+	schemaRef := cfgString(scfg, "schema")
+	chunkTokens := cfgInt(scfg, "chunk_tokens")
+	chunkOverlap := cfgInt(scfg, "chunk_overlap")
+	summarize := cfgBool(scfg, "summarize")
+	maxSentences := cfgInt(scfg, "max_sentences")
+	if maxSentences <= 0 {
+		maxSentences = 3
+	}
+	noCache := cfgBool(scfg, "no_cache")
+	incSel, _ := cfgStringSlice(scfg, "include")
+	excSel, _ := cfgStringSlice(scfg, "exclude")
+	onlyMain := cfgBool(scfg, "only_main_content")
+
+	var sch *extract.Schema
+	if schemaRef != "" {
+		var err error
+		sch, err = loadSchemaRef(schemaRef)
+		if err != nil {
+			return err
+		}
+	}
+
+	records := make([]map[string]any, 0, len(state.urls))
+	for _, rawURL := range state.urls {
+		if summarize {
+			res, err := scrape.Summarize(ctx, deps, rawURL, scrape.SummarizeOptions{
+				MaxSentences: maxSentences,
+				Provider:     provider,
+				Model:        model,
+				MaxCost:      cfg.MaxCost,
+			})
+			if err != nil {
+				return keyHint(err, provider)
+			}
+			u := res.FinalURL
+			if u == "" {
+				u = rawURL
+			}
+			records = append(records, map[string]any{
+				"url":     u,
+				"title":   res.Title,
+				"summary": res.Summary,
+			})
+			continue
+		}
+
+		res, err := scrape.Run(ctx, deps, rawURL, scrape.Options{
+			Schema:     sch,
+			Render:     render,
+			Provider:   provider,
+			Model:      model,
+			OllamaHost: cfg.OllamaHost,
+			MaxCost:    cfg.MaxCost,
+			UseCache:   !noCache,
+			PageFormat: format,
+			Scope:      clean.Scope{Include: incSel, Exclude: excSel, OnlyMainContent: onlyMain},
+			Vertical:   verticalName,
+		})
+		if err != nil {
+			return keyHint(err, provider)
+		}
+		u := res.FinalURL
+		if u == "" {
+			u = rawURL
+		}
+		switch {
+		case chunkTokens > 0:
+			for _, ch := range clean.ChunkMarkdown(res.Markdown, clean.ChunkOptions{
+				MaxTokens: chunkTokens,
+				Overlap:   chunkOverlap,
+				URL:       u,
+				Title:     res.Title,
+			}) {
+				records = append(records, map[string]any{
+					"url":          ch.URL,
+					"title":        ch.Title,
+					"heading_path": ch.HeadingPath,
+					"chunk_index":  ch.ChunkIndex,
+					"content":      ch.Content,
+					"tokens":       ch.Tokens,
+					"hash":         ch.Hash,
+				})
+			}
+		case len(res.Records) > 0:
+			for _, item := range res.Records {
+				rec := maps.Clone(item)
+				if _, has := rec["url"]; !has {
+					rec["url"] = u
+				}
+				records = append(records, rec)
+			}
+		case res.Record != nil:
+			rec := maps.Clone(res.Record)
+			if _, has := rec["url"]; !has {
+				rec["url"] = u
+			}
+			if _, has := rec["title"]; !has && res.Title != "" {
+				rec["title"] = res.Title
+			}
+			records = append(records, rec)
+		default:
+			rec := map[string]any{
+				"url":   u,
+				"title": res.Title,
+			}
+			switch format {
+			case "text":
+				rec["text"] = res.Rendered
+			case "html", "raw":
+				rec["html"] = res.Rendered
+			case "llm":
+				rec["markdown"] = res.Rendered
+			default:
+				rec["markdown"] = res.Markdown
+			}
+			records = append(records, rec)
+		}
+	}
+	state.records = records
+	return nil
+}
+
+func execPipelineTransform(ctx context.Context, st recipe.PipelineStep, state *pipelineState) error {
+	paths, _ := cfgStringSlice(st.Config, "wasm")
+	for _, p := range paths {
+		next, err := runPipelineWASM(ctx, st.ID, p, state.records)
+		if err != nil {
+			return err
+		}
+		state.records = next
+	}
+	return nil
+}
+
+func runPipelineWASM(ctx context.Context, stepID, path string, records []map[string]any) ([]map[string]any, error) {
+	wasmBytes, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("pipeline: step %q: read wasm %s: %w", stepID, path, err)
+	}
+	runner, err := wasm.NewRunner(ctx, wasmBytes)
+	if err != nil {
+		return nil, fmt.Errorf("pipeline: step %q: load wasm %s: %w", stepID, path, err)
+	}
+	defer func() { _ = runner.Close(ctx) }() //nolint:errcheck // teardown after transform
+
+	nextRecords := make([]map[string]any, 0, len(records))
+	for i, rec := range records {
+		in, err := json.Marshal(rec)
+		if err != nil {
+			return nil, fmt.Errorf("pipeline: step %q: marshal record %d: %w", stepID, i, err)
+		}
+		out, err := runner.Transform(ctx, in)
+		if err != nil {
+			return nil, fmt.Errorf("pipeline: step %q: wasm %s record %d: %w", stepID, path, i, err)
+		}
+		trimmed := strings.TrimSpace(string(out))
+		if trimmed == "" || trimmed == "null" {
+			continue
+		}
+		var next map[string]any
+		if err := json.Unmarshal(out, &next); err != nil {
+			return nil, fmt.Errorf("pipeline: step %q: wasm %s output record %d: %w", stepID, path, i, err)
+		}
+		nextRecords = append(nextRecords, next)
+	}
+	return nextRecords, nil
+}
+
+func compilePipelineGlob(g string) (*regexp.Regexp, error) {
+	if len(g) > 1024 {
+		return nil, fmt.Errorf("glob exceeds 1024 chars: %q", g)
+	}
+	if strings.Count(g, "**") > 4 {
+		return nil, fmt.Errorf("glob %q: at most 4 **", g)
+	}
+	var b strings.Builder
+	b.WriteString("^")
+	for i := 0; i < len(g); {
+		switch {
+		case strings.HasPrefix(g[i:], "**"):
+			b.WriteString(".*")
+			i += 2
+		case g[i] == '*':
+			b.WriteString("[^/]*")
+			i++
+		case g[i] == '?':
+			b.WriteString("[^/]")
+			i++
+		default:
+			b.WriteString(regexp.QuoteMeta(string(g[i])))
+			i++
+		}
+	}
+	b.WriteString("$")
+	return regexp.Compile(b.String()) //nolint:wrapcheck // caller adds step/field context
+}
