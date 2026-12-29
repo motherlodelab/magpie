@@ -226,6 +226,7 @@ func runScrape(ctx context.Context, rawURL string, o scrapeOptions) error {
 		SuggestAPI:  o.SuggestAPI,
 		BlockAssets: o.BlockAssets, FullPage: o.FullPage,
 	})
+	tagRunProject(db, res.RunID)
 	if err != nil {
 		printSuggestHints(res, err)
 		return keyHint(err, provider) // exitFor owns the code mapping

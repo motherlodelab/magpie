@@ -234,6 +234,7 @@ func runBatch(ctx context.Context, urls []string, o batchOptions) error {
 	var okURLs, errs atomic.Int64
 	deps := scrapeDeps(db, cfg)
 	sink := func(it scrape.BatchItem) {
+		tagRunProject(db, it.RunID)
 		if !it.OK {
 			errs.Add(1)
 			fmt.Fprintf(os.Stderr, "batch: %s: %s\n", it.URL, it.Error)
@@ -264,6 +265,7 @@ func runBatchMarkdown(ctx context.Context, db *store.DB, cfg config.Config, urls
 	var results []scrape.BatchItem
 	enc := json.NewEncoder(out)
 	sink := func(it scrape.BatchItem) {
+		tagRunProject(db, it.RunID)
 		mu.Lock()
 		defer mu.Unlock()
 		if format == "json" {

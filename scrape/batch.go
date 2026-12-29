@@ -44,6 +44,7 @@ type BatchOptions struct {
 // BatchItem is one per-URL record: errors are data (ok:false + error
 // string), never a whole-batch abort.
 type BatchItem struct {
+	RunID    string `json:"-"`
 	URL      string `json:"url"`
 	OK       bool   `json:"ok"`
 	Title    string `json:"title,omitempty"`
@@ -118,7 +119,7 @@ func runOne(ctx context.Context, d Deps, u string, o BatchOptions) BatchItem {
 		Provider: o.Provider, Model: o.Model, MaxCost: o.MaxCost,
 	})
 	if err != nil {
-		return BatchItem{URL: u, Error: err.Error()}
+		return BatchItem{RunID: res.RunID, URL: u, Error: err.Error()}
 	}
-	return BatchItem{URL: u, OK: true, Title: res.Title, Markdown: res.Markdown, Extracted: res.Record, Records: res.Records}
+	return BatchItem{RunID: res.RunID, URL: u, OK: true, Title: res.Title, Markdown: res.Markdown, Extracted: res.Record, Records: res.Records}
 }

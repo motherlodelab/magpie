@@ -327,8 +327,24 @@ var errorColumns = []struct{ name, def string }{
 	{"error_msg", "TEXT NOT NULL DEFAULT ''"},
 }
 
+// projectColumn tags a run with a workspace/project ID (F-45).
+// Additive like fetchColumns/errorColumns — older files gain it empty on open.
+var projectColumn = []struct{ name, def string }{
+	{"project_id", "TEXT NOT NULL DEFAULT ''"},
+}
+
 func (d *DB) migrateRunHistory() error {
-	return d.addMissingColumns("run_history", append(fetchColumns, errorColumns...))
+	cols := make([]struct{ name, def string }, 0, len(fetchColumns)+len(errorColumns)+len(projectColumn))
+	cols = append(cols, fetchColumns...)
+	cols = append(cols, errorColumns...)
+	cols = append(cols, projectColumn...)
+	if err := d.addMissingColumns("run_history", cols); err != nil {
+		return err
+	}
+	if _, err := d.db.Exec(`CREATE INDEX IF NOT EXISTS idx_run_history_project ON run_history(project_id, started_at DESC)`); err != nil {
+		return fmt.Errorf("store: migrate run_history: index project_id: %w", err)
+	}
+	return nil
 }
 
 // sourceColumn tags who wrote a snapshot: 'watch' (PutSnapshot), 'read'
@@ -484,11 +500,12 @@ type RunInfo struct {
 	Proxy            string
 	ErrorKind        string // "" unless SetRunError ran (failed runs only)
 	ErrorMsg         string
+	ProjectID        string `json:"project_id,omitempty"`
 }
 
 // runCols is the run_history column list scanned into RunInfo — one home
 // so GetRun and ListRuns cannot drift apart.
-const runCols = "run_id, command, started_at, finished_at, status, pages_ok, pages_err, prompt_tokens, completion_tokens, usd_estimate, fetch_pages, fetch_bytes, fetch_ms, proxy, error_kind, error_msg"
+const runCols = "run_id, command, started_at, finished_at, status, pages_ok, pages_err, prompt_tokens, completion_tokens, usd_estimate, fetch_pages, fetch_bytes, fetch_ms, proxy, error_kind, error_msg, project_id"
 
 // GetRun reads a run_history status row; unknown ids error loudly.
 func (d *DB) GetRun(runID string) (RunInfo, error) {
@@ -496,7 +513,7 @@ func (d *DB) GetRun(runID string) (RunInfo, error) {
 	var finished sql.NullString
 	err := d.db.QueryRow(`SELECT `+runCols+` FROM run_history WHERE run_id=?`, runID).Scan(
 		&r.RunID, &r.Command, &r.StartedAt, &finished, &r.Status, &r.PagesOK, &r.PagesErr, &r.PromptTokens, &r.CompletionTokens, &r.USDEstimate,
-		&r.FetchPages, &r.FetchBytes, &r.FetchMs, &r.Proxy, &r.ErrorKind, &r.ErrorMsg)
+		&r.FetchPages, &r.FetchBytes, &r.FetchMs, &r.Proxy, &r.ErrorKind, &r.ErrorMsg, &r.ProjectID)
 	if err == sql.ErrNoRows {
 		return RunInfo{}, fmt.Errorf("store: unknown run_id %q", runID)
 	}
@@ -517,27 +534,7 @@ func (d *DB) GetRun(runID string) (RunInfo, error) {
 // ponytail: the WHERE scans run_history in full (no index). Upgrade at
 // ~10^6 rows: an index on started_at, or pruning watch rows.
 func (d *DB) ListRuns(limit int) ([]RunInfo, error) {
-	q := `SELECT ` + runCols + ` FROM run_history WHERE command != 'watch' AND status != 'forgotten' ORDER BY started_at DESC, rowid DESC`
-	if limit > 0 {
-		q += fmt.Sprintf(" LIMIT %d", limit)
-	}
-	rows, err := d.db.Query(q)
-	if err != nil {
-		return nil, fmt.Errorf("store: list runs: %w", err)
-	}
-	defer func() { _ = rows.Close() }() //nolint:errcheck // read-only; close error unactionable
-	var out []RunInfo
-	for rows.Next() {
-		var r RunInfo
-		var finished sql.NullString
-		if err := rows.Scan(&r.RunID, &r.Command, &r.StartedAt, &finished, &r.Status, &r.PagesOK, &r.PagesErr, &r.PromptTokens, &r.CompletionTokens, &r.USDEstimate,
-			&r.FetchPages, &r.FetchBytes, &r.FetchMs, &r.Proxy, &r.ErrorKind, &r.ErrorMsg); err != nil {
-			return nil, fmt.Errorf("store: list runs: %w", err)
-		}
-		r.FinishedAt = finished.String
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return d.ListRunsByProject(limit, "")
 }
 
 // LogFetch accumulates one successful page fetch (bytes, milliseconds)

@@ -476,6 +476,13 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 		Provider: provider, Model: model, MaxCost: cfg.MaxCost,
 		DB: db, Extractor: ex, Propose: propose, OnRecord: onRecord,
 	})
+	if !resuming && projectID != "" {
+		if res.RunID != "" {
+			tagRunProject(db, res.RunID)
+		} else if _, gerr := db.GetRun(runID); gerr == nil {
+			tagRunProject(db, runID)
+		}
+	}
 	if exportCh != nil {
 		close(exportCh)
 		if exportErr := <-exportDone; exportErr != nil {

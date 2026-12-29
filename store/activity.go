@@ -27,12 +27,20 @@ type ActivityRow struct {
 // ponytail: one offset for the whole window — a run within an hour of a
 // DST switch can land on the neighbouring day. Upgrade: per-day bounds.
 func (d *DB) Activity(since time.Time, offset time.Duration) ([]ActivityRow, error) {
+	return d.ActivityByProject(since, offset, "")
+}
+
+// ActivityByProject is Activity scoped by projectID ("" = all projects,
+// UnassignedProjectID = runs with empty project_id, otherwise exact match).
+func (d *DB) ActivityByProject(since time.Time, offset time.Duration, projectID string) ([]ActivityRow, error) {
 	mod := fmt.Sprintf("%+d minutes", int(offset/time.Minute))
+	clause, pArgs := projectFilter("project_id", projectID)
+	args := append([]any{mod, since.UTC().Format(time.RFC3339)}, pArgs...)
 	rows, err := d.db.Query(`SELECT date(started_at, ?) AS day, command, status, COUNT(*),
 		SUM(pages_ok), SUM(pages_err), SUM(prompt_tokens), SUM(completion_tokens), SUM(usd_estimate)
-		FROM run_history WHERE started_at >= ? AND command != 'watch'
+		FROM run_history WHERE started_at >= ? AND command != 'watch'`+clause+`
 		GROUP BY day, command, status ORDER BY day, command, status`,
-		mod, since.UTC().Format(time.RFC3339))
+		args...)
 	if err != nil {
 		return nil, fmt.Errorf("store: activity: %w", err)
 	}
@@ -68,9 +76,31 @@ type ProviderSpend struct {
 // filter is a string compare on idx_llm_calls_ts — the desktop budget gate
 // runs this before every metered call (D7).
 func (d *DB) SpendByProvider(since time.Time) ([]ProviderSpend, error) {
-	rows, err := d.db.Query(`SELECT provider, COUNT(*), SUM(prompt_tokens), SUM(completion_tokens), SUM(usd_estimate)
-		FROM llm_calls WHERE ts >= ? GROUP BY provider ORDER BY 5 DESC, provider`,
-		since.UTC().Format(time.RFC3339))
+	return d.SpendByProviderByProject(since, "")
+}
+
+// SpendByProviderByProject is SpendByProvider scoped by projectID ("" = all
+// projects without joining run_history; UnassignedProjectID = runs with empty
+// project_id; otherwise exact project_id match via JOIN run_history).
+func (d *DB) SpendByProviderByProject(since time.Time, projectID string) ([]ProviderSpend, error) {
+	sinceStr := since.UTC().Format(time.RFC3339)
+	var (
+		q    string
+		args []any
+	)
+	if projectID == "" {
+		q = `SELECT provider, COUNT(*), SUM(prompt_tokens), SUM(completion_tokens), SUM(usd_estimate)
+			FROM llm_calls WHERE ts >= ? GROUP BY provider ORDER BY 5 DESC, provider`
+		args = []any{sinceStr}
+	} else {
+		clause, pArgs := projectFilter("r.project_id", projectID)
+		q = `SELECT c.provider, COUNT(*), SUM(c.prompt_tokens), SUM(c.completion_tokens), SUM(c.usd_estimate)
+			FROM llm_calls c
+			JOIN run_history r ON r.run_id = c.run_id
+			WHERE c.ts >= ?` + clause + ` GROUP BY c.provider ORDER BY 5 DESC, c.provider`
+		args = append([]any{sinceStr}, pArgs...)
+	}
+	rows, err := d.db.Query(q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("store: spend by provider: %w", err)
 	}

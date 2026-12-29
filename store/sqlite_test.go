@@ -969,6 +969,8 @@ func TestOpen_AdditiveTablesOnly(t *testing.T) {
 		// F-21 additive webhook queue table + index
 		"index:idx_webhook_due",
 		"table:webhook_deliveries",
+		// F-45 additive run_history.project_id index
+		"index:idx_run_history_project",
 		// F-42a additive tables (archive_docs + archive_fts + FTS5 shadow tables)
 		"index:idx_archive_kind_url",
 		"index:idx_archive_run",
