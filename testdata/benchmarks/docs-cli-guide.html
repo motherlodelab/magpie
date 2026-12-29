@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>CLI Reference Guide — Cobalt Sync</title>
+  <style>.sidebar-toc { width: 220px; } .breadcrumbs { font-size: 12px; }</style>
+  <script>window.__TOC__ = ["install", "sync", "verify", "exit-codes"];</script>
+</head>
+<body>
+  <header><nav class="breadcrumbs"><a href="/">Home</a> &gt; <a href="/manual">Manual</a> &gt; CLI Guide</nav></header>
+  <aside class="sidebar-toc">
+    <h4>On This Page</h4>
+    <ul><li>Installation</li><li>Running Sync</li><li>Exit Codes</li><li>Troubleshooting</li></ul>
+  </aside>
+  <main>
+    <article>
+      <h1>Cobalt Sync CLI Reference Guide</h1>
+      <p>The cobalt-sync binary mirrors SQLite snapshots and Parquet shards to object storage with content-addressed chunk deduplication. It runs as a single static executable with zero runtime dependencies.</p>
+      <h2>Quick Start</h2>
+      <pre><code>cobalt-sync push --source ./data/ledger.db --bucket s3://archive-eu/ledger --zstd-level 6</code></pre>
+      <p>By default, incremental snapshots upload only 4 MiB chunks whose BLAKE3 digest is absent from the remote manifest. Add the <code>--verify</code> flag to re-read manifests before marking a generation healthy.</p>
+      <h2>Common Flags</h2>
+      <ul>
+        <li><code>--concurrency</code>: maximum parallel chunk uploads (default 8, hard cap 32).</li>
+        <li><code>--bandwidth-limit</code>: cap outbound throughput in megabytes per second for shared links.</li>
+        <li><code>--dry-run</code>: compute the diff plan and print byte totals without writing remote objects.</li>
+      </ul>
+      <h2>Exit Codes</h2>
+      <p>Exit code 0 indicates a clean verified snapshot. Exit code 2 reports invalid flags or missing config files, while exit code 4 signals transient network exhaustion after exponential backoff.</p>
+    </article>
+  </main>
+  <footer><p>Cobalt Labs © 2026 · Edit this page · License · Security</p></footer>
+</body>
+</html>

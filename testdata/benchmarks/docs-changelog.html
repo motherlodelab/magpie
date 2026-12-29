@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Release Notes v3.4 — RelayMQ Documentation</title>
+  <style>.header-bar { background: #222; color: #fff; padding: 10px; }</style>
+  <script>window.__RELEASE__ = { version: "3.4.0", channel: "stable" };</script>
+</head>
+<body>
+  <header class="header-bar"><nav><a href="/">RelayMQ</a> | <a href="/docs">Docs</a> | <a href="/releases">Releases</a> | <a href="/downloads">Downloads</a></nav></header>
+  <main>
+    <article>
+      <h1>RelayMQ v3.4 Release Notes and Migration Guide</h1>
+      <p>RelayMQ 3.4 introduces deterministic partition rebalancing, reduced memory overhead for idle consumer groups, and strict TLS 1.3 cipher enforcement across inter-broker links.</p>
+      <h2>Highlights in v3.4.0</h2>
+      <ul>
+        <li>Incremental cooperative rebalance cuts consumer pause times from 4.5 seconds to under 180 milliseconds on 64-partition topics.</li>
+        <li>Segment compaction now streams through a fixed 32 MiB ring buffer instead of loading entire log indexes into heap memory.</li>
+        <li>Prometheus metrics export per-topic dead-letter depth via <code>relaymq_dlq_messages_total</code>.</li>
+      </ul>
+      <h2>Breaking Changes</h2>
+      <p>Support for deprecated TLS 1.1 clients has been removed. Operators upgrading from v3.2 must set <code>broker.tls.min_version = "1.3"</code> in <code>relaymq.toml</code> prior to rolling restarts.</p>
+      <h2>Upgrade Procedure</h2>
+      <p>Drain one broker at a time using <code>relayctl drain --node broker-01</code>, confirm zero under-replicated partitions, upgrade the binary, and rejoin the quorum.</p>
+    </article>
+  </main>
+  <footer><p>RelayMQ Open Source Project · Apache-2.0 · Security Advisories · Archives</p></footer>
+</body>
+</html>

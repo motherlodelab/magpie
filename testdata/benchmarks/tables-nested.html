@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Storage Engine Comparison — BenchLab Report</title>
+  <style>.header, .footer { background: #fafafa; padding: 10px; }</style>
+</head>
+<body>
+  <header class="header"><nav><a href="/">BenchLab</a> | <a href="/reports">Reports</a> | <a href="/datasets">Datasets</a></nav></header>
+  <main>
+    <article>
+      <h1>Embedded Storage Engine Benchmark Comparison</h1>
+      <p>We evaluated two embedded key-value engines on NVMe SSD hardware using 10 million 1 KiB records under mixed point-lookup and range-scan workloads.</p>
+      <table>
+        <caption>Primary Engine Summary</caption>
+        <thead>
+          <tr><th>Engine</th><th>Architecture</th><th>Latency Breakdown</th><th>Write Amp</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>BTreeLite</td>
+            <td>Copy-on-write B+Tree</td>
+            <td>
+              Point reads stay predictable under heavy compaction.
+              <table>
+                <caption>BTreeLite Percentiles</caption>
+                <thead><tr><th>Percentile</th><th>Latency</th></tr></thead>
+                <tbody>
+                  <tr><td>p50</td><td>0.42 ms</td></tr>
+                  <tr><td>p99</td><td>1.85 ms</td></tr>
+                </tbody>
+              </table>
+            </td>
+            <td>2.8x</td>
+          </tr>
+          <tr>
+            <td>LogMergeDB</td>
+            <td>Leveled LSM-Tree</td>
+            <td>High sequential ingest throughput with background L0 merges.</td>
+            <td>1.4x</td>
+          </tr>
+        </tbody>
+      </table>
+      <p>Both engines sustained zero data loss across simulated power-cut recovery tests using fsync barriers.</p>
+    </article>
+  </main>
+  <footer class="footer"><p>BenchLab Publishing · Methodology · Reproducibility · Archive</p></footer>
+</body>
+</html>

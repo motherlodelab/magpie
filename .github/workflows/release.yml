@@ -30,8 +30,42 @@ jobs:
       - run: go mod download all
       - run: go test ./...
 
-  release:
+  benchmark:
     needs: test
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Run benchmark corpus and microbenchmarks
+        run: |
+          is_snapshot="false"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.snapshot }}" = "true" ]; then
+            is_snapshot="true"
+          fi
+          if [ "$is_snapshot" = "true" ] || [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            TAG="snapshot"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          export MAGPIE_BENCH_TAG="${TAG}"
+          export MAGPIE_BENCH_COMMIT="${GITHUB_SHA}"
+          go test ./benchmarks/ -v -run TestCorpus -write-results="benchmarks-${TAG}.json"
+          go test ./benchmarks/ -bench BenchmarkClean -benchmem -run ^$
+      - name: Upload benchmark report artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmarks-report
+          path: benchmarks-*.json
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    needs: [test, benchmark]
     permissions:
       contents: write
       id-token: write
@@ -55,6 +89,18 @@ jobs:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
           GORELEASER_CURRENT_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+      - name: Download benchmark report artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: benchmarks-report
+          path: dist/benchmarks
+      - name: Attach benchmark report to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') && !(github.event_name == 'workflow_dispatch' && inputs.snapshot)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          gh release upload "${TAG}" "dist/benchmarks/benchmarks-${TAG}.json" --clobber
       - name: Upload deb & checksums for smoke test
         uses: actions/upload-artifact@v4
         with:
