@@ -24,19 +24,26 @@ import (
 	"github.com/motherlodelab/magpie/store"
 )
 
+var (
+	proxyPoolMu    sync.Mutex
+	proxyPoolOwner atomic.Uint64
+)
+
 // Client owns a magpie SQLite store, resolved configuration, and any compiled
 // WASM transform plugins. A Client is safe for concurrent use by multiple
 // goroutines; call [Client.Close] when done.
 type Client struct {
-	cfg             config.Config
-	db              *store.DB
-	wasmChain       *wasm.Chain
-	extractor       extract.Extractor
-	tempDB          bool
-	tempDir         string
-	proxyConfigured bool
+	cfg          config.Config
+	db           *store.DB
+	wasmChain    *wasm.Chain
+	extractor    extract.Extractor
+	tempDB       bool
+	tempDir      string
+	setProxyPool bool
+	proxyPoolGen uint64
 
-	closed    atomic.Bool
+	opMu      sync.RWMutex
+	closed    bool
 	closeOnce sync.Once
 	closeErr  error
 }
@@ -81,7 +88,8 @@ func New(opts ...ClientOption) (*Client, error) {
 		cfg.WASMTransforms = append(slices.Clone(cfg.WASMTransforms), o.wasmPaths...)
 	}
 
-	var proxyConfigured bool
+	var setProxyPool bool
+	var proxyPoolGen uint64
 	if o.proxyFile != "" {
 		if _, err := fetch.ValidateProxyEnv(o.proxyFile, "", ""); err != nil {
 			return nil, fmt.Errorf("magpie: proxy file %s: %w", o.proxyFile, err)
@@ -90,15 +98,25 @@ func New(opts ...ClientOption) (*Client, error) {
 		if err != nil {
 			return nil, fmt.Errorf("magpie: read proxy file %s: %w", o.proxyFile, err)
 		}
-		if err := fetch.ConfigureProxyPool(strings.Split(string(raw), "\n"), ""); err != nil {
+		proxyPoolMu.Lock()
+		err = fetch.ConfigureProxyPool(strings.Split(string(raw), "\n"), "")
+		if err == nil {
+			setProxyPool = true
+			proxyPoolGen = proxyPoolOwner.Add(1)
+		}
+		proxyPoolMu.Unlock()
+		if err != nil {
 			return nil, fmt.Errorf("magpie: proxy file %s: %w", o.proxyFile, err)
 		}
-		proxyConfigured = true
 	}
 
 	cleanupProxy := func() {
-		if proxyConfigured {
-			_ = fetch.ConfigureProxyPool(nil, "") //nolint:errcheck // startup rollback
+		if setProxyPool {
+			proxyPoolMu.Lock()
+			if proxyPoolOwner.Load() == proxyPoolGen {
+				_ = fetch.ConfigureProxyPool(nil, "") //nolint:errcheck // startup rollback
+			}
+			proxyPoolMu.Unlock()
 		}
 	}
 
@@ -143,25 +161,29 @@ func New(opts ...ClientOption) (*Client, error) {
 	}
 
 	return &Client{
-		cfg:             cfg,
-		db:              db,
-		wasmChain:       wasmChain,
-		extractor:       o.extractor,
-		tempDB:          o.tempDB,
-		tempDir:         tempDir,
-		proxyConfigured: proxyConfigured,
+		cfg:          cfg,
+		db:           db,
+		wasmChain:    wasmChain,
+		extractor:    o.extractor,
+		tempDB:       o.tempDB,
+		tempDir:      tempDir,
+		setProxyPool: setProxyPool,
+		proxyPoolGen: proxyPoolGen,
 	}, nil
 }
 
 // Close releases the underlying SQLite store, any compiled WASM transform
-// runners, any proxy pool installed via [WithProxyFile], and any temporary
-// directory created by [WithTempDB]. Close is safe to call more than once.
+// runners, any proxy pool installed via [WithProxyFile] (if still owned by
+// this Client), and any temporary directory created by [WithTempDB]. Close
+// waits for in-flight operations to finish and is safe to call more than once.
 func (c *Client) Close() error {
 	if c == nil {
 		return nil
 	}
 	c.closeOnce.Do(func() {
-		c.closed.Store(true)
+		c.opMu.Lock()
+		defer c.opMu.Unlock()
+		c.closed = true
 		var errs []error
 		if c.wasmChain != nil {
 			if err := c.wasmChain.Close(context.Background()); err != nil {
@@ -173,10 +195,14 @@ func (c *Client) Close() error {
 				errs = append(errs, err)
 			}
 		}
-		if c.proxyConfigured {
-			if err := fetch.ConfigureProxyPool(nil, ""); err != nil {
-				errs = append(errs, err)
+		if c.setProxyPool {
+			proxyPoolMu.Lock()
+			if proxyPoolOwner.Load() == c.proxyPoolGen {
+				if err := fetch.ConfigureProxyPool(nil, ""); err != nil {
+					errs = append(errs, err)
+				}
 			}
+			proxyPoolMu.Unlock()
 		}
 		if c.tempDir != "" {
 			if err := os.RemoveAll(c.tempDir); err != nil {
@@ -190,17 +216,21 @@ func (c *Client) Close() error {
 
 // Scrape fetches, cleans, and optionally extracts structured data from rawURL.
 func (c *Client) Scrape(ctx context.Context, rawURL string, opts ...ScrapeOption) (scrape.Result, error) {
-	if c.closed.Load() {
+	c.opMu.RLock()
+	if c.closed {
+		c.opMu.RUnlock()
 		return scrape.Result{}, ErrClosed
 	}
+	defer c.opMu.RUnlock()
+
 	o := scrape.Options{
-		Render:         c.cfg.Render,
-		Provider:       c.cfg.ExtractProvider,
-		Model:          c.cfg.Model,
-		MaxCost:        c.cfg.MaxCost,
-		UseCache:       !c.cfg.NoCache,
-		OllamaHost:     c.cfg.OllamaHost,
-		WASMTransforms: slices.Clone(c.cfg.WASMTransforms),
+		Render:     c.cfg.Render,
+		Provider:   c.cfg.ExtractProvider,
+		Model:      c.cfg.Model,
+		MaxCost:    c.cfg.MaxCost,
+		UseCache:   !c.cfg.NoCache,
+		OllamaHost: c.cfg.OllamaHost,
+		WASMChain:  c.wasmChain,
 	}
 	for _, fn := range opts {
 		if fn != nil {
@@ -215,19 +245,23 @@ func (c *Client) Scrape(ctx context.Context, rawURL string, opts ...ScrapeOption
 // zero-LLM corpus mode; pass [WithOnRecord] or [WithCrawlOut] to consume
 // emitted records.
 func (c *Client) Crawl(ctx context.Context, seedURL string, opts ...CrawlOption) (crawl.Result, error) {
-	if c.closed.Load() {
+	c.opMu.RLock()
+	if c.closed {
+		c.opMu.RUnlock()
 		return crawl.Result{}, ErrClosed
 	}
+	defer c.opMu.RUnlock()
+
 	co := crawlOptions{
 		opts: crawl.Options{
-			SeedURL:        seedURL,
-			SameHost:       true,
-			Render:         c.cfg.Render,
-			Provider:       c.cfg.ExtractProvider,
-			Model:          c.cfg.Model,
-			MaxCost:        c.cfg.MaxCost,
-			DB:             c.db,
-			WASMTransforms: slices.Clone(c.cfg.WASMTransforms),
+			SeedURL:   seedURL,
+			SameHost:  true,
+			Render:    c.cfg.Render,
+			Provider:  c.cfg.ExtractProvider,
+			Model:     c.cfg.Model,
+			MaxCost:   c.cfg.MaxCost,
+			DB:        c.db,
+			WASMChain: c.wasmChain,
 		},
 	}
 	for _, fn := range opts {
@@ -280,9 +314,12 @@ func (c *Client) Crawl(ctx context.Context, seedURL string, opts ...CrawlOption)
 // Extract runs structured schema extraction over inline HTML or markdown
 // content without making any network fetch, mirroring POST /api/v1/extract.
 func (c *Client) Extract(ctx context.Context, content string, schema *extract.Schema, opts ...ExtractOption) (extract.ExtractResult, error) {
-	if c.closed.Load() {
+	c.opMu.RLock()
+	if c.closed {
+		c.opMu.RUnlock()
 		return extract.ExtractResult{}, ErrClosed
 	}
+	defer c.opMu.RUnlock()
 	if schema == nil {
 		return extract.ExtractResult{}, fmt.Errorf("magpie: extract: nil schema")
 	}
@@ -408,16 +445,20 @@ func (c *Client) Extract(ctx context.Context, content string, schema *extract.Sc
 // in input order. Per-URL failures are captured on the corresponding item's
 // Error field rather than aborting the entire batch.
 func (c *Client) Batch(ctx context.Context, urls []string, opts ...BatchOption) ([]scrape.BatchItem, error) {
-	if c.closed.Load() {
+	c.opMu.RLock()
+	if c.closed {
+		c.opMu.RUnlock()
 		return nil, ErrClosed
 	}
+	defer c.opMu.RUnlock()
+
 	bo := scrape.BatchOptions{
-		Concurrency:    scrape.DefaultBatchConcurrency,
-		Render:         c.cfg.Render,
-		Provider:       c.cfg.ExtractProvider,
-		Model:          c.cfg.Model,
-		MaxCost:        c.cfg.MaxCost,
-		WASMTransforms: slices.Clone(c.cfg.WASMTransforms),
+		Concurrency: scrape.DefaultBatchConcurrency,
+		Render:      c.cfg.Render,
+		Provider:    c.cfg.ExtractProvider,
+		Model:       c.cfg.Model,
+		MaxCost:     c.cfg.MaxCost,
+		WASMChain:   c.wasmChain,
 	}
 	for _, fn := range opts {
 		if fn != nil {
@@ -430,9 +471,12 @@ func (c *Client) Batch(ctx context.Context, urls []string, opts ...BatchOption) 
 // Map discovers sitemap-listed URLs for seedURL's origin (via robots.txt
 // Sitemap directives or /sitemap.xml) with zero LLM calls.
 func (c *Client) Map(ctx context.Context, seedURL string, opts ...MapOption) ([]string, error) {
-	if c.closed.Load() {
+	c.opMu.RLock()
+	if c.closed {
+		c.opMu.RUnlock()
 		return nil, ErrClosed
 	}
+	defer c.opMu.RUnlock()
 	u, err := url.Parse(seedURL)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, fmt.Errorf("magpie: map: seed URL must be an http(s) URL, got %q", seedURL)

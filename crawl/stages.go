@@ -332,6 +332,7 @@ func (c *crawlContext) extractPage(ctx context.Context, cl core.Cleaned) (core.P
 		if len(nulls) == 0 {
 			c.recordCacheHit(finalURL, domain)
 		} else {
+			c.recordCacheMiss()
 			// Per-page LLM fill: the LLM's items array REPLACES the page's
 			// items (degraded but complete) and is retained under the list rule.
 			res, err := c.extractOne(ctx, md, cl.Sidecar, "extract", "")
@@ -388,6 +389,7 @@ func (c *crawlContext) extractPage(ctx context.Context, cl core.Cleaned) (core.P
 		if len(nulls) == 0 {
 			c.recordCacheHit(finalURL, domain)
 		} else {
+			c.recordCacheMiss()
 			res, err := c.extractOne(ctx, md, cl.Sidecar, "extract", "")
 			if err != nil {
 				if errors.Is(err, ErrCostCeiling) {
@@ -416,6 +418,7 @@ func (c *crawlContext) extractPage(ctx context.Context, cl core.Cleaned) (core.P
 	}
 
 	// Cold domain: direct LLM (Purpose synth) + retain + synthesize at N.
+	c.recordCacheMiss()
 	res, err := c.extractOne(ctx, cl.Page.Markdown, cl.Sidecar, "synth", "")
 	if err != nil {
 		if errors.Is(err, ErrCostCeiling) {

@@ -13,6 +13,7 @@ type StatsSummary struct {
 	PagesOK       int             `json:"pages_ok"`
 	PagesErr      int             `json:"pages_err"`
 	CacheHits     int             `json:"cache_hits"`
+	CacheMisses   int             `json:"cache_misses"`
 	CacheHeals    int             `json:"cache_heals"`
 	Challenges    int             `json:"challenges"`
 	CacheHitRatio float64         `json:"cache_hit_ratio"`
@@ -39,6 +40,25 @@ func (d *DB) IncrementRunCounters(runID string, hits, heals, challenges int) err
 	return nil
 }
 
+// IncrementCacheMisses atomically adds a non-negative selector cache miss
+// count onto a run_history row.
+func (d *DB) IncrementCacheMisses(runID string, misses int) error {
+	if misses < 0 {
+		return fmt.Errorf("store: increment cache misses: negative delta (%d)", misses)
+	}
+	if runID == "" || misses == 0 {
+		return nil
+	}
+	_, err := d.db.Exec(
+		`UPDATE run_history SET cache_misses=cache_misses+? WHERE run_id=?`,
+		misses, runID,
+	)
+	if err != nil {
+		return fmt.Errorf("store: increment cache misses: %w", err)
+	}
+	return nil
+}
+
 // StatsSummary sums runs and LLM spend at or after since (zero = all time).
 // Watch checks are excluded (QA ST8), matching Activity and ListRuns.
 func (d *DB) StatsSummary(since time.Time) (StatsSummary, error) {
@@ -60,15 +80,17 @@ func (d *DB) StatsSummaryByProject(since time.Time, projectID string) (StatsSumm
 		COALESCE(SUM(pages_ok), 0),
 		COALESCE(SUM(pages_err), 0),
 		COALESCE(SUM(cache_hits), 0),
+		COALESCE(SUM(cache_misses), 0),
 		COALESCE(SUM(cache_heals), 0),
 		COALESCE(SUM(challenges), 0),
 		COALESCE(SUM(usd_estimate), 0)
 		FROM run_history
-		WHERE command != 'watch' AND started_at >= ?`+clause, args...).Scan(
+		WHERE command != 'watch' AND status != 'forgotten' AND started_at >= ?`+clause, args...).Scan(
 		&out.Runs,
 		&out.PagesOK,
 		&out.PagesErr,
 		&out.CacheHits,
+		&out.CacheMisses,
 		&out.CacheHeals,
 		&out.Challenges,
 		&out.USDTotal,

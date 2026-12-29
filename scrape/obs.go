@@ -100,6 +100,14 @@ func recordScrapeCacheHit(db *store.DB, runID, finalURL, domain string) {
 	})
 }
 
+func recordScrapeCacheMiss(db *store.DB, runID string) {
+	if db != nil && runID != "" {
+		if cerr := db.IncrementCacheMisses(runID, 1); cerr != nil {
+			fmt.Fprintf(os.Stderr, "warning: increment cache misses: %v\n", cerr)
+		}
+	}
+}
+
 func recordScrapeChallenge(db *store.DB, runID, rawURL, domain, status, vendor string, ms int64, hasMS bool) {
 	if db != nil && runID != "" {
 		if cerr := db.IncrementRunCounters(runID, 0, 0, 1); cerr != nil {

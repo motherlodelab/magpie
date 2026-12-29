@@ -72,13 +72,13 @@ func parseSince(raw string, now time.Time) (time.Time, error) {
 	}
 	if strings.HasSuffix(s, "d") && len(s) > 1 {
 		days, err := strconv.Atoi(s[:len(s)-1])
-		if err != nil || days < 0 {
+		if err != nil || days < 0 || days > 36500 {
 			return time.Time{}, fail(2, "stats: invalid --since %q (use e.g. 30d, 24h, all, or YYYY-MM-DD)", raw)
 		}
 		if days == 0 {
 			return time.Time{}, nil
 		}
-		return now.Add(-time.Duration(days) * 24 * time.Hour), nil
+		return now.AddDate(0, 0, -days), nil
 	}
 	if d, err := time.ParseDuration(s); err == nil {
 		if d < 0 {

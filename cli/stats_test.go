@@ -32,6 +32,9 @@ func TestStatsCmd_JSONMatchesDB(t *testing.T) {
 	if err := db.BeginRun("r-recent-1", "crawl"); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.SetRunProject("r-recent-1", "alpha"); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.IncrementRunCounters("r-recent-1", 6, 1, 2); err != nil {
 		t.Fatal(err)
 	}
@@ -45,6 +48,9 @@ func TestStatsCmd_JSONMatchesDB(t *testing.T) {
 	}
 
 	if err := db.BeginRun("r-recent-2", "scrape"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetRunProject("r-recent-2", "beta"); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.IncrementRunCounters("r-recent-2", 2, 0, 1); err != nil {
@@ -136,29 +142,55 @@ func TestStatsCmd_JSONMatchesDB(t *testing.T) {
 		}
 	}
 
-	// --project flag is accepted cleanly.
-	resetGlobals()
-	rootProj := rootCmd()
-	rootProj.SetArgs([]string{"stats", "--since", "7d", "--project", "demo", "--json"})
-	var projErr error
-	captureOutput(t, func() {
-		_, projErr = executeFor(rootProj)
-	})
-	if projErr != nil {
-		t.Fatalf("magpie stats --project demo failed: %v", projErr)
+	// --project filters runs, pages, and spend accurately per project.
+	runStatsJSON := func(args ...string) store.StatsSummary {
+		t.Helper()
+		resetGlobals()
+		rootP := rootCmd()
+		rootP.SetArgs(args)
+		var perr error
+		pout, perrOut := captureOutput(t, func() {
+			_, perr = executeFor(rootP)
+		})
+		if perr != nil {
+			t.Fatalf("magpie %v failed: %v (stderr=%q)", args, perr, perrOut)
+		}
+		var s store.StatsSummary
+		if err := json.Unmarshal([]byte(pout), &s); err != nil {
+			t.Fatalf("magpie %v invalid JSON: %v\nstdout=%q", args, err, pout)
+		}
+		return s
 	}
 
-	// Invalid --since fails with exit code 2.
-	resetGlobals()
-	rootBad := rootCmd()
-	rootBad.SetArgs([]string{"stats", "--since", "not-a-window"})
-	var badCode int
-	var badErr error
-	captureOutput(t, func() {
-		badCode, badErr = executeFor(rootBad)
-	})
-	if badCode != 2 || badErr == nil {
-		t.Errorf("invalid --since exit code = %d (err=%v), want 2", badCode, badErr)
+	alphaStats := runStatsJSON("stats", "--since", "7d", "--project", "alpha", "--json")
+	if alphaStats.Runs != 1 || alphaStats.PagesOK != 8 || alphaStats.PagesErr != 2 || alphaStats.CacheHits != 6 || alphaStats.USDTotal != 0.12 {
+		t.Errorf("--project alpha = %+v, want Runs=1 PagesOK=8 PagesErr=2 CacheHits=6 USD=0.12", alphaStats)
+	}
+	if len(alphaStats.ByProvider) != 1 || alphaStats.ByProvider[0].Provider != "openai" {
+		t.Errorf("--project alpha ByProvider = %+v, want [openai]", alphaStats.ByProvider)
+	}
+
+	betaStats := runStatsJSON("stats", "--since", "7d", "--project", "beta", "--json")
+	if betaStats.Runs != 1 || betaStats.PagesOK != 2 || betaStats.PagesErr != 0 || betaStats.CacheHits != 2 || betaStats.USDTotal != 0.30 {
+		t.Errorf("--project beta = %+v, want Runs=1 PagesOK=2 PagesErr=0 CacheHits=2 USD=0.30", betaStats)
+	}
+	if len(betaStats.ByProvider) != 1 || betaStats.ByProvider[0].Provider != "anthropic" {
+		t.Errorf("--project beta ByProvider = %+v, want [anthropic]", betaStats.ByProvider)
+	}
+
+	// Invalid --since (including overflow > 36500d) fails with exit code 2.
+	for _, badWindow := range []string{"not-a-window", "99999d"} {
+		resetGlobals()
+		rootBad := rootCmd()
+		rootBad.SetArgs([]string{"stats", "--since", badWindow})
+		var badCode int
+		var badErr error
+		captureOutput(t, func() {
+			badCode, badErr = executeFor(rootBad)
+		})
+		if badCode != 2 || badErr == nil {
+			t.Errorf("invalid --since %q exit code = %d (err=%v), want 2", badWindow, badCode, badErr)
+		}
 	}
 }
 
@@ -229,8 +261,8 @@ func TestLogFormat_JSONAndTextIdentity(t *testing.T) {
 		if err := json.Unmarshal([]byte(ln), &rec); err != nil {
 			t.Fatalf("stderr line %d not valid JSON: %v (%q)", i, err, ln)
 		}
-		if _, ok := rec["time"]; !ok {
-			t.Errorf("line %d missing time: %v", i, rec)
+		if _, ok := rec["ts"]; !ok {
+			t.Errorf("line %d missing ts: %v", i, rec)
 		}
 		if _, ok := rec["level"]; !ok {
 			t.Errorf("line %d missing level: %v", i, rec)

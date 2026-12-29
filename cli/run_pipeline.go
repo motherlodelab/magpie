@@ -2,11 +2,9 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -385,6 +383,7 @@ func execPipelineExtract(ctx context.Context, deps scrape.Deps, cfg config.Confi
 			if err != nil {
 				return keyHint(err, provider)
 			}
+			tagRunProject(deps.DB, res.RunID)
 			u := res.FinalURL
 			if u == "" {
 				u = rawURL
@@ -412,6 +411,7 @@ func execPipelineExtract(ctx context.Context, deps scrape.Deps, cfg config.Confi
 		if err != nil {
 			return keyHint(err, provider)
 		}
+		tagRunProject(deps.DB, res.RunID)
 		u := res.FinalURL
 		if u == "" {
 			u = rawURL
@@ -475,75 +475,26 @@ func execPipelineExtract(ctx context.Context, deps scrape.Deps, cfg config.Confi
 
 func execPipelineTransform(ctx context.Context, st recipe.PipelineStep, state *pipelineState) error {
 	paths, _ := cfgStringSlice(st.Config, "wasm")
-	for _, p := range paths {
-		next, err := runPipelineWASM(ctx, st.ID, p, state.records)
-		if err != nil {
-			return err
-		}
-		state.records = next
+	if len(paths) == 0 {
+		return nil
 	}
-	return nil
-}
-
-func runPipelineWASM(ctx context.Context, stepID, path string, records []map[string]any) ([]map[string]any, error) {
-	wasmBytes, err := os.ReadFile(path)
+	chain, err := wasm.LoadChain(ctx, paths, wasm.Options{})
 	if err != nil {
-		return nil, fmt.Errorf("pipeline: step %q: read wasm %s: %w", stepID, path, err)
+		return fmt.Errorf("pipeline: step %q: %w", st.ID, err)
 	}
-	runner, err := wasm.NewRunner(ctx, wasmBytes)
-	if err != nil {
-		return nil, fmt.Errorf("pipeline: step %q: load wasm %s: %w", stepID, path, err)
-	}
-	defer func() { _ = runner.Close(ctx) }() //nolint:errcheck // teardown after transform
+	defer func() { _ = chain.Close(context.WithoutCancel(ctx)) }() //nolint:errcheck // teardown after transform
 
-	nextRecords := make([]map[string]any, 0, len(records))
-	for i, rec := range records {
-		in, err := json.Marshal(rec)
+	nextRecords := make([]map[string]any, 0, len(state.records))
+	for i, rec := range state.records {
+		out, keep, err := chain.TransformRecord(ctx, rec)
 		if err != nil {
-			return nil, fmt.Errorf("pipeline: step %q: marshal record %d: %w", stepID, i, err)
+			return fmt.Errorf("pipeline: step %q: record %d: %w", st.ID, i, err)
 		}
-		out, err := runner.Transform(ctx, in)
-		if err != nil {
-			return nil, fmt.Errorf("pipeline: step %q: wasm %s record %d: %w", stepID, path, i, err)
-		}
-		trimmed := strings.TrimSpace(string(out))
-		if trimmed == "" || trimmed == "null" {
+		if !keep {
 			continue
 		}
-		var next map[string]any
-		if err := json.Unmarshal(out, &next); err != nil {
-			return nil, fmt.Errorf("pipeline: step %q: wasm %s output record %d: %w", stepID, path, i, err)
-		}
-		nextRecords = append(nextRecords, next)
+		nextRecords = append(nextRecords, out)
 	}
-	return nextRecords, nil
-}
-
-func compilePipelineGlob(g string) (*regexp.Regexp, error) {
-	if len(g) > 1024 {
-		return nil, fmt.Errorf("glob exceeds 1024 chars: %q", g)
-	}
-	if strings.Count(g, "**") > 4 {
-		return nil, fmt.Errorf("glob %q: at most 4 **", g)
-	}
-	var b strings.Builder
-	b.WriteString("^")
-	for i := 0; i < len(g); {
-		switch {
-		case strings.HasPrefix(g[i:], "**"):
-			b.WriteString(".*")
-			i += 2
-		case g[i] == '*':
-			b.WriteString("[^/]*")
-			i++
-		case g[i] == '?':
-			b.WriteString("[^/]")
-			i++
-		default:
-			b.WriteString(regexp.QuoteMeta(string(g[i])))
-			i++
-		}
-	}
-	b.WriteString("$")
-	return regexp.Compile(b.String()) //nolint:wrapcheck // caller adds step/field context
+	state.records = nextRecords
+	return nil
 }

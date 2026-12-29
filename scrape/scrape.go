@@ -21,6 +21,7 @@ import (
 	"github.com/motherlodelab/magpie/crawl"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
+	"github.com/motherlodelab/magpie/plugin/wasm"
 	"github.com/motherlodelab/magpie/selector"
 	"github.com/motherlodelab/magpie/store"
 	"github.com/motherlodelab/magpie/vertical"
@@ -84,13 +85,13 @@ func runAs(ctx context.Context, d Deps, rawURL string, o Options, command string
 		ex, _ := vertical.Lookup(o.Vertical)
 		explicit = &ex
 	}
-	if o.wasmChain == nil && len(o.WASMTransforms) > 0 {
-		chain, werr := loadWASMChain(ctx, o.WASMTransforms)
+	if len(o.WASMTransforms) > 0 {
+		extra, werr := loadWASMChain(ctx, o.WASMTransforms)
 		if werr != nil {
 			return Result{}, werr
 		}
-		defer func() { _ = chain.Close(context.WithoutCancel(ctx)) }() //nolint:errcheck // teardown unactionable
-		o.wasmChain = chain
+		defer func() { _ = extra.Close(context.WithoutCancel(ctx)) }() //nolint:errcheck // teardown unactionable
+		o.WASMChain = wasm.JoinChains(o.WASMChain, extra)
 	}
 
 	runID, joined := o.RunID, o.RunID != ""
@@ -143,7 +144,7 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 		if rerr != nil {
 			return res, rerr
 		}
-		if werr := applyWASMTransforms(ctx, o.wasmChain, &res); werr != nil {
+		if werr := applyWASMTransforms(ctx, o.WASMChain, &res); werr != nil {
 			return res, werr
 		}
 		ok, er, status = 1, 0, "finished"
@@ -345,6 +346,7 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 				return finishResult(base, nil)
 			}
 		}
+		recordScrapeCacheMiss(d.DB, runID)
 	}
 
 	promptText := "Extract structured data.\n" + string(cleaned.StructuredData) + "\n" + cleaned.Markdown

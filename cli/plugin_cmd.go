@@ -273,70 +273,88 @@ func jsPluginScaffold(name string, apiVer uint32) map[string]string {
   "name": %q,
   "version": "0.1.0",
   "private": true,
-  "type": "module",
-  "main": "transform.js"
+  "scripts": {
+    "build": "asc assembly/index.ts --outFile %s.wasm --optimize --runtime stub"
+  },
+  "devDependencies": {
+    "assemblyscript": "^0.27.0"
+  }
 }
-`, name)
-	transformJS := fmt.Sprintf(`// Magpie WASM transform (single-i64 WASI reactor ABI).
-// Host module "magpie" imports:
-//   magpie_log(level: i32, ptr: i32, len: i32)
-//   magpie_get_input() -> i64          // (ptr << 32) | len
-//   magpie_set_output(ptr: i32, len: i32)
-//   magpie_config_get(kptr: i32, klen: i32) -> i64
+`, name, name)
+	indexTS := fmt.Sprintf(`// Magpie WASM transform (AssemblyScript — single-i64 host ABI).
 
-export function magpie_api_version() {
+@external("magpie", "magpie_log")
+declare function magpie_log(level: u32, ptr: u32, len: u32): void;
+
+@external("magpie", "magpie_get_input")
+declare function magpie_get_input(): u64;
+
+@external("magpie", "magpie_set_output")
+declare function magpie_set_output(ptr: u32, len: u32): void;
+
+@external("magpie", "magpie_config_get")
+declare function magpie_config_get(kptr: u32, klen: u32): u64;
+
+export function magpie_api_version(): u32 {
   return %d;
 }
 
-const heap = [];
-
-export function magpie_alloc(size) {
-  const buf = new Uint8Array(size);
-  heap.push(buf);
-  return buf.byteOffset;
+export function magpie_alloc(size: u32): u32 {
+  if (size == 0) {
+    return 0;
+  }
+  return <u32>heap.alloc(<usize>size);
 }
 
-export function transform(record) {
-  // Transform record object in place, or return null to drop the record.
-  return record;
-}
-
-export function run(host) {
-  const raw = host.magpie_get_input();
-  const rec = JSON.parse(raw);
-  const out = transform(rec);
-  host.magpie_set_output(out === null ? "null" : JSON.stringify(out));
+export function run(): i32 {
+  const packed: u64 = magpie_get_input();
+  const ptr: u32 = <u32>(packed >> 32);
+  const len: u32 = <u32>(packed & 0xffffffff);
+  if (ptr == 0 || len == 0) {
+    return 1;
+  }
+  // Transform the UTF-8 JSON bytes at [ptr, ptr+len) here, or pass the UTF-8
+  // bytes for "null" to magpie_set_output to drop the record.
+  magpie_set_output(ptr, len);
   return 0;
 }
 `, apiVer)
-	readme := fmt.Sprintf(`# %s (Magpie WASM Transform — JS/AssemblyScript)
+	readme := fmt.Sprintf(`# %s (Magpie WASM Transform — AssemblyScript)
 
-Implements the Magpie single-i64 WASI reactor ABI (`+"`magpie_api_version`"+` = %d).
+Implements the Magpie single-i64 host ABI (`+"`magpie_api_version`"+` = %d).
 
 ## Host ABI
 
-Import from module `+"`magpie`"+`:
-- `+"`magpie_log(level: i32, ptr: i32, len: i32)`"+`
-- `+"`magpie_get_input() -> i64`"+` (upper 32 bits = ptr, lower 32 bits = len)
-- `+"`magpie_set_output(ptr: i32, len: i32)`"+`
-- `+"`magpie_config_get(kptr: i32, klen: i32) -> i64`"+`
+Imports from module `+"`magpie`"+`:
+- `+"`magpie_log(level: u32, ptr: u32, len: u32)`"+`
+- `+"`magpie_get_input() -> u64`"+` (upper 32 bits = ptr, lower 32 bits = len)
+- `+"`magpie_set_output(ptr: u32, len: u32)`"+`
+- `+"`magpie_config_get(kptr: u32, klen: u32) -> u64`"+`
 
-Export:
-- `+"`magpie_api_version() -> i32`"+` (%d)
-- `+"`magpie_alloc(size: i32) -> i32`"+`
+Exports:
+- `+"`magpie_api_version() -> u32`"+` (%d)
+- `+"`magpie_alloc(size: u32) -> u32`"+`
 - `+"`run() -> i32`"+` (0 = ok; return JSON `+"`null`"+` via `+"`magpie_set_output`"+` to drop)
 
 ## Build
 
-Compile `+"`transform.js`"+` with your JS-to-WASI toolchain (e.g., AssemblyScript `+"`asc`"+` or QuickJS/Javy reactor wrapper) to `+"`%s.wasm`"+`, then run:
+Requires Node.js 18+ and AssemblyScript (`+"`asc`"+`):
 
 `+"```sh"+`
+npm install
+npm run build
+`+"```"+`
+
+## Run
+
+`+"```sh"+`
+magpie scrape https://example.com --schema product.yaml --wasm ./%s.wasm
 magpie crawl https://example.com --schema product.yaml --wasm ./%s.wasm
 `+"```"+`
 `, name, apiVer, apiVer, name, name)
 	return map[string]string{
-		"package.json": pkgJSON,
-		"transform.js": transformJS,
-		"README.md":    readme,
+		"package.json":      pkgJSON,
+		"assembly/index.ts": indexTS,
+		"README.md":         readme,
 	}
 }

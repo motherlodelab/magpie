@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,6 +18,10 @@ import (
 
 // PrometheusContentType is the Prometheus text exposition format 0.0.4 header.
 const PrometheusContentType = "text/plain; version=0.0.4; charset=utf-8"
+
+// maxRequestMetricKeys caps distinct {endpoint,status} pairs tracked in memory
+// as defense-in-depth against label cardinality exhaustion.
+const maxRequestMetricKeys = 512
 
 type reqMetricKey struct {
 	endpoint string
@@ -57,6 +62,9 @@ func (m *MetricsRegistry) RecordRequest(endpoint string, status int) {
 	}
 	k := reqMetricKey{endpoint: endpoint, status: strconv.Itoa(status)}
 	m.mu.Lock()
+	if _, exists := m.requests[k]; !exists && len(m.requests) >= maxRequestMetricKeys {
+		k.endpoint = "/_other"
+	}
 	m.requests[k]++
 	m.mu.Unlock()
 }
@@ -140,14 +148,19 @@ func (m *MetricsRegistry) Render() string {
 			pagesOK += uint64(max(sum.PagesOK, 0))
 			pagesErr += uint64(max(sum.PagesErr, 0))
 			cacheHit += uint64(max(sum.CacheHits, 0))
+			cacheMiss += uint64(max(sum.CacheMisses, 0))
 			cacheHeal += uint64(max(sum.CacheHeals, 0))
 			challenges += uint64(max(sum.Challenges, 0))
 			for _, ps := range sum.ByProvider {
 				usdMap[ps.Provider] += ps.USDEstimate
 			}
+		} else {
+			fmt.Fprintf(os.Stderr, "warning: metrics stats summary: %v\n", err)
 		}
 		if running, err := db.ListJobs(0, store.JobRunning); err == nil {
 			active += int64(len(running))
+		} else {
+			fmt.Fprintf(os.Stderr, "warning: metrics list jobs: %v\n", err)
 		}
 	}
 
@@ -285,8 +298,30 @@ func (s *statusRecorder) Unwrap() http.ResponseWriter {
 	return s.ResponseWriter
 }
 
+var knownStaticEndpoints = map[string]bool{
+	"/":                true,
+	"/mcp":             true,
+	"/healthz":         true,
+	"/metrics":         true,
+	"/openapi.json":    true,
+	"/api/v1/scrape":   true,
+	"/api/v1/batch":    true,
+	"/api/v1/map":      true,
+	"/api/v1/extract":  true,
+	"/api/v1/diff":     true,
+	"/api/v1/search":   true,
+	"/api/v1/probe":    true,
+	"/api/v1/crawl":    true,
+	"/api/v1/research": true,
+	"/v2/scrape":       true,
+	"/v2/crawl":        true,
+	"/v2/map":          true,
+	"/v2/search":       true,
+}
+
 // normalizeEndpoint returns a low-cardinality route label for r, preferring
-// Go 1.22's mux pattern when specific and falling back to normalized path segments.
+// Go 1.22's mux pattern when specific and collapsing any unrecognized path to
+// "/_other" to bound Prometheus label cardinality.
 func normalizeEndpoint(r *http.Request) string {
 	if pat := r.Pattern; pat != "" {
 		if _, p, ok := strings.Cut(pat, " "); ok {
@@ -297,24 +332,30 @@ func normalizeEndpoint(r *http.Request) string {
 		}
 	}
 	p := r.URL.Path
+	if p == "" {
+		p = "/"
+	}
+	if knownStaticEndpoints[p] {
+		return p
+	}
 	if strings.HasPrefix(p, "/api/v1/runs/") {
 		rest := strings.TrimPrefix(p, "/api/v1/runs/")
 		switch {
-		case strings.HasSuffix(rest, "/events"):
+		case strings.HasSuffix(rest, "/events") && len(rest) > len("/events") && !strings.Contains(strings.TrimSuffix(rest, "/events"), "/"):
 			return "/api/v1/runs/{id}/events"
-		case strings.HasSuffix(rest, "/records"):
+		case strings.HasSuffix(rest, "/records") && len(rest) > len("/records") && !strings.Contains(strings.TrimSuffix(rest, "/records"), "/"):
 			return "/api/v1/runs/{id}/records"
-		case rest != "":
+		case rest != "" && !strings.Contains(rest, "/"):
 			return "/api/v1/runs/{id}"
 		}
 	}
-	if strings.HasPrefix(p, "/v2/crawl/") && len(p) > len("/v2/crawl/") {
-		return "/v2/crawl/{id}"
+	if strings.HasPrefix(p, "/v2/crawl/") {
+		rest := strings.TrimPrefix(p, "/v2/crawl/")
+		if rest != "" && !strings.Contains(rest, "/") {
+			return "/v2/crawl/{id}"
+		}
 	}
-	if p == "" {
-		return "/"
-	}
-	return p
+	return "/_other"
 }
 
 var promLabelReplacer = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)

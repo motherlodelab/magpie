@@ -107,7 +107,9 @@ type Options struct {
 	// WASMTransforms lists ordered .wasm transform plugin paths applied to
 	// extracted records (JSON null drops the record).
 	WASMTransforms []string
-	wasmChain      *wasm.Chain
+	// WASMChain is an optional caller-owned precompiled WASM chain applied
+	// before any per-call WASMTransforms paths. Run does not close WASMChain.
+	WASMChain *wasm.Chain
 }
 
 // Result is one scraped page.

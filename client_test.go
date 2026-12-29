@@ -622,3 +622,156 @@ func TestClient_Options(t *testing.T) {
 		}
 	})
 }
+
+func TestClient_ReusesPrecompiledWASMChain(t *testing.T) {
+	srcWasm := buildTestWASMTransform(t)
+	rawWasm, err := os.ReadFile(srcWasm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ephemeralWasm := filepath.Join(t.TempDir(), "ephemeral.wasm")
+	if err := os.WriteFile(ephemeralWasm, rawWasm, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sch, err := extract.ParseSchema([]byte(`{
+		"type": "object",
+		"properties": {
+			"name": {"type": "string"},
+			"email": {"type": "string"}
+		},
+		"required": ["name", "email"]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/robots.txt" {
+			_, _ = w.Write([]byte("User-agent: *\nAllow: /\n")) //nolint:errcheck // httptest local
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(testArticleHTML)) //nolint:errcheck // httptest local
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := magpie.New(
+		magpie.WithTempDB(),
+		magpie.WithWASM(ephemeralWasm),
+		magpie.WithExtractor(stubExtractor{rec: map[string]any{
+			"name":  "Acme Widget",
+			"email": "support@example.com",
+		}}),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	closeClient(t, c)
+
+	// Remove the .wasm file from disk after New() compiled it. Scrape, Crawl,
+	// and Batch must reuse the precompiled chain without re-reading disk.
+	if err := os.Remove(ephemeralWasm); err != nil {
+		t.Fatalf("remove ephemeral wasm: %v", err)
+	}
+
+	sres, err := c.Scrape(context.Background(), srv.URL, magpie.WithSchema(sch), magpie.WithUseCache(false))
+	if err != nil {
+		t.Fatalf("Scrape after wasm removed: %v", err)
+	}
+	if sres.Record["email"] != "REDACTED" {
+		t.Errorf("Scrape email = %v, want REDACTED", sres.Record["email"])
+	}
+
+	items, err := c.Batch(context.Background(), []string{srv.URL}, magpie.WithBatchSchema(sch), magpie.WithBatchRender("static"))
+	if err != nil {
+		t.Fatalf("Batch after wasm removed: %v", err)
+	}
+	if len(items) != 1 || !items[0].OK || items[0].Extracted["email"] != "REDACTED" {
+		t.Errorf("Batch items = %+v, want OK with email=REDACTED", items)
+	}
+
+	var crawlRecs []map[string]any
+	if _, err := c.Crawl(context.Background(), srv.URL+"/",
+		magpie.WithCrawlSchema(sch),
+		magpie.WithMaxPages(1),
+		magpie.WithRate(100),
+		magpie.WithNoSitemap(true),
+		magpie.WithOnRecord(func(rec map[string]any) {
+			crawlRecs = append(crawlRecs, rec)
+		}),
+	); err != nil {
+		t.Fatalf("Crawl after wasm removed: %v", err)
+	}
+	if len(crawlRecs) != 1 {
+		t.Fatalf("Crawl recs = %d, want 1", len(crawlRecs))
+	}
+	extracted, _ := crawlRecs[0]["extracted"].(map[string]any)
+	if extracted["email"] != "REDACTED" {
+		t.Errorf("Crawl email = %v, want REDACTED", extracted["email"])
+	}
+}
+
+func TestClient_ConcurrentOpsWithClose(t *testing.T) {
+	wasmPath := buildTestWASMTransform(t)
+	sch, err := extract.ParseSchema([]byte(`{
+		"type": "object",
+		"properties": {
+			"name": {"type": "string"},
+			"email": {"type": "string"}
+		},
+		"required": ["name", "email"]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(testArticleHTML)) //nolint:errcheck // httptest local
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := magpie.New(
+		magpie.WithTempDB(),
+		magpie.WithWASM(wasmPath),
+		magpie.WithExtractor(stubExtractor{rec: map[string]any{
+			"name":  "Acme Widget",
+			"email": "support@example.com",
+		}}),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < 4; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := c.Scrape(context.Background(), srv.URL, magpie.WithSchema(sch), magpie.WithUseCache(false))
+			if err != nil && !errors.Is(err, magpie.ErrClosed) {
+				t.Errorf("Scrape concurrent with Close: unexpected err = %v", err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := c.Extract(context.Background(), testArticleHTML, sch)
+			if err != nil && !errors.Is(err, magpie.ErrClosed) {
+				t.Errorf("Extract concurrent with Close: unexpected err = %v", err)
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-start
+		if err := c.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	}()
+	close(start)
+	wg.Wait()
+}

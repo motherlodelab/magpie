@@ -52,7 +52,7 @@ func (d *DB) ListRunsByProject(limit int, projectID string) ([]RunInfo, error) {
 		var r RunInfo
 		var finished sql.NullString
 		if err := rows.Scan(&r.RunID, &r.Command, &r.StartedAt, &finished, &r.Status, &r.PagesOK, &r.PagesErr, &r.PromptTokens, &r.CompletionTokens, &r.USDEstimate,
-			&r.FetchPages, &r.FetchBytes, &r.FetchMs, &r.Proxy, &r.ErrorKind, &r.ErrorMsg, &r.ProjectID, &r.CacheHits, &r.CacheHeals, &r.Challenges); err != nil {
+			&r.FetchPages, &r.FetchBytes, &r.FetchMs, &r.Proxy, &r.ErrorKind, &r.ErrorMsg, &r.ProjectID, &r.CacheHits, &r.CacheMisses, &r.CacheHeals, &r.Challenges); err != nil {
 			return nil, fmt.Errorf("store: list runs: %w", err)
 		}
 		r.FinishedAt = finished.String

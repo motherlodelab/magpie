@@ -25,6 +25,7 @@ type SummarizeOptions struct {
 // SummaryOut is one summarization: page identity plus hard-truncated text
 // and the prompt call's usage (agents see the spend, not just the text).
 type SummaryOut struct {
+	RunID    string             `json:"run_id,omitempty"`
 	URL      string             `json:"url"`
 	FinalURL string             `json:"final_url"`
 	Title    string             `json:"title"`
@@ -87,7 +88,7 @@ func SummarizeText(ctx context.Context, d Deps, markdown string, o SummarizeOpti
 	}
 	finish(1, "finished")
 	return SummaryOut{
-		Summary: truncateSentences(pr.Text, n), Provider: pr.Provider, Model: o.Model,
+		RunID: runID, Summary: truncateSentences(pr.Text, n), Provider: pr.Provider, Model: o.Model,
 		Usage: pr.Usage,
 	}, nil
 }

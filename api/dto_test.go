@@ -93,6 +93,7 @@ var crawlOptionsNotOnRequest = map[string]string{
 	"PageDone":       "the SSE stream",
 	"OnRecord":       "the records table",
 	"WASMTransforms": "CLI/config-only (HTTP API never accepts arbitrary server-side .wasm filesystem paths)",
+	"WASMChain":      "wiring (caller-owned precompiled WASM chain reused across library calls)",
 }
 
 // crawlOptionsRenamed maps crawl.Options fields whose request key is not
