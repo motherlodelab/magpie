@@ -46,7 +46,7 @@ func TestCrawl_PersistsCacheHitsChallengesAndHeals(t *testing.T) {
 				links = `<a href="/p2">p2</a><a href="/blocked">b</a>`
 			}
 			w.Header().Set("Content-Type", "text/html")
-			_, _ = w.Write([]byte(fmt.Sprintf(`<html><body><h1>Widget</h1><span class="price">12.99</span>%s<p>Plenty of descriptive prose to keep static rendering happy across every page.</p></body></html>`, links))) //nolint:errcheck // httptest local
+			_, _ = fmt.Fprintf(w, `<html><body><h1>Widget</h1><span class="price">12.99</span>%s<p>Plenty of descriptive prose to keep static rendering happy across every page.</p></body></html>`, links) //nolint:errcheck // httptest local
 		}
 	})
 	srv := httptest.NewServer(mux)
@@ -113,7 +113,7 @@ func TestCrawl_PersistsCacheHitsChallengesAndHeals(t *testing.T) {
 			}
 		}
 		w.Header().Set("Content-Type", "text/html")
-		_, _ = w.Write([]byte(fmt.Sprintf(`<html><body><h1>Widget</h1><div class="cost">12.99</div>%s<p>Plenty of descriptive prose to keep static rendering happy across every page.</p></body></html>`, links))) //nolint:errcheck // httptest local
+		_, _ = fmt.Fprintf(w, `<html><body><h1>Widget</h1><div class="cost">12.99</div>%s<p>Plenty of descriptive prose to keep static rendering happy across every page.</p></body></html>`, links) //nolint:errcheck // httptest local
 	})
 	srv2 := httptest.NewServer(mux2)
 	t.Cleanup(srv2.Close)
