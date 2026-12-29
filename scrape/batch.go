@@ -6,6 +6,7 @@ import (
 
 	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/extract"
+	"github.com/motherlodelab/magpie/plugin/wasm"
 
 	"golang.org/x/sync/errgroup"
 )
@@ -36,9 +37,10 @@ type BatchOptions struct {
 	CDP      string
 	// Provider/Model/MaxCost ride extraction runs (markdown-only ones
 	// never build an extractor, so "" is fine there).
-	Provider string
-	Model    string
-	MaxCost  float64
+	Provider       string
+	Model          string
+	MaxCost        float64
+	WASMTransforms []string
 }
 
 // BatchItem is one per-URL record: errors are data (ok:false + error
@@ -70,12 +72,17 @@ func Batch(ctx context.Context, d Deps, urls []string, o BatchOptions) ([]BatchI
 			return nil, err
 		}
 	}
+	chain, err := loadWASMChain(ctx, o.WASMTransforms)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = chain.Close(context.WithoutCancel(ctx)) }() //nolint:errcheck // teardown unactionable
 	out := make([]BatchItem, len(urls))
 	var g errgroup.Group
 	g.SetLimit(o.Concurrency)
 	for i, u := range urls {
 		g.Go(func() error {
-			item := runOne(ctx, d, u, o)
+			item := runOne(ctx, d, u, o, chain)
 			out[i] = item
 			return nil
 		})
@@ -98,11 +105,16 @@ func BatchStream(ctx context.Context, d Deps, urls []string, o BatchOptions, sin
 			return err
 		}
 	}
+	chain, err := loadWASMChain(ctx, o.WASMTransforms)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = chain.Close(context.WithoutCancel(ctx)) }() //nolint:errcheck // teardown unactionable
 	var g errgroup.Group
 	g.SetLimit(o.Concurrency)
 	for _, u := range urls {
 		g.Go(func() error {
-			sink(runOne(ctx, d, u, o))
+			sink(runOne(ctx, d, u, o, chain))
 			return nil // item errors are data
 		})
 	}
@@ -111,11 +123,12 @@ func BatchStream(ctx context.Context, d Deps, urls []string, o BatchOptions, sin
 
 // runOne is one batch item: Run under the shared options, the outcome
 // mapped to the item shape.
-func runOne(ctx context.Context, d Deps, u string, o BatchOptions) BatchItem {
+func runOne(ctx context.Context, d Deps, u string, o BatchOptions, chain *wasm.Chain) BatchItem {
 	res, err := Run(ctx, d, u, Options{
 		Render: o.Render, Profile: o.Profile, Browser: o.Browser, Cookies: o.Cookies, Session: o.Session, Lang: o.Lang, Scope: o.Scope,
 		Schema: o.Schema, Vertical: o.Vertical, Headers: o.Headers, CDP: o.CDP,
 		Provider: o.Provider, Model: o.Model, MaxCost: o.MaxCost,
+		WASMTransforms: o.WASMTransforms, wasmChain: chain,
 	})
 	if err != nil {
 		return BatchItem{URL: u, Error: err.Error()}

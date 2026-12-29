@@ -83,6 +83,14 @@ func runAs(ctx context.Context, d Deps, rawURL string, o Options, command string
 		ex, _ := vertical.Lookup(o.Vertical)
 		explicit = &ex
 	}
+	if o.wasmChain == nil && len(o.WASMTransforms) > 0 {
+		chain, werr := loadWASMChain(ctx, o.WASMTransforms)
+		if werr != nil {
+			return Result{}, werr
+		}
+		defer func() { _ = chain.Close(context.WithoutCancel(ctx)) }() //nolint:errcheck // teardown unactionable
+		o.wasmChain = chain
+	}
 
 	runID, joined := o.RunID, o.RunID != ""
 	if !joined {
@@ -124,11 +132,15 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 		}
 		finish(ok, er, status)
 	}()
-	verticalDone := func(res Result, verr error) (Result, error) {
-		if verr == nil {
-			ok, er, status = 1, 0, "finished"
+	finishResult := func(res Result, rerr error) (Result, error) {
+		if rerr != nil {
+			return res, rerr
 		}
-		return res, verr
+		if werr := applyWASMTransforms(ctx, o.wasmChain, &res); werr != nil {
+			return res, werr
+		}
+		ok, er, status = 1, 0, "finished"
+		return res, nil
 	}
 
 	// Screenshot is a browser-only capability: no static fetch, no clean,
@@ -184,7 +196,7 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 		if dispatch == nil {
 			return Result{}, err
 		}
-		return verticalDone(runVertical(ctx, vfetch, rawURL, *dispatch, vbase))
+		return finishResult(runVertical(ctx, vfetch, rawURL, *dispatch, vbase))
 	}
 	// Fetch telemetry rides the run row next to LLM usage; warn-only,
 	// never fails the page. The proxy entry that served (redacted
@@ -205,7 +217,7 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 	})
 	if err != nil || cleaned.Quality != clean.IssueNone {
 		if dispatch != nil {
-			return verticalDone(runVertical(ctx, vfetch, rawURL, *dispatch, vbase))
+			return finishResult(runVertical(ctx, vfetch, rawURL, *dispatch, vbase))
 		}
 		if err != nil {
 			return Result{}, err
@@ -251,7 +263,7 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 	}
 
 	if dispatch != nil {
-		return verticalDone(runVertical(ctx, vfetch, rawURL, *dispatch, base))
+		return finishResult(runVertical(ctx, vfetch, rawURL, *dispatch, base))
 	}
 
 	// No schema → markdown only, no LLM.
@@ -303,15 +315,13 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 			if isList {
 				records, nulls := selectorApplyList(doc, o.Schema, snapshots, cleaned.StructuredData)
 				if len(nulls) == 0 {
-					ok, er, status = 1, 0, "finished"
 					base.Records, base.Pages, base.FromCache = dedupeItems(records, o.Schema), len(snapshots), true
-					return base, nil
+					return finishResult(base, nil)
 				}
 			} else if rec, nulls := selectorApply(doc, o.Schema, page.HTML, cleaned.StructuredData); len(nulls) == 0 {
-				ok, er, status = 1, 0, "finished"
 				base.Record = rec
 				base.FromCache = true
-				return base, nil
+				return finishResult(base, nil)
 			}
 		}
 	}
@@ -343,9 +353,8 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 				base.Record = res.Record
 			}
 		}
-		ok, er, status = 1, 0, "finished"
 		base.Records, base.Pages = dedupeItems(records, o.Schema), len(snapshots)
-		return base, nil
+		return finishResult(base, nil)
 	}
 	res, err := ex.Extract(ctx, extract.ExtractInput{
 		Markdown: cleaned.Markdown, StructuredData: cleaned.StructuredData, Schema: o.Schema,
@@ -353,12 +362,11 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 	if err != nil {
 		return base, err
 	}
-	ok, er, status = 1, 0, "finished"
 	base.Record = res.Record
 	base.Usage = res.Usage
 	base.Provider = res.Provider
 	base.Model = res.Model
-	return base, nil
+	return finishResult(base, nil)
 }
 
 func fetchURL(ctx context.Context, vf vertical.Fetcher, rawURL, render string, o Options) (*fetch.FetchResponse, error) {

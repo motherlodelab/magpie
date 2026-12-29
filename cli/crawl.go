@@ -42,6 +42,8 @@ func newCrawlCmd() *cobra.Command {
 	var corpus bool
 	var chunk bool
 	var chunkTokens, chunkOverlap int
+	var wasmPaths []string
+	var noWASM bool
 	cmd := &cobra.Command{
 		Use:   "crawl <url>",
 		Short: "BFS crawl + extract a site",
@@ -89,6 +91,7 @@ func newCrawlCmd() *cobra.Command {
 				Chunk: chunk, ChunkTokens: chunkTokens, ChunkOverlap: chunkOverlap,
 				Vertical: verticalName, Cookies: cookies, Headers: headers, AsProfile: asProfile, Session: sessionDomain, CDP: cdpURL, Render: render,
 				Actions: actionLines, ActionsFile: actionsFile,
+				WASMTransforms: wasmPaths, NoWASM: noWASM,
 			})
 		},
 	}
@@ -130,6 +133,8 @@ func newCrawlCmd() *cobra.Command {
 	cmd.Flags().StringVar(&model, "model", "", "model name")
 	// ponytail: argv = strings.Fields (no quoting) — paths with spaces need a wrapper script.
 	cmd.Flags().StringVar(&exporterCmd, "exporter-cmd", "", "pipe each record as JSONL to this program's stdin (in addition to --out)")
+	cmd.Flags().StringArrayVar(&wasmPaths, "wasm", nil, "WASM transform plugin .wasm path (repeatable; appends after config.yaml wasm_transforms)")
+	cmd.Flags().BoolVar(&noWASM, "no-wasm", false, "disable wasm_transforms configured in config.yaml")
 	return cmd
 }
 
@@ -165,15 +170,17 @@ type crawlCLIOptions struct {
 	ChunkTokens  int
 	ChunkOverlap int
 	// F-11 parity: vertical dispatch, credential profile, browser inputs.
-	Vertical    string
-	Cookies     string
-	Headers     []string
-	AsProfile   string
-	Session     string
-	CDP         string
-	Render      string
-	Actions     []string
-	ActionsFile string
+	Vertical       string
+	Cookies        string
+	Headers        []string
+	AsProfile      string
+	Session        string
+	CDP            string
+	Render         string
+	Actions        []string
+	ActionsFile    string
+	WASMTransforms []string
+	NoWASM         bool
 }
 
 // runCrawlStatus is the CLI twin of the MCP crawl_site run_id poll: the
@@ -475,6 +482,7 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 		Vertical: o.Vertical, Cookies: cookies, Session: o.Session, Headers: headers, CDP: o.CDP, Render: o.Render, Actions: actions,
 		Provider: provider, Model: model, MaxCost: cfg.MaxCost,
 		DB: db, Extractor: ex, Propose: propose, OnRecord: onRecord,
+		WASMTransforms: resolveWASMTransforms(cfg.WASMTransforms, o.WASMTransforms, o.NoWASM),
 	})
 	if exportCh != nil {
 		close(exportCh)

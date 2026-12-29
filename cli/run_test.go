@@ -130,9 +130,9 @@ func TestRecipe_KeyParity(t *testing.T) {
 		spec     any
 		excluded []string
 	}{
-		{"scrape", newScrapeCmd, recipe.ScrapeSpec{}, []string{"actions", "session"}}, // actions is file-only; session is CLI-only in recipe v1
-		{"crawl", newCrawlCmd, recipe.CrawlSpec{}, []string{"resume", "actions", "status", "session"}},
-		{"batch", newBatchCmd, recipe.BatchSpec{}, []string{"file", "session"}},                                                   // the recipe IS the URL list; session is CLI-only in recipe v1
+		{"scrape", newScrapeCmd, recipe.ScrapeSpec{}, []string{"actions", "session", "wasm", "no_wasm"}}, // actions is file-only; session/wasm are CLI-only in recipe v1
+		{"crawl", newCrawlCmd, recipe.CrawlSpec{}, []string{"resume", "actions", "status", "session", "wasm", "no_wasm"}},
+		{"batch", newBatchCmd, recipe.BatchSpec{}, []string{"file", "session", "wasm", "no_wasm"}},                                // the recipe IS the URL list; session/wasm are CLI-only in recipe v1
 		{"watch", newWatchCmd, recipe.WatchSpec{}, []string{"include", "exclude"}},                                                // recipe v1 is frozen; watch CSS scope is CLI-only in v1
 		{"research", newResearchCmd, recipe.ResearchSpec{}, []string{"yes", "matrix", "export", "out", "corpus_dir", "from_run"}}, // yes implied by `magpie run`; recipe v1 frozen for H2 flags
 	} {

@@ -32,6 +32,8 @@ func newScrapeCmd() *cobra.Command {
 	var headers []string
 	var asProfile, sessionDomain string
 	var blockAssets, fullPage bool
+	var wasmPaths []string
+	var noWASM bool
 	cmd := &cobra.Command{
 		Use:   "scrape <url>",
 		Short: "Fetch → clean → extract a single URL",
@@ -63,6 +65,7 @@ func newScrapeCmd() *cobra.Command {
 				CaptureXHR: captureXHR, CDP: cdpURL,
 				SuggestAPI:  suggestAPI,
 				BlockAssets: blockAssets, FullPage: fullPage,
+				WASMTransforms: wasmPaths, NoWASM: noWASM,
 			})
 		},
 	}
@@ -93,6 +96,8 @@ func newScrapeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&cdpURL, "cdp-url", "", "remote browser CDP endpoint (ws://, wss://, http(s)://); overrides MAGPIE_CDP_URL — never launches a local browser")
 	cmd.Flags().BoolVar(&blockAssets, "block-assets", false, "refuse image/font/media requests on the browser path (faster, lighter renders; browser rendering only)")
 	cmd.Flags().BoolVar(&fullPage, "full-page", false, "the screenshot action verb captures the whole scrollable page, not the viewport (--page-format screenshot is always full-page)")
+	cmd.Flags().StringArrayVar(&wasmPaths, "wasm", nil, "WASM transform plugin .wasm path (repeatable; appends after config.yaml wasm_transforms)")
+	cmd.Flags().BoolVar(&noWASM, "no-wasm", false, "disable wasm_transforms configured in config.yaml")
 	return cmd
 }
 
@@ -145,8 +150,10 @@ type scrapeOptions struct {
 	Headers []string
 	// BlockAssets and FullPage ride the browser path (scrape.ValidateOptions
 	// rejects block-assets under render=static).
-	BlockAssets bool
-	FullPage    bool
+	BlockAssets    bool
+	FullPage       bool
+	WASMTransforms []string
+	NoWASM         bool
 }
 
 // validateScrape is scrape's pre-I/O gate: the resolved config (format
@@ -225,6 +232,7 @@ func runScrape(ctx context.Context, rawURL string, o scrapeOptions) error {
 		CaptureXHR: o.CaptureXHR, CDP: o.CDP,
 		SuggestAPI:  o.SuggestAPI,
 		BlockAssets: o.BlockAssets, FullPage: o.FullPage,
+		WASMTransforms: resolveWASMTransforms(cfg.WASMTransforms, o.WASMTransforms, o.NoWASM),
 	})
 	if err != nil {
 		printSuggestHints(res, err)

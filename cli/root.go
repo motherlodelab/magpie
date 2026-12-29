@@ -70,7 +70,7 @@ func rootCmd() *cobra.Command {
 	root.PersistentFlags().StringVar(&proxyFile, "proxy-file", "", "proxy pool file: one URL (http|https|socks5) or host:port:user:pass per line; # comments (overrides MAGPIE_PROXY)")
 	root.AddCommand(newScrapeCmd(), newExtractCmd(), newConfigCmd(), newAuthCmd(), newCrawlCmd(), newCacheCmd(), newArchiveCmd(), newServeCmd(), newBuildCmd(),
 		newBatchCmd(), newMapCmd(), newProbeCmd(), newSummarizeCmd(), newDiffCmd(), newBrandCmd(), newVerticalCmd(), newShopifyCmd(), newSearchCmd(), newWatchCmd(), newWebhookCmd(), newInitCmd(), newProfileCmd(), newSessionCmd(), newResearchCmd(), newVersionCmd(), newDoctorCmd(),
-		newSchemaCmd(), newRunCmd())
+		newSchemaCmd(), newRunCmd(), newPluginCmd())
 	registerCompletions(root)
 	return root
 }

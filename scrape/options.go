@@ -14,6 +14,7 @@ import (
 	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
+	"github.com/motherlodelab/magpie/plugin/wasm"
 	"github.com/motherlodelab/magpie/session"
 	"github.com/motherlodelab/magpie/vertical"
 )
@@ -103,6 +104,10 @@ type Options struct {
 	// (config.Config.OllamaHost); resolved via ResolveOllamaHost with
 	// MAGPIE_OLLAMA_HOST and OLLAMA_HOST env fallbacks.
 	OllamaHost string
+	// WASMTransforms lists ordered .wasm transform plugin paths applied to
+	// extracted records (JSON null drops the record).
+	WASMTransforms []string
+	wasmChain      *wasm.Chain
 }
 
 // Result is one scraped page.

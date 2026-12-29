@@ -168,6 +168,9 @@ type Options struct {
 	Extractor extract.Extractor
 	// Propose is the LLM-proposal step inside synthesis (nil = free paths only).
 	Propose selector.ProposeFunc
+	// WASMTransforms lists ordered .wasm transform plugin paths applied to
+	// extracted records (JSON null drops the record).
+	WASMTransforms []string
 }
 
 // Result summarizes a finished crawl.
