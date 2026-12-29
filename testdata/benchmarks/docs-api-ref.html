@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Jobs API v2 Reference — Kestrel Cloud Docs</title>
+  <style>.docs-nav, .toc, .banner { font-size: 14px; color: #444; }</style>
+  <script>window.__DOCS_SEARCH__ = { index: "v2", locale: "en" };</script>
+</head>
+<body>
+  <header class="banner"><nav><a href="/docs">Docs</a> / <a href="/docs/api">API v2</a> / <a href="/docs/api/jobs">Jobs</a></nav></header>
+  <aside class="docs-nav">
+    <ul>
+      <li><a href="/docs/auth">Authentication</a></li>
+      <li><a href="/docs/api/jobs">Jobs API</a></li>
+      <li><a href="/docs/api/webhooks">Webhooks</a></li>
+      <li><a href="/docs/limits">Rate Limits</a></li>
+    </ul>
+  </aside>
+  <main>
+    <article>
+      <h1>Jobs API v2 Reference</h1>
+      <p>Use the Jobs API to enqueue asynchronous extraction workloads, inspect per-URL progress, and fetch signed JSONL archives once processing completes. All endpoints require a bearer token in the Authorization header.</p>
+      <h2>POST /v2/jobs</h2>
+      <p>Creates a new batch job and returns HTTP 202 Accepted with an immutable job identifier. Idempotency keys are honored for 24 hours across retry attempts.</p>
+      <pre><code>curl -X POST https://api.kestrel.example/v2/jobs \
+  -H "Authorization: Bearer kestrel_live_token" \
+  -H "Content-Type: application/json" \
+  -d '{"urls":["https://shop.example/p/1"],"format":"markdown","timeout_ms":15000}'</code></pre>
+      <h2>Request Parameters</h2>
+      <table>
+        <thead>
+          <tr><th>Field</th><th>Type</th><th>Required</th><th>Description</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>urls</td><td>string[]</td><td>Yes</td><td>Between 1 and 500 HTTP or HTTPS targets per batch.</td></tr>
+          <tr><td>format</td><td>string</td><td>No</td><td>Output format: markdown, llm, or structured JSON.</td></tr>
+          <tr><td>timeout_ms</td><td>integer</td><td>No</td><td>Per-URL fetch timeout in milliseconds; defaults to 15000.</td></tr>
+        </tbody>
+      </table>
+      <h2>Rate Limits</h2>
+      <p>Standard workspaces allow 120 job submissions per minute and up to 40 concurrent active batches. Exceeding the bucket returns HTTP 429 with a Retry-After header in seconds.</p>
+    </article>
+  </main>
+  <footer><p>Kestrel Cloud Documentation · API Status · Changelog · Community</p></footer>
+</body>
+</html>

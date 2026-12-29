@@ -1,92 +1,134 @@
 # Methodology
 
-How `benchmarks/` measures the clean pipeline, what each number means, and what
-these benchmarks explicitly are not.
+How `benchmarks/` measures the magpie extraction, sanitization, and selector-heal
+pipelines, what each number means, and what these benchmarks explicitly are not.
 
-## Corpus
+## Corpus (8 categories, 28 fixtures)
 
-Seven committed fixtures, run through the real `clean.Clean` → `ToLLMText`
-pipeline with a per-row `StatusCode` (Classify is status-dependent):
+Twenty-eight committed, anonymized fixtures under `testdata/`, run offline
+through the real `clean.Clean` → `clean.ToLLMText` pipeline with per-row
+`StatusCode` and `ContentType`, plus three 0-LLM selector-relocation pairs:
 
-- `testdata/clean/`: `article`, `product`, `spa-shell` — content rows with word
-  bands and curated facts.
-- `testdata/quality/`: `challenge-akamai` (403), `login-wall` (401),
-  `empty-shell` (200), `rich-with-marker` (403) — blocked/thin rows plus the
-  guard negative (rich content mentioning a challenge marker under 403 must
-  **not** classify `access-denied`).
+| Category | Fixtures | What it tests |
+|---|---|---|
+| `ecommerce` | 4 (`product`, `ecom-listing`, `ecom-regional-eu`, `ecom-regional-jp`) | Product detail pages, multi-item listings, regional VAT/EUR & JPY pricing, JSON-LD sidecars |
+| `news` | 3 (`article`, `news-longform`, `news-briefing`) | Editorial articles and market briefings with nav/ad/newsletter/sidebar boilerplate |
+| `docs` | 3 (`docs-api-ref`, `docs-cli-guide`, `docs-changelog`) | REST API references, CLI handbooks, release notes, code blocks, parameter tables |
+| `spa` | 3 (`spa-shell`, `spa-nextjs-island`, `spa-nuxt-island`) | Thin client-rendered shells and `__NEXT_DATA__` / `window.__NUXT__` island rescue |
+| `tables` | 3 (`tables-colspan-rowspan`, `tables-nested`, `tables-multi-grid`) | Complex HTML tables with `colspan`/`rowspan`, nested sub-tables, `thead`/`tbody`/`tfoot`, captions & `aria-label` |
+| `documents` | 4 (`doc-report-pdf`, `doc-brief-docx`, `doc-pricing-xlsx`, `doc-inventory-csv`) | Native pure-Go document extraction (PDF, OOXML DOCX/XLSX, CSV) with zero external tools |
+| `injection` | 3 (`injection`, `injection-prompt-override`, `injection-nested-traps`) | Prompt-injection carriers hidden via `display:none`, `visibility:hidden`, `font-size:0`, `opacity:0`, `[hidden]`, and HTML comments |
+| `challenge_heal` | 5 (`challenge-akamai`, `login-wall`, `empty-shell`, `rich-with-marker`, `challenge-cloudflare`) + 3 heal pairs | Bot-wall / login-wall / empty-shell classification, rich-page-under-403 guard negative, and 0-LLM selector fingerprint relocation |
 
-## Metrics
+All 7 original baseline fixtures (`article`, `product`, `spa-shell`,
+`challenge-akamai`, `login-wall`, `empty-shell`, `rich-with-marker`) remain
+pinned with their original frozen word bands, curated facts, and quality
+contracts.
 
-**Words** — `clean.WordCount` on the extracted markdown. It drops link targets
-and fence/marker noise, so it differs from `wc -w` on the goldens (article:
-120 measured vs 155 by `wc -w`). The goldens were never the oracle.
+## Fixture Rules
 
-**Tokens** — `len(s)/4` chars-as-tokens, the repo convention used by `capTokens`
-in `clean`. No tokenizer dependency; treat the number as a rough size proxy,
-not a model-specific count.
+- **Anonymized and self-contained:** No real customer data, PII, credentials, or
+  third-party copyrighted captures. Fictional merchants and publishers only.
+- **Offline and hermetic:** Zero live network calls, zero browser launches, zero
+  external binaries. Non-HTML documents (`doc-report.pdf`, `doc-brief.docx`,
+  `doc-pricing.xlsx`, `doc-inventory.csv`) are minimal valid files committed
+  under `testdata/benchmarks/`.
+- **Golden-independent floors:** Quality bands and facts live in
+  `benchmarks/harness_test.go`, never in `.md` goldens — regenerating goldens
+  with `go test -update` cannot silently absorb a regression past these floors.
 
-**Raw words** — words in the fixture HTML after naive tag-stripping
-(`<[^>]*>` → space, then the same `clean.WordCount`). Informational
-denominator for the reduction column; not a rendering-faithful count.
+## Metrics Definitions
 
-**Fact fidelity** — curated strings from each fixture's visible body must
-appear in **both** the markdown and the llm text, matched case-insensitively as
-`regexp.QuoteMeta` literals; single tokens (no space/hyphen) get `\b` word
-boundaries so `API` cannot match `apiece`. Selection criteria: visible in the
-rendered body, specific (product/section names, prices, stats — "The Widget
-Price Guide" qualifies, "Details" does not), stable across runs. Facts are
-curated against extracted-text conventions: markdown output escapes `_` (so a
-fact spanning `__cf_chl` would never match literally — pick neighboring text
-instead).
+- **Words** — `clean.WordCount` on the extracted markdown (drops link targets
+  and fence/marker noise).
+- **Tokens** — `len(s)/4` chars-as-tokens proxy, matching `capTokens` in
+  `clean/`. No external tokenizer dependency; treat as a consistent size proxy,
+  not a model-specific token count.
+- **Fact fidelity (`clean_fidelity_pct`)** — percentage of curated visible
+  facts present in **both** `CleanedPage.Markdown` and `clean.ToLLMText` output.
+  Matched case-insensitively with `regexp.QuoteMeta`; single tokens without
+  spaces or hyphens add `\b` boundaries on word-character edges so `API` cannot
+  match `apiece` while currency/percent tokens (`$2,480`, `99.95%`) still match.
+- **Token reduction (`token_reduction_pct`)** — per fixture,
+  `(1 - clean_bytes / raw_bytes) * 100` where `raw_bytes` is the input payload
+  byte length and `clean_bytes` is `len(CleanedPage.Markdown)` (equivalent to
+  the `len/4` token ratio). Summary and category values are the arithmetic mean
+  across their fixtures. Honest reporting is preserved even when a compact CSV
+  expands into a padded GFM markdown table.
+- **Injection block rate (`injection_block_pct`)** — percentage of hidden
+  prompt-injection payload markers stripped before reaching `Markdown` and
+  `ToLLMText` across all `injection` fixtures, alongside assertions that
+  `HiddenStripped > 0` and visible prose/facts survive intact.
+- **0-LLM selector heal recovery (`heal_recovery_pct`)** — exercises
+  `selector.Synthesize` + `selector.Relocate` / `selector.RelocateItems` on
+  mutated HTML redesign pairs (`product-A→B`, `catalog-A→B`, `heal-listing-A→B`)
+  with a hard 0-LLM proposal counter. A case counts as recovered only when
+  relocation succeeds with 0 LLM calls and extracts truth-exact values on the
+  redesigned HTML.
+- **Latency (`clean_us`, `median_clean_us`)** — warm steady-state `clean.Clean`
+  duration per fixture in microseconds after one untimed warmup call (which
+  absorbs one-time trafilatura/regex init). A 1s wall ceiling for
+  `Clean + ToLLMText` guards against pathological quadratic/browser regressions.
+- **Memory (`alloc_bytes_per_op`)** — average heap bytes allocated per
+  `clean.Clean` call across the full corpus (`runtime.MemStats.TotalAlloc`
+  delta divided by fixture count). Full allocation profiles also print in
+  `BenchmarkClean -benchmem`.
 
-**Reduction** — per row, md words vs raw words; the JSON aggregates the mean.
-`len(llm) < len(md)` is asserted on the article row only: it is the only row
-where the measured contract holds (product's metadata header + structured data
-outweigh its 70-word body, growing llm output to ~212% of md chars). Every
-ratio is reported in the results JSON; only measured contracts are asserted.
+## Band Freezing
 
-**Timing** — a 1s wall ceiling per fixture for clean + ToLLMText combined,
-inside the test. Measured steady-state cost is single-digit ms, so the ceiling
-cannot flake; it exists to trip the hidden-browser-launch / quadratic-scan
-class of regression, not to make a perf claim. Honest per-op numbers live in
-the `BenchmarkClean`/`BenchmarkLLM` functions (`ns/op`, `words/sec`,
-`-benchmem` allocs). `pipeline_ns` in the results JSON is the warm steady-state
-Clean + ToLLMText combined cost (named for the pair it covers): the pipeline is
-cleaned once untimed before the loop because the first Clean pays one-time
-trafilatura init (~1s under test-suite load) that is not per-page cost.
-
-## Band freezing
-
-1. Probe-run the corpus on master and record `clean.WordCount(markdown)` per
-   content row (2026-09-24 probe: 120 / 70 / 7 / 809).
-2. Freeze a band of roughly ±25–30% around the measured value into the corpus
-   table (`article [90,150]`, `product [52,88]`, `spa-shell [4,12]`,
-   `rich-with-marker [560,1000]`); blocked/thin rows assert `<50` words.
-3. If a band fails on master after a *clean-side* change, that is a regression.
-   If it fails after a deliberate extraction-behavior change, re-probe and
-   re-freeze the band in the same PR, with the new measured value in the commit
+1. Probe-run the corpus and record `clean.WordCount(markdown)` per content row.
+2. Freeze a band of roughly ±25–30% around the measured value in `corpus`
+   (`benchmarks/harness_test.go`); blocked/thin rows assert `<50` words.
+3. If a band fails after a *clean-side* change, treat it as a regression. If a
+   deliberate extraction improvement shifts word counts, re-probe and re-freeze
+   the band in the same PR with the measured before/after counts in the commit
    message.
 
-Floors live in the Go corpus table, never in the goldens — regenerating
-goldens with `-update` cannot absorb a regression past them.
+## Report Schema (`BenchmarkReport` v2)
 
-## Results
+Running with `-write-results=<path>` emits a schema v2 JSON artifact containing:
 
-`results/YYYY-MM-DD.json` per run, written by
-`go test ./benchmarks/ -run TestCorpus -write-results=...`: `generated_at`,
-`go_version`, `commit` (vcs.revision when the tree is stamped; `""` on
-dirty/unstamped builds), `aggregates{fidelity_pct, mean_reduction_vs_raw_pct}`,
-and one `per_fixture` row per corpus entry. Runs are committed so numbers stay
-diffable across releases. The README table is copied from the committed JSON.
+- Top-level metadata: `schema_version` (`2`), `tag` (`-bench-tag` /
+  `MAGPIE_BENCH_TAG` / `"dev"`), `commit` (`-bench-commit` /
+  `MAGPIE_BENCH_COMMIT` / `vcs.revision` / `"unknown"`), `go_version`,
+  `generated_at` (RFC3339 UTC).
+- `summary`: `fixtures`, `clean_fidelity_pct`, `token_reduction_pct`,
+  `injection_block_pct`, `heal_recovery_pct`, `median_clean_us`,
+  `alloc_bytes_per_op`.
+- `categories[]`: per-category `name`, `fixtures`, `clean_fidelity_pct`,
+  `token_reduction_pct`, `median_clean_us`.
+- `fixtures[]`: per-fixture `id`, `category`, `path`, `passed`, `clean_us`,
+  `raw_bytes`, `clean_bytes`, `token_reduction_pct`.
+
+Release workflows (`.github/workflows/release.yml`) run the suite on every tag
+and publish `benchmarks-<tag>.json` as a workflow artifact and GitHub Release
+asset.
+
+## Reproduce
+
+```bash
+# Run all corpus quality, injection-blocking, and 0-LLM heal gates
+go test -v ./benchmarks/ -run TestCorpus
+
+# Generate a schema v2 BenchmarkReport JSON artifact (relative paths resolve from repo root)
+go test -v ./benchmarks/ -run TestCorpus \
+  -write-results="benchmarks-local.json" \
+  -bench-tag="dev" \
+  -bench-commit="$(git rev-parse --short HEAD)"
+
+# Inspect summary metrics
+jq '.summary' benchmarks-local.json
+
+# Run Go microbenchmarks with allocation stats across all 8 categories
+go test ./benchmarks/ -bench BenchmarkClean -benchmem -run ^$
+go test ./benchmarks/ -bench BenchmarkLLM -benchmem -run ^$
+```
 
 ## Limitations
 
-- **Offline and self-curated.** Seven fixture files written for this repo's
-  tests. They are stable and readable, but they are not a sample of the live
-  web and not independently sourced.
-- **Not an independent web benchmark.** This is not a competitor comparison and
-  makes no "beats X" claim. What it pins is (a) regression floors that golden
-  regeneration cannot silently absorb and (b) published, reproducible numbers
-  with the exact commands above.
-- **Small corpus.** Seven rows chosen for pipeline semantics (content, thin,
-  blocked, guard negative), not statistical coverage of page genres.
+- **Offline and self-curated.** Twenty-eight anonymized fixtures written for
+  reproducible regression testing. They span 8 common document/web genres but
+  are not a statistical sample of the live web.
+- **Not a competitor claim.** This suite pins reproducible, verifiable numbers
+  for magpie across releases rather than claiming comparative wins over other
+  tools.
