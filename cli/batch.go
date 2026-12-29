@@ -27,6 +27,8 @@ func newBatchCmd() *cobra.Command {
 	var concurrency int
 	var include, exclude, headers []string
 	var onlyMainContent bool
+	var wasmPaths []string
+	var noWASM bool
 	cmd := &cobra.Command{
 		Use:   "batch [urls...]",
 		Short: "Scrape many URLs with bounded concurrency (markdown or records)",
@@ -43,6 +45,7 @@ per-URL errors go to stderr. Zero LLM unless a schema needs it.`,
 				Include: include, Exclude: exclude, OnlyMainContent: onlyMainContent,
 				Schema: schema, Vertical: verticalName, Headers: headers, AsProfile: asProfile, Session: sessionDomain, CDP: cdpURL,
 				Provider: provider, Model: model,
+				WASMTransforms: wasmPaths, NoWASM: noWASM,
 			})
 		},
 	}
@@ -66,6 +69,8 @@ per-URL errors go to stderr. Zero LLM unless a schema needs it.`,
 	cmd.Flags().StringSliceVar(&headers, "header", nil, "raw request header, repeatable: \"Name: value\" (no control characters; wins over profile defaults)")
 	cmd.Flags().StringVar(&cdpURL, "cdp-url", "", "remote browser CDP endpoint (ws://, wss://, http(s)://); overrides MAGPIE_CDP_URL — never launches a local browser")
 	cmd.Flags().StringVar(&out, "out", "", "output path (default stdout)")
+	cmd.Flags().StringArrayVar(&wasmPaths, "wasm", nil, "WASM transform plugin .wasm path (repeatable; appends after config.yaml wasm_transforms)")
+	cmd.Flags().BoolVar(&noWASM, "no-wasm", false, "disable wasm_transforms configured in config.yaml")
 	return cmd
 }
 
@@ -90,6 +95,8 @@ type batchOptions struct {
 	CDP             string
 	Provider        string
 	Model           string
+	WASMTransforms  []string
+	NoWASM          bool
 }
 
 // batchInputs are what runBatch's pre-I/O gate produced — the resolved
@@ -228,6 +235,7 @@ func runBatch(ctx context.Context, urls []string, o batchOptions) error {
 		Scope:  clean.Scope{Include: o.Include, Exclude: o.Exclude, OnlyMainContent: o.OnlyMainContent},
 		Schema: sch, Vertical: o.Vertical,
 		Provider: cfg.ExtractProvider, Model: cfg.Model, MaxCost: cfg.MaxCost,
+		WASMTransforms: resolveWASMTransforms(cfg.WASMTransforms, o.WASMTransforms, o.NoWASM),
 	}
 	// Counters the concurrent sink bumps (BatchStream calls it from the
 	// worker goroutines).
@@ -277,7 +285,8 @@ func runBatchMarkdown(ctx context.Context, db *store.DB, cfg config.Config, urls
 	opts := scrape.BatchOptions{
 		Concurrency: o.Concurrency, Render: o.Render, Profile: o.Profile,
 		Browser: o.Browser, Cookies: o.Cookies, Session: o.Session, Lang: o.Lang,
-		Scope: clean.Scope{Include: o.Include, Exclude: o.Exclude, OnlyMainContent: o.OnlyMainContent},
+		Scope:          clean.Scope{Include: o.Include, Exclude: o.Exclude, OnlyMainContent: o.OnlyMainContent},
+		WASMTransforms: resolveWASMTransforms(cfg.WASMTransforms, o.WASMTransforms, o.NoWASM),
 	}
 	if err := scrape.BatchStream(ctx, scrapeDeps(db, cfg), urls, opts, sink); err != nil {
 		return err

@@ -25,19 +25,20 @@ const keyringService = "magpie"
 // Config holds resolved CLI configuration.
 // Precedence: flags > env (MAGPIE_) > file > defaults.
 type Config struct {
-	ExtractProvider string  `yaml:"extract_provider" json:"extract_provider"`
-	Model           string  `yaml:"model" json:"model"`
-	Render          string  `yaml:"render" json:"render"`
-	Format          string  `yaml:"format" json:"format"`
-	Out             string  `yaml:"out" json:"out"`
-	Schema          string  `yaml:"schema" json:"schema"`
-	CacheDB         string  `yaml:"cache_db" json:"cache_db"`
-	MaxCost         float64 `yaml:"max_cost" json:"max_cost"`
-	NoCache         bool    `yaml:"no_cache" json:"no_cache"`
-	ServeTransport  string  `yaml:"serve_transport" json:"serve_transport"`
-	ServeAddr       string  `yaml:"serve_addr" json:"serve_addr"`
-	ExporterCmd     string  `yaml:"exporter_cmd" json:"exporter_cmd"`
-	OllamaHost      string  `yaml:"ollama_host,omitempty" json:"ollama_host,omitempty"`
+	ExtractProvider string   `yaml:"extract_provider" json:"extract_provider"`
+	Model           string   `yaml:"model" json:"model"`
+	Render          string   `yaml:"render" json:"render"`
+	Format          string   `yaml:"format" json:"format"`
+	Out             string   `yaml:"out" json:"out"`
+	Schema          string   `yaml:"schema" json:"schema"`
+	CacheDB         string   `yaml:"cache_db" json:"cache_db"`
+	MaxCost         float64  `yaml:"max_cost" json:"max_cost"`
+	NoCache         bool     `yaml:"no_cache" json:"no_cache"`
+	ServeTransport  string   `yaml:"serve_transport" json:"serve_transport"`
+	ServeAddr       string   `yaml:"serve_addr" json:"serve_addr"`
+	ExporterCmd     string   `yaml:"exporter_cmd" json:"exporter_cmd"`
+	OllamaHost      string   `yaml:"ollama_host,omitempty" json:"ollama_host,omitempty"`
+	WASMTransforms  []string `yaml:"wasm_transforms,omitempty" json:"wasm_transforms,omitempty"`
 
 	// flag-provided API key (never persisted, never logged)
 	APIKeyFlag string `yaml:"-" json:"-"`
@@ -202,6 +203,7 @@ var settableKeys = []string{
 	"serve_addr",
 	"exporter_cmd",
 	"ollama_host",
+	"wasm_transforms",
 }
 
 // SettableKeys returns a copy of the allowlisted config.yaml keys accepted by Set.
@@ -297,6 +299,18 @@ func applyKey(c *Config, key, value string) error {
 			}
 		}
 		c.OllamaHost = v
+	case "wasm_transforms":
+		if strings.TrimSpace(value) == "" {
+			c.WASMTransforms = nil
+			return nil
+		}
+		var paths []string
+		for _, part := range strings.Split(value, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				paths = append(paths, p)
+			}
+		}
+		c.WASMTransforms = paths
 	case "api_key":
 		return fmt.Errorf("%w: api_key cannot be stored in config.yaml; use `magpie config set-key <provider>` or env vars", ErrInvalid)
 	default:
@@ -350,6 +364,7 @@ func save(path, forceKey string, mutate func(*Config) error) error {
 		return fmt.Errorf("config: decode %s: %w", path, err)
 	}
 	before := cfg
+	before.WASMTransforms = slices.Clone(cfg.WASMTransforms)
 	if err := mutate(&cfg); err != nil {
 		return fmt.Errorf("config: save %s: %w", path, err)
 	}
@@ -403,6 +418,9 @@ func syncMappingFields(root *yaml.Node, before, after Config, forceKey string) {
 	if after.OllamaHost != before.OllamaHost || forceKey == "ollama_host" {
 		setMappingScalar(root, "ollama_host", "!!str", after.OllamaHost)
 	}
+	if !slices.Equal(after.WASMTransforms, before.WASMTransforms) || forceKey == "wasm_transforms" {
+		setMappingSequence(root, "wasm_transforms", after.WASMTransforms)
+	}
 }
 
 // writeFileAtomic replaces path via a same-dir temp + rename, so a crash
@@ -447,6 +465,25 @@ func setMappingScalar(m *yaml.Node, key, tag, val string) {
 	m.Content = append(m.Content,
 		&yaml.Node{Kind: yaml.ScalarNode, Value: key},
 		&yaml.Node{Kind: yaml.ScalarNode, Tag: tag, Value: val})
+}
+
+// setMappingSequence sets key to a YAML string sequence in a mapping node,
+// preserving existing comments on the key/value nodes when updating in place.
+func setMappingSequence(m *yaml.Node, key string, vals []string) {
+	items := make([]*yaml.Node, 0, len(vals))
+	for _, s := range vals {
+		items = append(items, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: s})
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			v := m.Content[i+1]
+			v.Kind, v.Tag, v.Value, v.Style, v.Content = yaml.SequenceNode, "!!seq", "", 0, items
+			return
+		}
+	}
+	m.Content = append(m.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Value: key},
+		&yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Content: items})
 }
 
 // Load reads file (if present) then overlays MAGPIE_ env vars.
@@ -516,6 +553,9 @@ func (c *Config) overlay(o Config) {
 	}
 	if o.OllamaHost != "" {
 		c.OllamaHost = o.OllamaHost
+	}
+	if len(o.WASMTransforms) > 0 {
+		c.WASMTransforms = slices.Clone(o.WASMTransforms)
 	}
 }
 
@@ -710,6 +750,7 @@ func (c Config) Redacted() map[string]any {
 		"serve_addr":       c.ServeAddr,
 		"exporter_cmd":     c.ExporterCmd,
 		"ollama_host":      c.OllamaHost,
+		"wasm_transforms":  slices.Clone(c.WASMTransforms),
 		"api_key":          key,
 		"config_file":      c.filePath,
 	}

@@ -28,9 +28,11 @@ func snakeCase(name string) string {
 // batchOptionsNotOnRequest is the written decision list for the CLI batch
 // flags the API does not carry.
 var batchOptionsNotOnRequest = map[string]string{
-	"File":   "the recipe is the file: urls ride inline",
-	"Format": "the API always answers JSON",
-	"Out":    "results are the response body",
+	"File":           "the recipe is the file: urls ride inline",
+	"Format":         "the API always answers JSON",
+	"Out":            "results are the response body",
+	"WASMTransforms": "WASM plugin paths are operator-local (CLI --wasm / config.yaml); HTTP API does not accept filesystem paths",
+	"NoWASM":         "CLI-only override for config.yaml wasm_transforms",
 }
 
 var batchOptionsRenamed = map[string]string{"AsProfile": "as", "CDP": "cdp_url", "Schema": "schema"}

@@ -811,3 +811,63 @@ func TestSave_RejectsSecretAndUnknown(t *testing.T) {
 		t.Errorf("Set round-trip: max_cost=%v no_cache=%v, want 3.25 true", cfg.MaxCost, cfg.NoCache)
 	}
 }
+
+func TestWASMTransforms_ConfigRoundTrip(t *testing.T) {
+	dir := isolatedXDG(t)
+	path := writeInitial(t, dir, "# keep comments\nextract_provider: openai\nwasm_transforms:\n  - /tmp/a.wasm\n  - /tmp/b.wasm\n")
+
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := []string{"/tmp/a.wasm", "/tmp/b.wasm"}
+	if !slices.Equal(cfg.WASMTransforms, want) {
+		t.Fatalf("Load WASMTransforms = %v, want %v", cfg.WASMTransforms, want)
+	}
+
+	// Save preserves comments and updates wasm_transforms.
+	updated := []string{"/tmp/c.wasm", "/tmp/d.wasm"}
+	if err := config.Save(path, func(c *config.Config) error {
+		c.WASMTransforms = updated
+		return nil
+	}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	raw := mustRead(t, path)
+	if !strings.Contains(raw, "# keep comments") {
+		t.Errorf("Save lost comment:\n%s", raw)
+	}
+	cfg, err = config.Load(path)
+	if err != nil {
+		t.Fatalf("Load after Save: %v", err)
+	}
+	if !slices.Equal(cfg.WASMTransforms, updated) {
+		t.Errorf("Load after Save WASMTransforms = %v, want %v", cfg.WASMTransforms, updated)
+	}
+
+	// Set via comma-separated list and clear via empty string.
+	if err := config.Set(path, "wasm_transforms", "/tmp/x.wasm, /tmp/y.wasm"); err != nil {
+		t.Fatalf("Set(wasm_transforms): %v", err)
+	}
+	cfg, err = config.Load(path)
+	if err != nil {
+		t.Fatalf("Load after Set: %v", err)
+	}
+	if !slices.Equal(cfg.WASMTransforms, []string{"/tmp/x.wasm", "/tmp/y.wasm"}) {
+		t.Errorf("Load after Set WASMTransforms = %v, want [/tmp/x.wasm /tmp/y.wasm]", cfg.WASMTransforms)
+	}
+	if red := cfg.Redacted(); !slices.Equal(red["wasm_transforms"].([]string), []string{"/tmp/x.wasm", "/tmp/y.wasm"}) {
+		t.Errorf("Redacted()[wasm_transforms] = %v", red["wasm_transforms"])
+	}
+
+	if err := config.Set(path, "wasm_transforms", ""); err != nil {
+		t.Fatalf("Set(wasm_transforms, \"\"): %v", err)
+	}
+	cfg, err = config.Load(path)
+	if err != nil {
+		t.Fatalf("Load after clear: %v", err)
+	}
+	if len(cfg.WASMTransforms) != 0 {
+		t.Errorf("after clear WASMTransforms = %v, want empty", cfg.WASMTransforms)
+	}
+}

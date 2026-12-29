@@ -86,7 +86,7 @@ func rootCmd() *cobra.Command {
 	root.PersistentFlags().StringVar(&logFormat, "log-format", "text", "stderr log format: text|json")
 	root.AddCommand(newScrapeCmd(), newExtractCmd(), newConfigCmd(), newAuthCmd(), newCrawlCmd(), newCacheCmd(), newArchiveCmd(), newServeCmd(), newBuildCmd(),
 		newBatchCmd(), newMapCmd(), newProbeCmd(), newSummarizeCmd(), newDiffCmd(), newBrandCmd(), newVerticalCmd(), newShopifyCmd(), newSearchCmd(), newWatchCmd(), newWebhookCmd(), newInitCmd(), newProfileCmd(), newSessionCmd(), newResearchCmd(), newVersionCmd(), newDoctorCmd(),
-		newSchemaCmd(), newRunCmd(), newStatsCmd())
+		newSchemaCmd(), newRunCmd(), newStatsCmd(), newPluginCmd())
 	registerCompletions(root)
 	return root
 }

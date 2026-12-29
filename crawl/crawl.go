@@ -14,6 +14,7 @@ import (
 	"github.com/motherlodelab/magpie/core"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
+	"github.com/motherlodelab/magpie/plugin/wasm"
 	"github.com/motherlodelab/magpie/selector"
 	"github.com/motherlodelab/magpie/session"
 	"github.com/motherlodelab/magpie/store"
@@ -74,6 +75,7 @@ type crawlContext struct {
 	actions   []fetch.Action
 	session   *session.Session
 	startedAt time.Time
+	wasmChain *wasm.Chain
 }
 
 // seedList is the run's seed set — the one home for "which seeds":
@@ -91,6 +93,12 @@ func Run(ctx context.Context, opts Options) (_ Result, err error) {
 	if err != nil {
 		return Result{}, err
 	}
+	chain, err := loadCrawlWASM(ctx, opts.WASMTransforms)
+	if err != nil {
+		return Result{}, err
+	}
+	cc.wasmChain = chain
+	defer func() { _ = cc.wasmChain.Close(context.WithoutCancel(ctx)) }() //nolint:errcheck // teardown unactionable
 	// QA B3: once the row is open, no error return may leave it `running`
 	// (begin's resume tail, seed's sitemap/frontier errors, newWriter).
 	// Paths that already finished it (robots_blocked, finish) are kept.
@@ -370,7 +378,7 @@ func (c *crawlContext) runPipeline(ctx context.Context) (Result, error) {
 					}
 					recs = append(recs, rs...)
 				}
-			} else {
+			} else if !r.Dropped {
 				recs, werr = w.write(r)
 			}
 			if werr != nil {
@@ -404,7 +412,7 @@ func (c *crawlContext) runPipeline(ctx context.Context) (Result, error) {
 	if c.opts.FetchWorkers > 0 {
 		cfg.FetchWorkers = c.opts.FetchWorkers
 	}
-	runErr := core.Run(runCtx, cfg, source, c.fetchPage, c.cleanPage, c.extractPage, sink)
+	runErr := core.Run(runCtx, cfg, source, c.fetchPage, c.cleanPage, c.extractAndTransform, sink)
 	perr, _ := pumpErr.Load().(error) // nil when the pump never failed
 	return c.finish(ctx, w, sinkErr, perr, runErr)
 }

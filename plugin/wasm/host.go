@@ -5,26 +5,28 @@
 //
 //	host module "magpie" exports:
 //	  magpie_log(level:i32, ptr:i32, len:i32)
-//	  magpie_get_input() -> (ptr:i32, len:i32)
-//	    host bump-allocates guest memory and writes the input record JSON
+//	  magpie_get_input() -> i64 = (uint64(ptr)<<32 | uint64(len)), 0 on empty/error
+//	    allocates guest memory via magpie_alloc (if exported) or host bump-alloc
 //	  magpie_set_output(ptr:i32, len:i32)
 //	    host reads guest memory and stores the output
-//	  magpie_config_get(kptr:i32, klen:i32) -> (vptr:i32, vlen:i32)
-//	    whitelisted keys only; miss returns (0,0)
+//	  magpie_config_get(kptr:i32, klen:i32) -> i64 = (uint64(ptr)<<32 | uint64(len))
+//	    whitelisted keys only; miss returns 0
 //	guest exports:
+//	  _initialize() (optional; WASI reactor start, e.g. Go -buildmode=c-shared)
 //	  magpie_api_version() -> i32 = major*10000+minor*100+patch
+//	  magpie_alloc(size:i32) -> i32 (optional; host calls it for get_input/config_get)
 //	  run() -> i32 (0 = ok, else error)
 //
-// Strings cross as (ptr,len) u32 pairs — WithFunc takes numeric types only.
-// The host Grows guest memory and bump-allocates regions for get_input /
-// config_get return values; set_output / log read guest memory, so guests
-// need no malloc.
+// Return values use a single packed i64 so standard Go (GOOS=wasip1
+// GOARCH=wasm go build -buildmode=c-shared), TinyGo, and Rust guests all
+// work without multi-value wasmimport support.
 package wasm
 
 import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"sync"
 	"time"
 
@@ -35,14 +37,21 @@ import (
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
 )
 
-// Defaults: 64 pages = 4 MiB addressable per instance, 10s per call.
+// Defaults: 128 pages = 8 MiB addressable per instance, 10s per call.
 const (
-	DefaultMaxMemoryPages = 64
+	DefaultMaxMemoryPages = 128
 	DefaultTimeout        = 10 * time.Second
-	// maxHostAlloc caps host-side bump allocation per call (4 MiB). It is an
+	// maxHostAlloc caps host-side allocation per call (4 MiB). It is an
 	// independent floor below the runtime page limit: both are always active.
 	maxHostAlloc = 4 << 20
 )
+
+// Options configures a Runner's sandbox bounds and read-only guest config.
+type Options struct {
+	Config         map[string]string
+	MaxMemoryPages uint32
+	Timeout        time.Duration
+}
 
 // Runner compiles a guest once and instantiates it fresh per Transform
 // (spec §7 isolation). Compile once (shared, safe for concurrent
@@ -63,11 +72,17 @@ type LogEntry struct {
 	Message string
 }
 
-// NewRunner compiles wasmBytes and enforces the version gate: the guest
-// must export magpie_api_version ("not a magpie plugin" otherwise) and
-// its major must match core.CoreAPIVersion.
+// NewRunner compiles wasmBytes with default sandbox limits and enforces the
+// version gate: the guest must export magpie_api_version ("not a magpie
+// plugin" otherwise) and its major must match core.CoreAPIVersion.
 func NewRunner(ctx context.Context, wasmBytes []byte) (*Runner, error) {
-	return newRunnerWithConfig(ctx, wasmBytes, nil, DefaultMaxMemoryPages, DefaultTimeout)
+	return NewRunnerWithOptions(ctx, wasmBytes, Options{})
+}
+
+// NewRunnerWithOptions compiles wasmBytes with explicit sandbox and config
+// options, enforcing the magpie_api_version gate.
+func NewRunnerWithOptions(ctx context.Context, wasmBytes []byte, opts Options) (*Runner, error) {
+	return newRunnerWithConfig(ctx, wasmBytes, opts.Config, opts.MaxMemoryPages, opts.Timeout)
 }
 
 func newRunnerWithConfig(ctx context.Context, wasmBytes []byte, config map[string]string, maxPages uint32, timeout time.Duration) (*Runner, error) {
@@ -77,11 +92,11 @@ func newRunnerWithConfig(ctx context.Context, wasmBytes []byte, config map[strin
 	if timeout == 0 {
 		timeout = DefaultTimeout
 	}
-	// Both bounds active: the runtime page limit plus the bump-allocator cap
-	// in alloc (an independent floor when guests grow memory themselves).
+	// Both bounds active: the runtime page limit plus the allocator cap
+	// in writeGuest (an independent floor when guests grow memory themselves).
 	r := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().WithMemoryLimitPages(maxPages))
 	// WASI is link-only: instantiate with no dir preopens, empty env, and
-	// stdout/stderr discarded. TinyGo/Rust guests import
+	// stdout/stderr discarded. Go wasip1/TinyGo/Rust guests import
 	// wasi_snapshot_preview1 unconditionally, so refusing WASI would brick
 	// the guest ecosystem; with zero preopened FDs the filesystem and
 	// sockets stay unreachable (path_open/sock_send return nonzero errno).
@@ -91,7 +106,7 @@ func newRunnerWithConfig(ctx context.Context, wasmBytes []byte, config map[strin
 		_ = r.Close(ctx) //nolint:errcheck // compile failed; teardown unactionable
 		return nil, fmt.Errorf("wasm: compile: %w", err)
 	}
-	rn := &Runner{compiled: compiled, runtime: r, config: config, maxPages: maxPages, timeout: timeout}
+	rn := &Runner{compiled: compiled, runtime: r, config: maps.Clone(config), maxPages: maxPages, timeout: timeout}
 	ver, err := rn.apiVersion(ctx)
 	if err != nil {
 		_ = r.Close(ctx) //nolint:errcheck // gate failed; teardown unactionable
@@ -110,8 +125,19 @@ func coreMajor() uint32 {
 	return maj
 }
 
+func moduleConfig() wazero.ModuleConfig {
+	return wazero.NewModuleConfig().
+		WithName("").
+		WithStartFunctions("_initialize").
+		WithStdin(emptyReader{}).
+		WithStdout(io.Discard).
+		WithStderr(io.Discard)
+}
+
 // Close releases the runtime and compiled module.
 func (r *Runner) Close(ctx context.Context) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	return r.runtime.Close(ctx) //nolint:wrapcheck // teardown passthrough
 }
 
@@ -124,8 +150,8 @@ type callState struct {
 	hasOut bool
 	logs   []LogEntry
 	config map[string]string
-	alloc  uint32 // bump-allocated bytes this call (independent floor)
-	next   uint32 // next free guest address for host writes
+	alloc  uint32 // allocated bytes this call (independent floor)
+	next   uint32 // next free guest address for host bump writes
 }
 
 // Transform runs the guest's run() against input and returns what the guest
@@ -148,11 +174,7 @@ func (r *Runner) Transform(ctx context.Context, input []byte) ([]byte, error) {
 	}
 	defer func() { _ = host.Close(ctx) }() //nolint:errcheck // per-call teardown; failure unactionable
 
-	mod, err := r.runtime.InstantiateModule(ctx, r.compiled, wazero.NewModuleConfig().
-		WithName("").
-		WithStdin(emptyReader{}).
-		WithStdout(io.Discard).
-		WithStderr(io.Discard))
+	mod, err := r.runtime.InstantiateModule(ctx, r.compiled, moduleConfig())
 	if err != nil {
 		return nil, fmt.Errorf("wasm: instantiate: %w", err)
 	}
@@ -162,10 +184,15 @@ func (r *Runner) Transform(ctx context.Context, input []byte) ([]byte, error) {
 	// until the runtime closes with it (ceiling); upgrade to a per-call
 	// runtime with shared CompilationCache if ever observed.
 	callCtx, cancel := context.WithTimeout(ctx, r.timeout)
-	defer cancel()
+	watchDone := make(chan struct{})
 	go func() {
+		defer close(watchDone)
 		<-callCtx.Done()
 		_ = mod.Close(context.WithoutCancel(callCtx)) //nolint:errcheck // watchdog; error unactionable
+	}()
+	defer func() {
+		cancel()
+		<-watchDone
 	}()
 
 	runFn := mod.ExportedFunction("run")
@@ -205,10 +232,7 @@ func (r *Runner) apiVersion(ctx context.Context) (uint32, error) {
 		return 0, err
 	}
 	defer func() { _ = host.Close(ctx) }() //nolint:errcheck // gate teardown
-	mod, err := r.runtime.InstantiateModule(ctx, r.compiled, wazero.NewModuleConfig().
-		WithStdin(emptyReader{}).
-		WithStdout(io.Discard).
-		WithStderr(io.Discard))
+	mod, err := r.runtime.InstantiateModule(ctx, r.compiled, moduleConfig())
 	if err != nil {
 		// Missing host/WASI imports surface here as instantiation failure.
 		return 0, fmt.Errorf("wasm: not a magpie plugin: %w", err)
@@ -237,8 +261,8 @@ func (r *Runner) instantiateHost(ctx context.Context, st *callState) (api.Module
 		}).
 		Export("magpie_log")
 	b.NewFunctionBuilder().
-		WithFunc(func(_ context.Context, mod api.Module) (uint32, uint32) {
-			return writeGuest(mod, st, st.input)
+		WithFunc(func(ctx context.Context, mod api.Module) uint64 {
+			return writeGuestPacked(ctx, mod, st, st.input)
 		}).
 		Export("magpie_get_input")
 	b.NewFunctionBuilder().
@@ -249,15 +273,19 @@ func (r *Runner) instantiateHost(ctx context.Context, st *callState) (api.Module
 		}).
 		Export("magpie_set_output")
 	b.NewFunctionBuilder().
-		WithFunc(func(_ context.Context, mod api.Module, kptr, klen uint32) (uint32, uint32) {
+		WithFunc(func(ctx context.Context, mod api.Module, kptr, klen uint32) uint64 {
 			val, ok := st.config[string(readGuest(mod, kptr, klen))]
 			if !ok {
-				return 0, 0
+				return 0
 			}
-			return writeGuest(mod, st, []byte(val))
+			return writeGuestPacked(ctx, mod, st, []byte(val))
 		}).
 		Export("magpie_config_get")
 	return b.Instantiate(ctx)
+}
+
+func packPtrLen(ptr, length uint32) uint64 {
+	return uint64(ptr)<<32 | uint64(length)
 }
 
 // readGuest copies [ptr,ptr+len) out of guest memory (nil on OOB — a
@@ -273,34 +301,51 @@ func readGuest(mod api.Module, ptr, length uint32) []byte {
 	return append([]byte(nil), buf...)
 }
 
-// writeGuest bump-allocates len(data) bytes in guest memory and copies data
-// in, returning (ptr,len). Allocation grows guest memory on demand and is
-// capped by maxHostAlloc independently of the runtime page limit.
-func writeGuest(mod api.Module, st *callState, data []byte) (uint32, uint32) {
-	if len(data) == 0 {
-		return 0, 0
+// writeGuestPacked allocates len(data) bytes in guest memory (via the
+// guest's magpie_alloc export when present, else host bump allocation),
+// copies data in, and returns (uint64(ptr)<<32 | uint64(len)), or 0 on
+// empty input / cap / OOM.
+func writeGuestPacked(ctx context.Context, mod api.Module, st *callState, data []byte) uint64 {
+	if len(data) == 0 || len(data) > maxHostAlloc {
+		return 0
 	}
-	if st.alloc+uint32(len(data)) > maxHostAlloc {
-		return 0, 0
+	n := uint32(len(data))
+	if st.alloc > maxHostAlloc-n {
+		return 0
 	}
 	mem := mod.Memory()
+	if mem == nil {
+		return 0
+	}
+	if allocFn := mod.ExportedFunction("magpie_alloc"); allocFn != nil {
+		res, err := allocFn.Call(ctx, uint64(n))
+		if err != nil || len(res) == 0 {
+			return 0
+		}
+		ptr := uint32(res[0])
+		if ptr == 0 || !mem.Write(ptr, data) {
+			return 0
+		}
+		st.alloc += n
+		return packPtrLen(ptr, n)
+	}
 	size := mem.Size()
 	if st.next == 0 {
 		st.next = size // first host write starts past current memory
 	}
-	end := st.next + uint32(len(data))
+	end := st.next + n
 	for end > mem.Size() {
 		if _, ok := mem.Grow(1); !ok {
-			return 0, 0
+			return 0
 		}
 	}
 	if !mem.Write(st.next, data) {
-		return 0, 0
+		return 0
 	}
 	addr := st.next
 	st.next = end
-	st.alloc += uint32(len(data))
-	return addr, uint32(len(data))
+	st.alloc += n
+	return packPtrLen(addr, n)
 }
 
 type emptyReader struct{}

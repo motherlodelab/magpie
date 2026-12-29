@@ -3,6 +3,7 @@ package wasm
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -134,10 +135,24 @@ func i32load(off uint32) []byte {
 }
 
 var (
-	drop = []byte{0x1a}
-	end  = []byte{0x0b}
-	none = []byte{0x00} // empty locals vec
+	drop       = []byte{0x1a}
+	end        = []byte{0x0b}
+	none       = []byte{0x00} // empty locals vec
+	oneI64Loc  = []byte{0x01, 0x01, i64}
+	localTee0  = []byte{0x22, 0x00}
+	localGet0  = []byte{0x20, 0x00}
+	i64ShrU    = []byte{0x88}
+	i32WrapI64 = []byte{0xa7}
 )
+
+// unpackI64ToPtrLen unpacks an i64 on the stack (upper32=ptr, lower32=len)
+// into two i32 values (ptr, len) using local 0 (i64).
+func unpackI64ToPtrLen() [][]byte {
+	return [][]byte{
+		localTee0, i64c(32), i64ShrU, i32WrapI64,
+		localGet0, i32WrapI64,
+	}
+}
 
 func body(locals []byte, instrs ...[]byte) []byte {
 	out := append([]byte{}, locals...)
@@ -149,12 +164,12 @@ func body(locals []byte, instrs ...[]byte) []byte {
 
 // host import types (shared by every fixture)
 var (
-	tVoidI32  = functype(nil, []byte{i32})                   // version/run
-	tLog      = functype([]byte{i32, i32, i32}, nil)         // log
-	tGetInput = functype(nil, []byte{i32, i32})              // get_input
-	tSetOut   = functype([]byte{i32, i32}, nil)              // set_output
-	tCfgGet   = functype([]byte{i32, i32}, []byte{i32, i32}) // config_get
-	tEnvSizes = functype([]byte{i32, i32}, []byte{i32})      // environ_sizes_get
+	tVoidI32  = functype(nil, []byte{i32})              // version/run
+	tLog      = functype([]byte{i32, i32, i32}, nil)    // log
+	tGetInput = functype(nil, []byte{i64})              // get_input -> packed (ptr<<32)|len
+	tSetOut   = functype([]byte{i32, i32}, nil)         // set_output
+	tCfgGet   = functype([]byte{i32, i32}, []byte{i64}) // config_get -> packed (ptr<<32)|len
+	tEnvSizes = functype([]byte{i32, i32}, []byte{i32}) // environ_sizes_get
 	tSockSend = functype([]byte{i32, i32, i32, i32, i32}, []byte{i32})
 	tPathOpen = functype([]byte{i32, i32, i32, i32, i32, i64, i64, i32, i32}, []byte{i32})
 )
@@ -168,11 +183,13 @@ func happyGuest(ver int32) []byte {
 		{"magpie", "magpie_get_input", 0, 2},
 		{"magpie", "magpie_set_output", 0, 3},
 	}
-	run := body(none,
+	instrs := [][]byte{
 		i32c(1), i32c(0x2000), i32c(5), call(0), // log(1, "hello")
-		call(1), call(2), // set_output(get_input())
-		i32c(0),
-	)
+		call(1), // get_input() -> i64
+	}
+	instrs = append(instrs, unpackI64ToPtrLen()...)
+	instrs = append(instrs, call(2), i32c(0)) // set_output(ptr, len); return 0
+	run := body(oneI64Loc, instrs...)
 	verf := body(none, i32c(ver))
 	return encodeModule(types, imps, []uint32{0, 0}, [][]byte{run, verf},
 		[]exp{{"magpie_api_version", 0, 4}, {"run", 0, 3}},
@@ -371,18 +388,21 @@ func TestWASM_ConfigGet(t *testing.T) {
 		{"magpie", "magpie_config_get", 0, 1},
 		{"magpie", "magpie_set_output", 0, 2},
 	}
-	run := body(none,
-		i32c(0x1000), i32c(3), call(0), // config_get("key") -> (ptr,len)
-		call(1), // set_output(ptr,len)
-		i32c(0),
-	)
+	instrs := [][]byte{
+		i32c(0x1000), i32c(3), call(0), // config_get("key") -> i64
+	}
+	instrs = append(instrs, unpackI64ToPtrLen()...)
+	instrs = append(instrs, call(1), i32c(0))
+	run := body(oneI64Loc, instrs...)
 	ver := body(none, i32c(10000))
 	mod := encodeModule(types, imps, []uint32{0, 0}, [][]byte{run, ver},
 		[]exp{{"magpie_api_version", 0, 3}, {"run", 0, 2}},
 		1, []seg{{0x1000, []byte("key")}})
-	r, err := newRunnerWithConfig(context.Background(), mod, map[string]string{"key": "val"}, 0, 0)
+	r, err := NewRunnerWithOptions(context.Background(), mod, Options{
+		Config: map[string]string{"key": "val"},
+	})
 	if err != nil {
-		t.Fatalf("NewRunner: %v", err)
+		t.Fatalf("NewRunnerWithOptions: %v", err)
 	}
 	t.Cleanup(func() { _ = r.Close(context.Background()) }) //nolint:errcheck // test teardown; failure unactionable
 	out, err := r.Transform(context.Background(), []byte("{}"))
@@ -391,5 +411,165 @@ func TestWASM_ConfigGet(t *testing.T) {
 	}
 	if string(out) != "val" {
 		t.Errorf("output = %q, want val", out)
+	}
+}
+
+func TestNewRunnerWithOptions(t *testing.T) {
+	if DefaultMaxMemoryPages < 128 {
+		t.Errorf("DefaultMaxMemoryPages = %d, want >= 128", DefaultMaxMemoryPages)
+	}
+	types := [][]byte{tVoidI32, tCfgGet, tSetOut}
+	imps := []imp{
+		{"magpie", "magpie_config_get", 0, 1},
+		{"magpie", "magpie_set_output", 0, 2},
+	}
+	instrs := [][]byte{
+		i32c(0x1000), i32c(3), call(0), // config_get("env") -> i64
+	}
+	instrs = append(instrs, unpackI64ToPtrLen()...)
+	instrs = append(instrs, call(1), i32c(0))
+	run := body(oneI64Loc, instrs...)
+	ver := body(none, i32c(10000))
+	mod := encodeModule(types, imps, []uint32{0, 0}, [][]byte{run, ver},
+		[]exp{{"magpie_api_version", 0, 3}, {"run", 0, 2}},
+		1, []seg{{0x1000, []byte("env")}})
+
+	cfg := map[string]string{"env": "prod"}
+	r, err := NewRunnerWithOptions(context.Background(), mod, Options{
+		Config:         cfg,
+		MaxMemoryPages: 128,
+		Timeout:        5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewRunnerWithOptions: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close(context.Background()) }) //nolint:errcheck // test teardown
+
+	// Mutating caller's config map after construction must not affect Runner.
+	cfg["env"] = "mutated"
+
+	out, err := r.Transform(context.Background(), []byte("{}"))
+	if err != nil {
+		t.Fatalf("Transform: %v", err)
+	}
+	if string(out) != "prod" {
+		t.Errorf("output = %q, want prod", out)
+	}
+}
+
+func TestWASM_GoStdlibReactor(t *testing.T) {
+	dir := t.TempDir()
+	goMod := "module testguest\n\ngo 1.24\n"
+	mainGo := `package main
+
+import (
+	"encoding/json"
+	"unsafe"
+)
+
+//go:wasmimport magpie magpie_log
+func magpieLog(level, ptr, length uint32)
+
+//go:wasmimport magpie magpie_get_input
+func magpieGetInput() uint64
+
+//go:wasmimport magpie magpie_set_output
+func magpieSetOutput(ptr, length uint32)
+
+//go:wasmimport magpie magpie_config_get
+func magpieConfigGet(kptr, klen uint32) uint64
+
+var allocs [][]byte
+
+//go:wasmexport magpie_api_version
+func magpieAPIVersion() uint32 {
+	return 10000
+}
+
+//go:wasmexport magpie_alloc
+func magpieAlloc(size uint32) uint32 {
+	if size == 0 {
+		return 0
+	}
+	b := make([]byte, size)
+	allocs = append(allocs, b)
+	return uint32(uintptr(unsafe.Pointer(&b[0])))
+}
+
+func unpack(v uint64) []byte {
+	ptr := uint32(v >> 32)
+	length := uint32(v)
+	if ptr == 0 || length == 0 {
+		return nil
+	}
+	return unsafe.Slice((*byte)(unsafe.Pointer(uintptr(ptr))), length)
+}
+
+func getConfig(key string) string {
+	kb := []byte(key)
+	if len(kb) == 0 {
+		return ""
+	}
+	v := magpieConfigGet(uint32(uintptr(unsafe.Pointer(&kb[0]))), uint32(len(kb)))
+	return string(unpack(v))
+}
+
+//go:wasmexport run
+func run() uint32 {
+	in := unpack(magpieGetInput())
+	var rec map[string]any
+	if err := json.Unmarshal(in, &rec); err != nil {
+		return 1
+	}
+	if tag := getConfig("tag"); tag != "" {
+		rec["tag"] = tag
+	}
+	msg := []byte("reactor-ok")
+	magpieLog(1, uint32(uintptr(unsafe.Pointer(&msg[0]))), uint32(len(msg)))
+	out, err := json.Marshal(rec)
+	if err != nil {
+		return 2
+	}
+	magpieSetOutput(uint32(uintptr(unsafe.Pointer(&out[0]))), uint32(len(out)))
+	return 0
+}
+
+func main() {}
+`
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(mainGo), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wasmPath := filepath.Join(dir, "guest.wasm")
+	cmd := exec.Command("go", "build", "-buildmode=c-shared", "-o", wasmPath, ".")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOOS=wasip1", "GOARCH=wasm")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("compile wasip1 guest: %v\n%s", err, out)
+	}
+	wasmBytes, err := os.ReadFile(wasmPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := NewRunnerWithOptions(context.Background(), wasmBytes, Options{
+		Config: map[string]string{"tag": "v1"},
+	})
+	if err != nil {
+		t.Fatalf("NewRunnerWithOptions: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close(context.Background()) }) //nolint:errcheck // test teardown
+
+	out, err := r.Transform(context.Background(), []byte(`{"name":"magpie"}`))
+	if err != nil {
+		t.Fatalf("Transform: %v", err)
+	}
+	if !strings.Contains(string(out), `"tag":"v1"`) || !strings.Contains(string(out), `"name":"magpie"`) {
+		t.Errorf("Transform output = %q, want name=magpie and tag=v1", out)
+	}
+	logs := r.LastLogs()
+	if len(logs) != 1 || logs[0].Message != "reactor-ok" {
+		t.Errorf("logs = %+v, want [{1 reactor-ok}]", logs)
 	}
 }
