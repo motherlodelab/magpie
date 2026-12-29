@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
+	"os"
 	"strings"
 
 	"github.com/motherlodelab/magpie/clean"
+	"github.com/motherlodelab/magpie/core"
 	"github.com/motherlodelab/magpie/crawl"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
@@ -141,6 +144,17 @@ func Heal(ctx context.Context, db *store.DB, runID string, o HealOptions) (HealR
 	if err := db.PutSelectors(o.Domain, hash, string(raw), doc.SamplesUsed); err != nil {
 		return HealResult{}, err
 	}
+	if runID != "" {
+		if cerr := db.IncrementRunCounters(runID, 0, 1, 0); cerr != nil {
+			fmt.Fprintf(os.Stderr, "warning: increment run counters: %v\n", cerr)
+		}
+	}
+	core.LogEvent(slog.LevelInfo, core.EventCacheHeal, core.LogFields{
+		RunID:  runID,
+		URL:    o.SeedURL,
+		Domain: o.Domain,
+		Status: "healed",
+	})
 	fields := len(doc.Fields)
 	if doc.Item != nil {
 		fields += len(doc.Item.Fields)

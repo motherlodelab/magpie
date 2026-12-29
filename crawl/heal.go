@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/motherlodelab/magpie/core"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/selector"
 )
@@ -37,7 +38,10 @@ func (c *crawlContext) tryRelocate(st *domainState, domain string, triggered []s
 		if item, ok := selector.RelocateItems(samples, *st.doc.Item, c.opts.Schema); ok {
 			st.doc.Item = &item
 			c.persistDoc(st, domain, len(samples))
-			fmt.Fprintln(os.Stderr, "warning: selector: list container relocated without LLM")
+			c.recordHeal(domain, "")
+			if !core.JSONLogging() {
+				fmt.Fprintln(os.Stderr, "warning: selector: list container relocated without LLM")
+			}
 			return c.withoutItemKeys(triggered)
 		}
 		return triggered
@@ -65,10 +69,13 @@ func (c *crawlContext) tryRelocate(st *domainState, domain string, triggered []s
 		st.doc.Fields[f] = newSel
 		st.doc.Fingerprints[f] = newFP
 		changed = true
-		fmt.Fprintf(os.Stderr, "warning: selector: field %q relocated without LLM\n", f)
+		if !core.JSONLogging() {
+			fmt.Fprintf(os.Stderr, "warning: selector: field %q relocated without LLM\n", f)
+		}
 	}
 	if changed {
 		c.persistDoc(st, domain, len(samples))
+		c.recordHeal(domain, "")
 	}
 	return remaining
 }
@@ -120,6 +127,7 @@ func (c *crawlContext) healField(ctx context.Context, st *domainState, domain, p
 		item, err := selector.SynthesizeItems(ctx, st.healer.Samples(), c.opts.Schema, c.opts.Propose)
 		if err == nil {
 			st.doc.Item = item // nil clears a block that no longer validates
+			c.recordHeal(domain, pageURL)
 		}
 		c.persistDoc(st, domain, len(st.healer.Samples()))
 		triggered = c.withoutItemKeys(triggered)
@@ -174,6 +182,7 @@ func (c *crawlContext) healField(ctx context.Context, st *domainState, domain, p
 		}
 	}
 	c.persistDoc(st, domain, len(samples))
+	c.recordHeal(domain, pageURL)
 }
 
 // hasItemKeys reports whether any triggered key is an item key.

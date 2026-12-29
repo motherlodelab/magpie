@@ -13,6 +13,7 @@ import (
 
 	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/config"
+	"github.com/motherlodelab/magpie/core"
 	"github.com/motherlodelab/magpie/crawl"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
@@ -497,7 +498,9 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 		// scope/SSRF → 2.
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "crawl: run_id=%s pages_ok=%d pages_err=%d records=%d duplicates=%d\n", res.RunID, res.PagesOK, res.PagesErr, res.Records, res.Duplicates)
+	if !core.JSONLogging() {
+		fmt.Fprintf(os.Stderr, "crawl: run_id=%s pages_ok=%d pages_err=%d records=%d duplicates=%d\n", res.RunID, res.PagesOK, res.PagesErr, res.Records, res.Duplicates)
+	}
 	if res.Records == 0 {
 		return fail(3, "crawl: no records extracted")
 	}

@@ -64,11 +64,11 @@ func (d *DB) ActivityByProject(since time.Time, offset time.Duration, projectID 
 
 // ProviderSpend is LLM usage for one provider (llm_calls).
 type ProviderSpend struct {
-	Provider         string
-	Calls            int
-	PromptTokens     int
-	CompletionTokens int
-	USDEstimate      float64
+	Provider         string  `json:"provider"`
+	Calls            int     `json:"calls"`
+	PromptTokens     int     `json:"prompt_tokens"`
+	CompletionTokens int     `json:"completion_tokens"`
+	USDEstimate      float64 `json:"usd_estimate"`
 }
 
 // SpendByProvider sums llm_calls logged at or after since, biggest spend

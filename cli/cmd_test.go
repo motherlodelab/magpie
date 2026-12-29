@@ -18,6 +18,7 @@ import (
 
 	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/config"
+	"github.com/motherlodelab/magpie/core"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/scrape"
 
@@ -28,6 +29,8 @@ import (
 func resetGlobals() {
 	cfgFile, cacheDB, apiKey, proxyFile, projectID = "", "", "", "", ""
 	maxCost = 0
+	logFormat = "text"
+	core.SetJSONLogging(false, nil)
 }
 
 func captureOutput(t *testing.T, fn func()) (string, string) {
