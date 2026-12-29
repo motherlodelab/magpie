@@ -361,6 +361,8 @@ func execPipelineExtract(ctx context.Context, deps scrape.Deps, cfg config.Confi
 	incSel, _ := cfgStringSlice(scfg, "include")
 	excSel, _ := cfgStringSlice(scfg, "exclude")
 	onlyMain := cfgBool(scfg, "only_main_content")
+	mergeAs := strings.TrimSpace(cfgString(scfg, "merge_as"))
+	continueOnError := cfgBool(scfg, "continue_on_error")
 
 	var sch *extract.Schema
 	if schemaRef != "" {
@@ -369,6 +371,25 @@ func execPipelineExtract(ctx context.Context, deps scrape.Deps, cfg config.Confi
 		if err != nil {
 			return err
 		}
+	}
+
+	var byURL map[string]map[string]any
+	if mergeAs != "" {
+		byURL = make(map[string]map[string]any, len(state.records))
+		for _, rec := range state.records {
+			if u, ok := rec["url"].(string); ok && u != "" {
+				byURL[u] = rec
+			}
+		}
+	}
+	mergeRecord := func(targetURL string, val any) {
+		if existing, ok := byURL[targetURL]; ok {
+			existing[mergeAs] = val
+			return
+		}
+		rec := map[string]any{"url": targetURL, mergeAs: val}
+		state.records = append(state.records, rec)
+		byURL[targetURL] = rec
 	}
 
 	records := make([]map[string]any, 0, len(state.urls))
@@ -381,12 +402,24 @@ func execPipelineExtract(ctx context.Context, deps scrape.Deps, cfg config.Confi
 				MaxCost:      cfg.MaxCost,
 			})
 			if err != nil {
+				if continueOnError && ctx.Err() == nil {
+					if mergeAs != "" {
+						mergeRecord(rawURL, map[string]any{"error": err.Error()})
+					} else {
+						records = append(records, map[string]any{"url": rawURL, "error": err.Error()})
+					}
+					continue
+				}
 				return keyHint(err, provider)
 			}
 			tagRunProject(deps.DB, res.RunID)
 			u := res.FinalURL
 			if u == "" {
 				u = rawURL
+			}
+			if mergeAs != "" {
+				mergeRecord(rawURL, map[string]any{"title": res.Title, "summary": res.Summary})
+				continue
 			}
 			records = append(records, map[string]any{
 				"url":     u,
@@ -409,9 +442,30 @@ func execPipelineExtract(ctx context.Context, deps scrape.Deps, cfg config.Confi
 			Vertical:   verticalName,
 		})
 		if err != nil {
+			if continueOnError && ctx.Err() == nil {
+				if mergeAs != "" {
+					mergeRecord(rawURL, map[string]any{"error": err.Error()})
+				} else {
+					records = append(records, map[string]any{"url": rawURL, "error": err.Error()})
+				}
+				continue
+			}
 			return keyHint(err, provider)
 		}
 		tagRunProject(deps.DB, res.RunID)
+		if mergeAs != "" {
+			var extracted any
+			switch {
+			case res.Record != nil:
+				extracted = maps.Clone(res.Record)
+			case len(res.Records) > 0:
+				extracted = res.Records
+			default:
+				extracted = map[string]any{"title": res.Title, "markdown": res.Markdown}
+			}
+			mergeRecord(rawURL, extracted)
+			continue
+		}
 		u := res.FinalURL
 		if u == "" {
 			u = rawURL
@@ -469,7 +523,9 @@ func execPipelineExtract(ctx context.Context, deps scrape.Deps, cfg config.Confi
 			records = append(records, rec)
 		}
 	}
-	state.records = records
+	if mergeAs == "" {
+		state.records = records
+	}
 	return nil
 }
 

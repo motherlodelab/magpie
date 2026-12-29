@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "cash_on_hand": {
+      "type": "number"
+    },
+    "cycles": {
+      "items": {
+        "type": "number"
+      },
+      "type": "array"
+    },
+    "entity_type": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "office": {
+      "type": "string"
+    },
+    "party": {
+      "type": "string"
+    },
+    "source_url": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    },
+    "total_disbursements": {
+      "type": "number"
+    },
+    "total_receipts": {
+      "type": "number"
+    }
+  },
+  "required": [],
+  "title": "FEC",
+  "type": "object"
+}

@@ -361,3 +361,66 @@ func (b *corpusTaskLLM) Extract(_ context.Context, in extract.ExtractInput) (ext
 func (b *corpusTaskLLM) PromptText(_ context.Context, system, user string) (string, extract.TokenUsage, error) {
 	return b.answer(taskOfText(system), user), extract.TokenUsage{USDEstimate: 0.001}, nil
 }
+
+func TestMCPResearch_PollVsResume(t *testing.T) {
+	cs, db := researchServer(t, 0, nil)
+	const runID = "mcp-resume-1"
+	const pageURL = "https://alpha.example/report"
+	if err := db.BeginRun(runID, "research"); err != nil {
+		t.Fatal(err)
+	}
+	planJSON := `{"brief":"How alpha moved.","angles":[{"question":"How did alpha move?","queries":["alpha index"]}]}`
+	optsJSON := `{"provider":"openai","model":"gpt-4o-mini","max_cost_usd":1,"effort":"quick","search":["searxng"]}`
+	if err := db.PutResearchRun(store.ResearchRun{
+		RunID: runID, Question: "How did the alpha index move?", Plan: planJSON, Options: optsJSON,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	checkedAt, err := db.RecordSnapshot(pageURL, researchQuote+" across all surveyed regions.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Enqueue(runID, []string{pageURL}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.MarkDone(runID, store.URLHash(pageURL)); err != nil {
+		t.Fatal(err)
+	}
+	ids, err := db.PutFacts(runID, []store.Fact{{
+		Claim: "The alpha index rose 12% in 2025.", Quote: researchQuote,
+		URL: pageURL, CheckedAt: checkedAt, Confidence: 0.9,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetFactStatus(runID, ids[0], "verified", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.FinishResearchRun(runID, "failed", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.FinishRun(runID, 1, 0, "error"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Default (resume omitted / false) polls read-only with 0 LLM calls.
+	before := llmCalls(t, db)
+	polled := decodeOut(t, callTool(t, cs, "research", map[string]any{"run_id": runID}, ""))
+	if polled["status"] != "failed" {
+		t.Errorf("poll status = %v, want failed", polled["status"])
+	}
+	if after := llmCalls(t, db); after != before {
+		t.Errorf("poll made %d LLM calls, want 0", after-before)
+	}
+
+	// Resume=true with unknown run_id returns explicit error.
+	if msg := toolErrText(t, callTool(t, cs, "research", map[string]any{"run_id": "no-such-mcp-run", "resume": true}, "")); !strings.Contains(msg, "not found") {
+		t.Errorf("unknown resume error = %s, want not found", msg)
+	}
+
+	// Resume=true completes the failed run to done.
+	resumed := decodeOut(t, callTool(t, cs, "research", map[string]any{"run_id": runID, "resume": true}, ""))
+	if resumed["status"] != "done" || !strings.Contains(fmt.Sprint(resumed["report"]), pageURL) {
+		t.Errorf("resumed = %v, want done with report citing %s", resumed, pageURL)
+	}
+}

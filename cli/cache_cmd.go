@@ -2,12 +2,14 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"sort"
 	"strings"
 
+	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/scrape"
 	"github.com/motherlodelab/magpie/selector"
 	"github.com/motherlodelab/magpie/store"
@@ -196,10 +198,8 @@ func runCacheHeal(cmd *cobra.Command, _ []string) error {
 		model = modelFlag
 	}
 	key := cfg.APIKey(provider)
-	if err := preflightProviderAuth(provider, key); err != nil {
-		return err
-	}
-	if strings.EqualFold(provider, "ollama") {
+	authErr := preflightProviderAuth(provider, key)
+	if authErr == nil && strings.EqualFold(provider, "ollama") {
 		if _, err := scrape.ResolveOllamaHost(cfg.OllamaHost); err != nil {
 			return err
 		}
@@ -232,9 +232,16 @@ func runCacheHeal(cmd *cobra.Command, _ []string) error {
 			finishHeal(0, 0, status)
 		}
 	}()
-	ex, err := newExtractor(provider, key, model, sch, db, runID, cfg.OllamaHost)
-	if err != nil {
-		return err
+	// When provider credentials are absent, proceed with Extractor: nil so
+	// deterministic fingerprint relocation can still heal with 0 LLM calls;
+	// if relocation declines or no prior fingerprints exist, return authErr
+	// (preserving the provider-specific hint and exit code 7).
+	var ex extract.Extractor
+	if authErr == nil {
+		ex, err = newExtractor(provider, key, model, sch, db, runID, cfg.OllamaHost)
+		if err != nil {
+			return err
+		}
 	}
 	res, err := scrape.Heal(ctx, db, runID, scrape.HealOptions{
 		Domain:    domain,
@@ -246,10 +253,17 @@ func runCacheHeal(cmd *cobra.Command, _ []string) error {
 		MaxCost:   cfg.MaxCost,
 	})
 	if err != nil {
+		if authErr != nil && errors.Is(err, scrape.ErrHealNoExtractor) {
+			return authErr
+		}
 		return err
 	}
 	finishHeal(res.Samples, 0, "finished")
-	fmt.Fprintf(os.Stderr, "cache: healed %s (%d fields from %d samples)\n", domain, res.Fields, res.Samples)
+	if res.Method != "" {
+		fmt.Fprintf(os.Stderr, "cache: healed %s (%d fields from %d samples, method=%s)\n", domain, res.Fields, res.Samples, res.Method)
+	} else {
+		fmt.Fprintf(os.Stderr, "cache: healed %s (%d fields from %d samples)\n", domain, res.Fields, res.Samples)
+	}
 	return nil
 }
 

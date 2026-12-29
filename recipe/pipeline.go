@@ -224,6 +224,14 @@ func validatePipelineStep(id string, st PipelineStep) error {
 		if err := checkOptionalStrSlice(cfg, "exclude", id, "extract"); err != nil {
 			return err
 		}
+		if raw, exists := cfg["merge_as"]; exists && raw != nil {
+			if _, ok := raw.(string); !ok {
+				return fmt.Errorf("recipe: pipeline: step %q: extract config.merge_as must be a string", id)
+			}
+		}
+		if err := checkOptionalBool(cfg, "continue_on_error", id, "extract"); err != nil {
+			return err
+		}
 
 	case StepTransform:
 		if err := checkOptionalStrSlice(cfg, "wasm", id, "transform"); err != nil {

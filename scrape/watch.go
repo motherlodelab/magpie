@@ -5,15 +5,21 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/motherlodelab/magpie/clean"
+	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/store"
 	"github.com/motherlodelab/magpie/webhook"
 )
+
+// ErrNotJSON marks a JSON-aware watch (--jq / --json-diff) whose target
+// returned a non-JSON body (ExitCode → 8).
+var ErrNotJSON = errors.New("scrape: watch: expected JSON response")
 
 // WatchResult is one watch check. WebhookStatus: "" (not fired —
 // no change or no webhook), "sent", or "failed: …".
@@ -36,6 +42,9 @@ type WatchResult struct {
 	WordsDelta   int
 	LinksAdded   []string
 	LinksRemoved []string
+	// JSONDiff is populated when JQ or JSONDiff watch mode detects a
+	// structural change; nil for markdown/word-diff watches.
+	JSONDiff *JSONDiff
 }
 
 // CheckForChange runs one zero-LLM check: scrape the URL markdown-only,
@@ -51,6 +60,9 @@ func CheckForChange(ctx context.Context, d Deps, rawURL string, o Options) (Watc
 	// Zero-LLM is enforced, not hoped for: a caller-supplied schema must
 	// never turn a price watch into token spend.
 	o.Schema = nil
+	if o.JQ != "" || o.JSONDiff {
+		return checkForJSONChange(ctx, d, rawURL, o)
+	}
 	res, err := runAs(ctx, d, rawURL, o, "watch")
 	if err != nil {
 		return WatchResult{}, err
@@ -80,6 +92,93 @@ func CheckForChange(ctx context.Context, d Deps, rawURL string, o Options) (Watc
 	}
 	// CheckedAt is the stored key, so the webhook below carries it too.
 	if out.CheckedAt, err = d.DB.PutSnapshot(rawURL, newHash, res.Markdown, out.Changed); err != nil {
+		return WatchResult{}, err
+	}
+	if out.Changed && o.Webhook != "" {
+		out.WebhookStatus = postWebhook(ctx, d.DB, rawURL, o.Webhook, out)
+	}
+	return out, nil
+}
+
+// checkForJSONChange runs the JSON-aware watch path (--jq / --json-diff):
+// fetches raw response bytes (bypassing HTML->Markdown cleaning), applies
+// any JQ filter, canonicalizes JSON, diffs semantically against the stored
+// snapshot, stores the new canonical JSON snapshot, and fires the webhook
+// once on structural change.
+func checkForJSONChange(ctx context.Context, d Deps, rawURL string, o Options) (WatchResult, error) {
+	if err := ValidateOptions(o); err != nil {
+		return WatchResult{}, err
+	}
+	var filter *JSONFilter
+	if o.JQ != "" {
+		var err error
+		filter, err = ParseJSONFilter(o.JQ)
+		if err != nil {
+			return WatchResult{}, &OptionsError{fmt.Sprintf("scrape: watch: %v", err)}
+		}
+	}
+	f := d.Fetcher
+	if f == nil {
+		sf, err := fetch.NewStaticFetcher()
+		if err != nil {
+			return WatchResult{}, err
+		}
+		defer func() { _ = sf.Close() }() //nolint:errcheck // close unactionable
+		f = sf
+	}
+	resp, err := f.Fetch(ctx, fetch.FetchRequest{
+		URL:     rawURL,
+		Lang:    o.Lang,
+		Headers: o.Headers,
+		Proxy:   o.Proxy,
+		Timeout: o.Timeout,
+	})
+	if err != nil {
+		return WatchResult{}, err
+	}
+	if resp == nil || resp.StatusCode < 200 || resp.StatusCode > 299 {
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode
+		}
+		return WatchResult{}, fmt.Errorf("scrape: watch: GET %s: HTTP %d", rawURL, status)
+	}
+	var val any
+	if err := json.Unmarshal(resp.HTML, &val); err != nil {
+		return WatchResult{}, fmt.Errorf("%w for --jq/--json-diff: %v", ErrNotJSON, err)
+	}
+	if filter != nil {
+		val, err = filter.Eval(val)
+		if err != nil {
+			return WatchResult{}, fmt.Errorf("scrape: watch: jq eval: %w", err)
+		}
+	}
+	canonical, err := CanonicalJSON(val)
+	if err != nil {
+		return WatchResult{}, fmt.Errorf("scrape: watch: canonicalize json: %w", err)
+	}
+	newHash := sha256Hex(canonical)
+	out := WatchResult{URL: rawURL, NewHash: newHash}
+	prev, ok, err := d.DB.LatestWatchSnapshot(rawURL)
+	if err != nil {
+		return WatchResult{}, err
+	}
+	if ok {
+		out.OldHash = prev.ContentHash
+		if prev.ContentHash != newHash {
+			jd, derr := DiffJSON(prev.Markdown, canonical)
+			if derr != nil {
+				// Previous snapshot might not be JSON (e.g. switching modes); treat as changed.
+				out.Changed = true
+				out.Diff = "(changed — previous snapshot was not JSON)\n"
+			} else if !jd.Empty() {
+				out.Changed = true
+				out.JSONDiff = jd
+				out.Diff = jd.Summary
+			}
+		}
+	}
+	if out.CheckedAt, err = d.DB.PutSnapshot(rawURL, newHash, canonical, out.Changed); err != nil {
 		return WatchResult{}, err
 	}
 	if out.Changed && o.Webhook != "" {

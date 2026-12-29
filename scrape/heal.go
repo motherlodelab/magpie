@@ -24,6 +24,10 @@ import (
 // samples from the seed site (ExitCode → 3).
 var ErrHealTooFew = errors.New("scrape: too few usable samples")
 
+// ErrHealNoExtractor marks a selector heal that could not relocate
+// deterministically and has no LLM extractor configured (ExitCode → 7).
+var ErrHealNoExtractor = errors.New("scrape: heal requires an extractor")
+
 // HealOptions configures one selector re-synthesis pass.
 type HealOptions struct {
 	Domain    string
@@ -40,12 +44,15 @@ type HealOptions struct {
 type HealResult struct {
 	Samples int
 	Fields  int
+	Method  string // "deterministic" | "llm"
 }
 
-// Heal runs a bounded BFS (≤3 usable samples, queue+samples ≤6) from
-// o.SeedURL, extracts ground-truth records through o.Extractor, enforces
-// CheckCostCeiling before each LLM call, synthesizes CSS/JSON-LD selectors,
-// and stores them for o.Domain under selector.SchemaHash(o.Schema).
+// Heal runs a bounded BFS from o.SeedURL. When a prior cached SelectorDoc
+// with ElementFP fingerprints exists for (o.Domain, SchemaHash), it tries
+// truth-free deterministic relocation first (0 LLM calls). If relocation
+// declines or no prior fingerprints exist, it falls back to LLM extraction
+// + selector.Synthesize over the fetched pages (enforcing CheckCostCeiling
+// before each LLM call).
 func Heal(ctx context.Context, db *store.DB, runID string, o HealOptions) (HealResult, error) {
 	if db == nil {
 		return HealResult{}, fmt.Errorf("scrape: heal requires a store DB")
@@ -59,9 +66,25 @@ func Heal(ctx context.Context, db *store.DB, runID string, o HealOptions) (HealR
 	if o.Schema == nil {
 		return HealResult{}, fmt.Errorf("scrape: heal requires a schema")
 	}
-	if o.Extractor == nil {
-		return HealResult{}, fmt.Errorf("scrape: heal requires an extractor")
+
+	hash := selector.SchemaHash(o.Schema)
+	var oldDoc selector.SelectorDoc
+	hasPriorFPs := false
+	rawOld, ok, gerr := db.GetSelectors(o.Domain, hash)
+	if gerr != nil {
+		return HealResult{}, gerr
 	}
+	if ok && rawOld != "" {
+		if uerr := json.Unmarshal([]byte(rawOld), &oldDoc); uerr == nil {
+			if len(oldDoc.Fingerprints) > 0 || (oldDoc.Item != nil && oldDoc.Item.ContainerFP.Tag != "") {
+				hasPriorFPs = true
+			}
+		}
+	}
+	if o.Extractor == nil && !hasPriorFPs {
+		return HealResult{}, fmt.Errorf("%w", ErrHealNoExtractor)
+	}
+
 	f := o.Fetcher
 	if f == nil {
 		sf, err := fetch.NewStaticFetcher()
@@ -71,24 +94,30 @@ func Heal(ctx context.Context, db *store.DB, runID string, o HealOptions) (HealR
 		defer func() { _ = sf.Close() }() //nolint:errcheck // close unactionable
 		f = sf
 	}
+
+	type fetchedPage struct {
+		rawURL   string
+		finalURL string
+		html     []byte
+		cleaned  clean.CleanedPage
+	}
 	seen := map[string]bool{o.SeedURL: true}
 	queue := []string{o.SeedURL}
-	var samples []selector.SynthSample
-	for len(queue) > 0 && len(samples) < 3 {
+	fetchNext := func(collected int) (fetchedPage, bool, error) {
 		if err := ctx.Err(); err != nil {
-			return HealResult{}, err
+			return fetchedPage{}, false, err
 		}
 		rawURL := queue[0]
 		queue = queue[1:]
 		resp, ferr := f.Fetch(ctx, fetch.FetchRequest{URL: rawURL})
 		if ferr != nil {
 			if err := ctx.Err(); err != nil {
-				return HealResult{}, err
+				return fetchedPage{}, false, err
 			}
-			continue
+			return fetchedPage{}, false, nil
 		}
 		if resp == nil || resp.StatusCode/100 != 2 {
-			continue
+			return fetchedPage{}, false, nil
 		}
 		finalURL := resp.FinalURL
 		if finalURL == "" {
@@ -97,41 +126,133 @@ func Heal(ctx context.Context, db *store.DB, runID string, o HealOptions) (HealR
 		cleaned, cerr := clean.Clean(ctx, clean.RawPage{HTML: resp.HTML, URL: rawURL, FinalURL: finalURL})
 		if cerr != nil {
 			if err := ctx.Err(); err != nil {
-				return HealResult{}, err
+				return fetchedPage{}, false, err
 			}
+			return fetchedPage{}, false, nil
+		}
+		for _, link := range harvestLinks(resp.HTML, finalURL, o.Domain) {
+			if !seen[link] && len(queue)+collected+1 < 6 {
+				seen[link] = true
+				queue = append(queue, link)
+			}
+		}
+		return fetchedPage{rawURL: rawURL, finalURL: finalURL, html: resp.HTML, cleaned: cleaned}, true, nil
+	}
+
+	var fetched []fetchedPage
+	// Fetch bounded BFS pages first (zero LLM calls). Cap at 6 fetched pages
+	// (3 when deterministic heal is possible and succeeds on the first 3).
+	for len(queue) > 0 && len(fetched) < 6 {
+		p, ok, err := fetchNext(len(fetched))
+		if err != nil {
+			return HealResult{}, err
+		}
+		if !ok {
 			continue
 		}
-		if cerr := CheckCostCeiling(db, runID, o.Provider, o.Model, cleaned.Markdown, o.MaxCost); cerr != nil {
-			return HealResult{}, cerr
+		fetched = append(fetched, p)
+		// Once we have 3 fetched pages and prior fingerprints, try deterministic
+		// heal immediately so we don't fetch extra pages unnecessarily.
+		if hasPriorFPs && len(fetched) == 3 {
+			break
+		}
+	}
+
+	if hasPriorFPs && len(fetched) >= 2 {
+		htmls := make([]string, len(fetched))
+		for i, p := range fetched {
+			htmls[i] = string(p.html)
+		}
+		if healed, ok := selector.RelocateDocBlind(htmls, oldDoc, o.Schema); ok {
+			healed.Domain = o.Domain
+			raw, err := json.Marshal(healed)
+			if err != nil {
+				return HealResult{}, err
+			}
+			if err := db.PutSelectors(o.Domain, hash, string(raw), healed.SamplesUsed); err != nil {
+				return HealResult{}, err
+			}
+			if runID != "" {
+				if cerr := db.IncrementRunCounters(runID, 0, 1, 0); cerr != nil {
+					fmt.Fprintf(os.Stderr, "warning: increment run counters: %v\n", cerr)
+				}
+			}
+			core.LogEvent(slog.LevelInfo, core.EventCacheHeal, core.LogFields{
+				RunID:  runID,
+				URL:    o.SeedURL,
+				Domain: o.Domain,
+				Status: "healed_deterministic",
+			})
+			fields := len(healed.Fields)
+			if healed.Item != nil {
+				fields += len(healed.Item.Fields)
+			}
+			return HealResult{Samples: len(fetched), Fields: fields, Method: "deterministic"}, nil
+		}
+	}
+
+	if o.Extractor == nil {
+		return HealResult{}, fmt.Errorf("%w: deterministic heal below threshold and no LLM extractor configured", ErrHealNoExtractor)
+	}
+
+	// LLM fallback: extract ground truth over the already-fetched pages first
+	// (no duplicate fetches!), then continue BFS if more usable samples are needed.
+	var samples []selector.SynthSample
+	extractPage := func(p fetchedPage) error {
+		if cerr := CheckCostCeiling(db, runID, o.Provider, o.Model, p.cleaned.Markdown, o.MaxCost); cerr != nil {
+			return cerr
 		}
 		res, xerr := o.Extractor.Extract(ctx, extract.ExtractInput{
-			Markdown: cleaned.Markdown, StructuredData: cleaned.StructuredData,
+			Markdown: p.cleaned.Markdown, StructuredData: p.cleaned.StructuredData,
 			Schema: o.Schema, Purpose: "synth",
 		})
 		if xerr != nil {
 			if errors.Is(xerr, crawl.ErrCostCeiling) {
-				return HealResult{}, xerr
+				return xerr
 			}
 			if err := ctx.Err(); err != nil {
-				return HealResult{}, err
+				return err
 			}
-			continue
+			return nil
 		}
 		if !healRetains(res.Record, o.Schema) {
+			return nil
+		}
+		samples = append(samples, selector.SynthSample{URL: p.finalURL, HTML: string(p.html), Sidecar: p.cleaned.StructuredData, Truth: res.Record})
+		return nil
+	}
+
+	for _, p := range fetched {
+		if len(samples) >= 3 {
+			break
+		}
+		if err := ctx.Err(); err != nil {
+			return HealResult{}, err
+		}
+		if err := extractPage(p); err != nil {
+			return HealResult{}, err
+		}
+	}
+	for len(queue) > 0 && len(samples) < 3 {
+		p, ok, err := fetchNext(len(samples))
+		if err != nil {
+			return HealResult{}, err
+		}
+		if !ok {
 			continue
 		}
-		samples = append(samples, selector.SynthSample{URL: finalURL, HTML: string(resp.HTML), Sidecar: cleaned.StructuredData, Truth: res.Record})
-		for _, link := range harvestLinks(resp.HTML, finalURL, o.Domain) {
-			if !seen[link] && len(queue)+len(samples) < 6 {
-				seen[link] = true
-				queue = append(queue, link)
-			}
+		if err := extractPage(p); err != nil {
+			return HealResult{}, err
 		}
 	}
 	if len(samples) < 2 {
 		return HealResult{}, fmt.Errorf("%w: only %d usable sample(s) from %s; need at least 2", ErrHealTooFew, len(samples), o.SeedURL)
 	}
-	doc, err := selector.Synthesize(ctx, samples, o.Schema, nil, nil)
+	var propose selector.ProposeFunc
+	if hasPriorFPs {
+		propose = selector.NewDeterministicProposer(oldDoc, o.Schema)
+	}
+	doc, err := selector.Synthesize(ctx, samples, o.Schema, propose, nil)
 	if err != nil {
 		return HealResult{}, err
 	}
@@ -140,7 +261,6 @@ func Heal(ctx context.Context, db *store.DB, runID string, o HealOptions) (HealR
 	if err != nil {
 		return HealResult{}, err
 	}
-	hash := selector.SchemaHash(o.Schema)
 	if err := db.PutSelectors(o.Domain, hash, string(raw), doc.SamplesUsed); err != nil {
 		return HealResult{}, err
 	}
@@ -159,7 +279,7 @@ func Heal(ctx context.Context, db *store.DB, runID string, o HealOptions) (HealR
 	if doc.Item != nil {
 		fields += len(doc.Item.Fields)
 	}
-	return HealResult{Samples: len(samples), Fields: fields}, nil
+	return HealResult{Samples: len(samples), Fields: fields, Method: "llm"}, nil
 }
 
 // healRetains is the heal's sample retention rule: every required field

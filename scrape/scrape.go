@@ -84,6 +84,11 @@ func runAs(ctx context.Context, d Deps, rawURL string, o Options, command string
 	if o.Vertical != "" && o.Vertical != "auto" {
 		ex, _ := vertical.Lookup(o.Vertical)
 		explicit = &ex
+		if explicit.NormalizeInput != nil {
+			if norm, ok := explicit.NormalizeInput(rawURL); ok {
+				rawURL = norm
+			}
+		}
 	}
 	if len(o.WASMTransforms) > 0 {
 		extra, werr := loadWASMChain(ctx, o.WASMTransforms)

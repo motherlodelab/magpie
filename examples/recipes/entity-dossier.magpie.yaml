@@ -1,0 +1,37 @@
+version: 1
+kind: pipeline
+name: "Entity Dossier"
+description: "Zero-LLM OSINT recon dossier for a domain: DNS, RDAP, and CT logs merged into one JSONL record."
+vars:
+  domain: "example.com"
+  out: ""
+steps:
+  - id: target
+    type: source
+    config:
+      mode: urls
+      urls:
+        - "https://${domain}"
+  - id: dns
+    type: extract
+    config:
+      vertical: dns
+      merge_as: dns
+      continue_on_error: true
+  - id: rdap
+    type: extract
+    config:
+      vertical: rdap
+      merge_as: rdap
+      continue_on_error: true
+  - id: ct_log
+    type: extract
+    config:
+      vertical: ct_log
+      merge_as: ct_log
+      continue_on_error: true
+  - id: dossier
+    type: sink
+    config:
+      format: jsonl
+      out: "${out}"

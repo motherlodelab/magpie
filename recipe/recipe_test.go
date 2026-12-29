@@ -462,7 +462,7 @@ func TestSpecKeys(t *testing.T) {
 	t.Parallel()
 	for kind, want := range map[Kind][]string{
 		KindScrape:   {"url", "schema", "vertical", "render", "page_format", "format", "out", "no_cache", "include", "exclude", "only_main_content", "header_profile", "as", "cookies", "browser", "viewport", "lang", "actions", "capture_xhr", "suggest_api", "cdp_url", "headers", "block_assets", "full_page", "provider", "model"},
-		KindWatch:    {"url", "every", "webhook", "once", "render", "lang"},
+		KindWatch:    {"url", "every", "webhook", "once", "render", "lang", "jq", "json_diff"},
 		KindResearch: {"question", "effort", "provider", "model", "judge_provider", "judge_model", "allow_domain", "deny_domain", "prefer_domain", "search_provider", "from", "to", "json"},
 	} {
 		got, err := SpecKeys(kind)

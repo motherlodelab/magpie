@@ -109,12 +109,14 @@ type BatchSpec struct {
 // Ctrl-C, exactly like the CLI — the scheduler is cron/systemd/GitHub
 // Actions driving `once: true`.
 type WatchSpec struct {
-	URL     string `yaml:"url"`
-	Every   string `yaml:"every"` // a duration, at least the CLI floor (30s)
-	Webhook string `yaml:"webhook"`
-	Once    bool   `yaml:"once"`
-	Render  string `yaml:"render"`
-	Lang    string `yaml:"lang"`
+	URL      string `yaml:"url"`
+	Every    string `yaml:"every"` // a duration, at least the CLI floor (30s)
+	Webhook  string `yaml:"webhook"`
+	Once     bool   `yaml:"once"`
+	Render   string `yaml:"render"`
+	Lang     string `yaml:"lang"`
+	JQ       string `yaml:"jq"`
+	JSONDiff bool   `yaml:"json_diff"`
 }
 
 // ResearchSpec is `magpie research`. A recipe never prompts for the plan:

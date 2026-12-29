@@ -3,6 +3,7 @@ package vertical_test
 import (
 	"encoding/json"
 	"flag"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -152,6 +153,21 @@ var schemaCases = map[string][]schemaCase{
 	"pubmed": {
 		{"efetch xml", "https://pubmed.ncbi.nlm.nih.gov/33301246/", map[string]string{"eutils.ncbi.nlm.nih.gov": "pubmed.xml"}, nil},
 	},
+	"dns": {
+		{"records and flags", "https://example.com", nil, nil},
+	},
+	"rdap": {
+		{"rfc 7483 domain", "https://example.com", map[string]string{
+			"data.iana.org/rdap/dns.json":                 "rdap_bootstrap.json",
+			"rdap.verisign.com/com/v1/domain/example.com": "rdap_example.json",
+		}, nil},
+	},
+	"ct_log": {
+		{"crt.sh entries", "https://example.com", map[string]string{"crt.sh/": "ct_log_example.json"}, nil},
+	},
+	"fec": {
+		{"openfec candidate", "fec://P80001571", map[string]string{"api.open.fec.gov/v1/candidate/P80001571/": "fec_candidate.json"}, nil},
+	},
 }
 
 // registeredNames returns vertical.List() names in registry order.
@@ -161,8 +177,8 @@ func registeredNames(t *testing.T) []string {
 	for _, info := range vertical.List() {
 		names = append(names, info.Name)
 	}
-	if len(names) != 29 {
-		t.Fatalf("vertical.List() = %d extractors (%v), want the 29 this contract was written against", len(names), names)
+	if len(names) != 33 {
+		t.Fatalf("vertical.List() = %d extractors (%v), want the 33 this contract was written against", len(names), names)
 	}
 	return names
 }
@@ -221,6 +237,18 @@ func TestVerticalSchema_Contract(t *testing.T) {
 				t.Fatalf("Schema(%q) does not compile: %v\n%s", name, err, raw)
 			}
 			ex, _ := vertical.Lookup(name)
+			if name == "dns" {
+				vertical.SetDNSLookupForTest(t, fakeDNS{
+					ips: map[string][]net.IPAddr{"example.com": {{IP: net.ParseIP("93.184.216.34")}}},
+					txt: map[string][]string{"example.com": {"v=spf1 ~all"}},
+				})
+			}
+			if name == "rdap" {
+				vertical.ResetRDAPCacheForTest(t)
+			}
+			if name == "fec" {
+				t.Setenv("MAGPIE_FEC_API_KEY", "test-key")
+			}
 			for _, tc := range cases {
 				rec := runSchemaCase(t, ex, tc)
 				doc, err := json.Marshal(rec)

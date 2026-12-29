@@ -28,6 +28,8 @@ func ExitCode(err error) int {
 	case errors.As(err, &oe):
 		code = 2
 	case errors.Is(err, ErrMissingKey),
+		errors.Is(err, ErrHealNoExtractor),
+		errors.Is(err, vertical.ErrMissingKey),
 		errors.Is(err, extract.ErrOAuthNotConfigured),
 		errors.Is(err, extract.ErrNotSignedIn),
 		errors.Is(err, extract.ErrOAuthReauth),
@@ -39,7 +41,8 @@ func ExitCode(err error) int {
 		code = 8
 	case errors.Is(err, crawl.ErrCostCeiling):
 		code = 6
-	case errors.Is(err, clean.ErrQuality):
+	case errors.Is(err, clean.ErrQuality),
+		errors.Is(err, ErrNotJSON):
 		code = 8
 	case errors.Is(err, crawl.ErrRobotsBlocked):
 		code = 5

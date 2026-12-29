@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "a": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "aaaa": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "cname": {
+      "type": "string"
+    },
+    "domain": {
+      "type": "string"
+    },
+    "has_dmarc": {
+      "type": "boolean"
+    },
+    "has_spf": {
+      "type": "boolean"
+    },
+    "mx": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "pref": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "host",
+          "pref"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "ns": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "txt": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [],
+  "title": "DNS",
+  "type": "object"
+}

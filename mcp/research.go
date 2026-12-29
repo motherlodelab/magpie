@@ -33,7 +33,8 @@ type ResearchIn struct {
 	SearchProviders StringList `json:"search_providers,omitempty" jsonschema:"search backends (default: duckduckgo, plus searxng when configured; keyed backends must be named)"`
 	CorpusDirs      StringList `json:"corpus_dirs,omitempty" jsonschema:"local files or directories to ground the research on (PDF, Markdown, DOCX, HTML, CSV, XLSX, XML, TXT; refused unless MAGPIE_CORPUS_ROOT is set and contains every path)"`
 	FromRun         string     `json:"from_run,omitempty" jsonschema:"prior crawl or batch run_id whose stored records ground the research"`
-	RunID           string     `json:"run_id,omitempty" jsonschema:"poll a previous run instead of starting one (send it without question); a new run's id arrives in its first progress message"`
+	RunID           string     `json:"run_id,omitempty" jsonschema:"poll a previous run instead of starting one (send it without question); combine with resume=true to continue an interrupted or failed run"`
+	Resume          FlexBool   `json:"resume,omitempty" jsonschema:"when true with run_id, resume an interrupted or failed run instead of polling read-only"`
 }
 
 // ResearchOut is the research tool output.
@@ -71,14 +72,47 @@ type UnreadableOut struct {
 func handleResearch(d Deps) func(context.Context, *sdk.CallToolRequest, ResearchIn) (*sdk.CallToolResult, ResearchOut, error) {
 	return func(ctx context.Context, req *sdk.CallToolRequest, in ResearchIn) (*sdk.CallToolResult, ResearchOut, error) {
 		question := strings.TrimSpace(in.Question)
+		runIDArg := strings.TrimSpace(in.RunID)
 		switch {
-		case in.RunID != "" && question != "":
+		case runIDArg != "" && question != "":
 			// A client echoing inputs must not start a second paid run.
-			return nil, ResearchOut{}, fmt.Errorf("mcp: research: run_id polls a previous run: drop question (or drop run_id to start a new run)")
-		case in.RunID != "":
-			return pollResearch(d, in.RunID)
-		case question == "":
+			return nil, ResearchOut{}, fmt.Errorf("mcp: research: run_id polls/resumes a previous run: drop question (or drop run_id to start a new run)")
+		case runIDArg != "" && !bool(in.Resume):
+			return pollResearch(d, runIDArg)
+		case runIDArg == "" && bool(in.Resume):
+			return nil, ResearchOut{}, fmt.Errorf("mcp: research: resume requires run_id")
+		case runIDArg == "" && question == "":
 			return nil, ResearchOut{}, fmt.Errorf("mcp: research: question: required (or run_id to poll a previous run)")
+		}
+		// The server's cap is a ceiling a client may lower, never raise.
+		capUSD := in.MaxCostUSD
+		if d.MaxCost > 0 && (capUSD <= 0 || capUSD > d.MaxCost) {
+			capUSD = d.MaxCost
+		}
+		if capUSD <= 0 {
+			capUSD = research.DefaultMaxCostUSD
+		}
+		if runIDArg != "" && bool(in.Resume) {
+			rr, err := d.DB.GetResearchRun(runIDArg)
+			if err != nil {
+				return nil, ResearchOut{}, fmt.Errorf("mcp: research: resume: run %q not found: %w", runIDArg, err)
+			}
+			if rr.Status == "done" {
+				return pollResearch(d, runIDArg)
+			}
+			onEvent := researchProgressFunc(ctx, req, runIDArg)
+			rep, err := research.Run(ctx, d.ScrapeDeps, research.Job{
+				RunID:   runIDArg,
+				Options: research.Options{MaxCostUSD: capUSD},
+				OnEvent: onEvent,
+			})
+			if err != nil {
+				if rep.RunID != "" {
+					return nil, ResearchOut{}, fmt.Errorf("mcp: research: run %s (%s): %w", rep.RunID, rep.Status, err)
+				}
+				return nil, ResearchOut{}, fmt.Errorf("mcp: research: %w", err)
+			}
+			return buildResearchToolOut(d, rep)
 		}
 		if err := research.CheckHeadlessCorpus([]string(in.CorpusDirs)); err != nil {
 			return nil, ResearchOut{}, fmt.Errorf("mcp: research: %w", err)
@@ -98,36 +132,12 @@ func handleResearch(d Deps) func(context.Context, *sdk.CallToolRequest, Research
 		if in.Model != "" {
 			model = in.Model
 		}
-		// The server's cap is a ceiling a client may lower, never raise.
-		capUSD := in.MaxCostUSD
-		if d.MaxCost > 0 && (capUSD <= 0 || capUSD > d.MaxCost) {
-			capUSD = d.MaxCost
-		}
-		if capUSD <= 0 {
-			capUSD = research.DefaultMaxCostUSD
-		}
 		// Minted here, not in Run, so the first progress message can carry
 		// it: a client that times out still has a run to poll.
 		runID := store.NewRunID()
 		// No human in the loop: the plan is auto-approved and goes out as a
 		// progress message like every other event.
-		var onEvent func(research.Event)
-		if token := req.Params.GetProgressToken(); token != nil {
-			seq := 0 // OnEvent is serial
-			onEvent = func(ev research.Event) {
-				seq++
-				msg := ev.Detail
-				if msg == "" {
-					msg = ev.URL
-				}
-				if seq == 1 {
-					msg = "run_id " + runID + " · " + msg
-				}
-				_ = req.Session.NotifyProgress(ctx, &sdk.ProgressNotificationParams{ //nolint:errcheck // progress is best-effort; a failed notify must not fail the run
-					ProgressToken: token, Progress: float64(seq), Message: ev.Stage + ": " + msg,
-				})
-			}
-		}
+		onEvent := researchProgressFunc(ctx, req, runID)
 		rep, err := research.Run(ctx, d.ScrapeDeps, research.Job{
 			RunID: runID, Question: question, OnEvent: onEvent,
 			Options: research.Options{
@@ -144,22 +154,47 @@ func handleResearch(d Deps) func(context.Context, *sdk.CallToolRequest, Research
 			}
 			return nil, ResearchOut{}, fmt.Errorf("mcp: research: %w", err)
 		}
-		out := researchOut(rep.RunID, rep.Status, rep.Markdown, rep.Facts, rep.Unreadable)
-		out.Matrix = rep.Matrix
-		out.UnreadableLocal = rep.UnreadableLocal
-		for _, id := range rep.Cited {
-			for _, f := range rep.Facts {
-				if f.FactID == id {
-					out.Cited = append(out.Cited, FactOut{ID: f.FactID, Claim: f.Claim, Quote: f.Quote, URL: f.URL,
-						CheckedAt: f.CheckedAt.UTC().Format(time.RFC3339Nano), Status: f.Status, Note: f.Note})
-				}
+		return buildResearchToolOut(d, rep)
+	}
+}
+
+func researchProgressFunc(ctx context.Context, req *sdk.CallToolRequest, runID string) func(research.Event) {
+	token := req.Params.GetProgressToken()
+	if token == nil {
+		return nil
+	}
+	seq := 0 // OnEvent is serial
+	return func(ev research.Event) {
+		seq++
+		msg := ev.Detail
+		if msg == "" {
+			msg = ev.URL
+		}
+		if seq == 1 {
+			msg = "run_id " + runID + " · " + msg
+		}
+		_ = req.Session.NotifyProgress(ctx, &sdk.ProgressNotificationParams{ //nolint:errcheck // progress is best-effort; a failed notify must not fail the run
+			ProgressToken: token, Progress: float64(seq), Message: ev.Stage + ": " + msg,
+		})
+	}
+}
+
+func buildResearchToolOut(d Deps, rep research.Report) (*sdk.CallToolResult, ResearchOut, error) {
+	out := researchOut(rep.RunID, rep.Status, rep.Markdown, rep.Facts, rep.Unreadable)
+	out.Matrix = rep.Matrix
+	out.UnreadableLocal = rep.UnreadableLocal
+	for _, id := range rep.Cited {
+		for _, f := range rep.Facts {
+			if f.FactID == id {
+				out.Cited = append(out.Cited, FactOut{ID: f.FactID, Claim: f.Claim, Quote: f.Quote, URL: f.URL,
+					CheckedAt: f.CheckedAt.UTC().Format(time.RFC3339Nano), Status: f.Status, Note: f.Note})
 			}
 		}
-		if info, ierr := d.DB.GetRun(rep.RunID); ierr == nil {
-			out.Usage = runUsage(info)
-		}
-		return nil, out, nil
 	}
+	if info, ierr := d.DB.GetRun(rep.RunID); ierr == nil {
+		out.Usage = runUsage(info)
+	}
+	return nil, out, nil
 }
 
 // pollResearch reads a run back from the store: no LLM, no fetch.

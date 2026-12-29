@@ -15,10 +15,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/research"
+	"github.com/motherlodelab/magpie/store"
 )
 
 // taskProvider is an OpenAI-shaped fake that answers by the "TASK: <name>"
@@ -436,4 +438,258 @@ func TestResearchCmd_CorpusAndFromRun(t *testing.T) {
 			t.Errorf("UnreadableLocal = %v, want %q", rep.UnreadableLocal, badZip)
 		}
 	})
+}
+
+func TestResearchCLI_FailurePrintsRunID(t *testing.T) {
+	testEnv(t, "cache.db")
+	const quote = "The alpha index rose 12 percent in 2025"
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, researchPage(t, quote+" across all surveyed regions, the annual report found.")) //nolint:errcheck // test server
+	}))
+	t.Cleanup(site.Close)
+	searx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"results":[{"title":"a","url":"%s/alpha","content":""}]}`, site.URL) //nolint:errcheck // test server
+	}))
+	t.Cleanup(searx.Close)
+	t.Setenv("MAGPIE_SEARXNG_URL", searx.URL)
+	t.Setenv("MAGPIE_OPENAI_API_KEY", "test-key")
+
+	// Writer fails with HTTP 500 to simulate a provider timeout/error after facts are stored.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body) //nolint:errcheck // test fake
+		body := string(b)
+		task := ""
+		if m := taskTag.FindStringSubmatch(body); m != nil {
+			task = m[1]
+		}
+		if task == "write" {
+			http.Error(w, "upstream timeout", http.StatusGatewayTimeout)
+			return
+		}
+		var out string
+		switch task {
+		case "plan":
+			out = `{"brief":"How the alpha index moved.","angles":[{"question":"How did alpha move?","queries":["alpha index"]}]}`
+		case "extract":
+			out = `{"facts":[{"claim":"The alpha index rose 12% in 2025.","quote":"` + quote + `","published":"","confidence":0.9,"pivotal":false,"counter_query":""}],"gaps":[],"stance":"none"}`
+		case "judge":
+			id := regexp.MustCompile(`(f\d+) \| `).FindStringSubmatch(body)
+			out = `{"verdicts":[{"id":"` + id[1] + `","verdict":"supported","claim":"","reason":"stated"}]}`
+		case "replan":
+			out = `{"done":true,"reason":"answered","angles":[]}`
+		default:
+			out = "{}"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, openAIEnvelope(out)) //nolint:errcheck // test fake
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("MAGPIE_BASE_URL", srv.URL)
+
+	_, stderr, err := runRoot(t, "research", "--yes", "--effort", "quick",
+		"--search-provider", "searxng", "--provider", "openai", "--model", "gpt-4o-mini",
+		"How did the alpha index move?")
+	if err == nil {
+		t.Fatalf("expected failure when writer fails, got nil")
+	}
+	m := regexp.MustCompile(`run_id=(\S+)`).FindStringSubmatch(stderr)
+	if m == nil {
+		t.Fatalf("stderr missing run_id=... on failure:\n%s", stderr)
+	}
+	if !strings.Contains(stderr, "--resume "+m[1]) {
+		t.Errorf("stderr missing resume hint for %s:\n%s", m[1], stderr)
+	}
+}
+
+func TestResearchCLI_ResumeCompletesWithoutRefetch(t *testing.T) {
+	dbPath := testEnv(t, "cache.db")
+	const quote = "The alpha index rose 12 percent in 2025"
+
+	var fetchCount atomic.Int32
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fetchCount.Add(1)
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, researchPage(t, quote+" across all surveyed regions, the annual report found.")) //nolint:errcheck // test server
+	}))
+	t.Cleanup(site.Close)
+	searx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"results":[{"title":"a","url":"%s/alpha","content":""}]}`, site.URL) //nolint:errcheck // test server
+	}))
+	t.Cleanup(searx.Close)
+	t.Setenv("MAGPIE_SEARXNG_URL", searx.URL)
+	t.Setenv("MAGPIE_OPENAI_API_KEY", "test-key")
+
+	// Seed a failed run directly in cache.db with plan, done crawl_url, snapshot, and verified fact.
+	db, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const runID = "resume-test-1"
+	pageURL := site.URL + "/alpha"
+	if err := db.BeginRun(runID, "research"); err != nil {
+		t.Fatal(err)
+	}
+	planJSON := `{"brief":"How alpha moved.","angles":[{"question":"How did alpha move?","queries":["alpha index"]}]}`
+	optsJSON := `{"provider":"openai","model":"gpt-4o-mini","max_cost_usd":1,"effort":"quick","search":["searxng"]}`
+	if err := db.PutResearchRun(store.ResearchRun{
+		RunID: runID, Question: "How did the alpha index move?", Plan: planJSON, Options: optsJSON,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	checkedAt, err := db.RecordSnapshot(pageURL, quote+" across all surveyed regions.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Enqueue(runID, []string{pageURL}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.MarkDone(runID, store.URLHash(pageURL)); err != nil {
+		t.Fatal(err)
+	}
+	ids, err := db.PutFacts(runID, []store.Fact{{
+		Claim: "The alpha index rose 12% in 2025.", Quote: quote,
+		URL: pageURL, CheckedAt: checkedAt, Confidence: 0.9,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetFactStatus(runID, ids[0], "verified", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.FinishResearchRun(runID, "failed", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.FinishRun(runID, 1, 0, "error"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var extractCount, writeCount atomic.Int32
+	newTaskProvider(t, func(task, body string) string {
+		switch task {
+		case "extract":
+			extractCount.Add(1)
+			return `{"facts":[],"gaps":[],"stance":"none"}`
+		case "replan":
+			return `{"done":true,"reason":"answered","angles":[]}`
+		case "write":
+			writeCount.Add(1)
+			id := regexp.MustCompile(`\[(f\d+)\] verified`).FindStringSubmatch(body)
+			return "The alpha index rose 12% in 2025 [" + id[1] + "]."
+		}
+		return "{}"
+	})
+
+	// Also prove non-TTY stdin without --yes succeeds on --resume.
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() { os.Stdin = old; _ = r.Close(); _ = w.Close() }) //nolint:errcheck // test cleanup
+
+	stdout, stderr, err := runRoot(t, "research", "--json", "--resume", runID)
+	if err != nil {
+		t.Fatalf("research --resume: %v\nstderr:\n%s", err, stderr)
+	}
+	var rep research.Report
+	if err := json.Unmarshal([]byte(stdout), &rep); err != nil {
+		t.Fatalf("unmarshal report: %v\n%s", err, stdout)
+	}
+	if rep.Status != "done" || len(rep.Cited) != 1 || !strings.Contains(rep.Markdown, pageURL) {
+		t.Errorf("resumed report = status %q cited %v:\n%s", rep.Status, rep.Cited, rep.Markdown)
+	}
+	if got := fetchCount.Load(); got != 0 {
+		t.Errorf("fetchCount = %d, want 0 (page already done)", got)
+	}
+	if got := extractCount.Load(); got != 0 {
+		t.Errorf("extractCount = %d, want 0", got)
+	}
+	if got := writeCount.Load(); got != 1 {
+		t.Errorf("writeCount = %d, want 1", got)
+	}
+}
+
+func TestResearchCLI_ResumeValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want int
+		msg  string
+	}{
+		{"resume with question", []string{"research", "--resume", "run-1", "some question"}, 2, "--resume"},
+		{"neither question nor resume", []string{"research"}, 2, "required"},
+		{"nonexistent run id", []string{"research", "--resume", "no-such-run-404"}, 2, "not found"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dbPath := testEnv(t, "cache.db")
+			tp := newTaskProvider(t, func(string, string) string { return "{}" })
+			t.Setenv("MAGPIE_OPENAI_API_KEY", "test-key")
+			_, _, err := runRoot(t, tc.args...)
+			if got := codeOf(err); got != tc.want || err == nil || !strings.Contains(err.Error(), tc.msg) {
+				t.Errorf("exit %d (%v), want %d naming %q", got, err, tc.want, tc.msg)
+			}
+			if n := len(tp.calls()); n != 0 {
+				t.Errorf("refused call made %d model requests", n)
+			}
+			// Verify nonexistent resume never creates a fresh run row.
+			if tc.name == "nonexistent run id" {
+				db, err := store.Open(dbPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = db.Close() }() //nolint:errcheck // test cleanup
+				if _, err := db.GetResearchRun("no-such-run-404"); err == nil {
+					t.Errorf("nonexistent --resume unexpectedly created a run row")
+				}
+			}
+		})
+	}
+}
+
+func TestResearchCLI_ResumeAlreadyDone(t *testing.T) {
+	dbPath := testEnv(t, "cache.db")
+	tp := newTaskProvider(t, func(string, string) string { return "{}" })
+	t.Setenv("MAGPIE_OPENAI_API_KEY", "test-key")
+
+	db, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const runID = "done-run-1"
+	if err := db.BeginRun(runID, "research"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutResearchRun(store.ResearchRun{
+		RunID: runID, Question: "Q?", Plan: `{"brief":"b","angles":[]}`, Options: `{"provider":"openai","model":"gpt-4o-mini","max_cost_usd":1,"effort":"quick"}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.FinishResearchRun(runID, "done", "# Stored Report\n\nAlready finished.\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.FinishRun(runID, 1, 0, "finished"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, err := runRoot(t, "research", "--resume", runID)
+	if err != nil {
+		t.Fatalf("resume already-done: %v\nstderr:\n%s", err, stderr)
+	}
+	if !strings.Contains(stdout, "Already finished.") {
+		t.Errorf("stdout = %q, want stored report", stdout)
+	}
+	if !strings.Contains(stderr, "resumed=already_done") {
+		t.Errorf("stderr = %q, want resumed=already_done", stderr)
+	}
+	if n := len(tp.calls()); n != 0 {
+		t.Errorf("already-done resume made %d LLM calls, want 0", n)
+	}
 }

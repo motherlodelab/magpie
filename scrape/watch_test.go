@@ -662,3 +662,101 @@ func TestWatch_OncePersistsDeliveryRow(t *testing.T) {
 		})
 	}
 }
+
+func TestWatch_SEC10KFilterFiresWebhookOnlyOnMatch(t *testing.T) {
+	db := openScrapeDB(t)
+	sink := newWebhookSink(t)
+
+	var tick atomic.Int32
+	payloads := []string{
+		// Tick 1: baseline with 10-K 2025
+		`{"cik":"0000320193","filings":{"recent":{"form":["10-K"],"filingDate":["2025-11-01"]}}}`,
+		// Tick 2: adds an 8-K only (must NOT trigger 10-K filter or webhook)
+		`{"cik":"0000320193","filings":{"recent":{"form":["10-K","8-K"],"filingDate":["2025-11-01","2026-01-15"]}}}`,
+		// Tick 3: adds a 10-K 2026 (MUST trigger semantic diff + exactly 1 webhook)
+		`{"cik":"0000320193","filings":{"recent":{"form":["10-K","8-K","10-K"],"filingDate":["2025-11-01","2026-01-15","2026-11-01"]}}}`,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		idx := int(tick.Load())
+		if idx >= len(payloads) {
+			idx = len(payloads) - 1
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(payloads[idx])) //nolint:errcheck // test server
+	}))
+	t.Cleanup(srv.Close)
+
+	deps := scrape.Deps{DB: db}
+	opts := scrape.Options{
+		JQ:      `.filings.recent | rows | select(.form == "10-K")`,
+		Webhook: sink.srv.URL,
+	}
+
+	// Tick 1: baseline
+	tick.Store(0)
+	r1, err := scrape.CheckForChange(t.Context(), deps, srv.URL, opts)
+	if err != nil {
+		t.Fatalf("tick 1: %v", err)
+	}
+	if r1.Changed {
+		t.Errorf("tick 1 Changed = true, want false (baseline)")
+	}
+	if n := len(sink.posts()); n != 0 {
+		t.Fatalf("tick 1 webhooks = %d, want 0", n)
+	}
+
+	// Tick 2: non-matching 8-K mutation -> 0 webhooks
+	tick.Store(1)
+	r2, err := scrape.CheckForChange(t.Context(), deps, srv.URL, opts)
+	if err != nil {
+		t.Fatalf("tick 2: %v", err)
+	}
+	if r2.Changed {
+		t.Errorf("tick 2 Changed = true on 8-K only, want false (diff=%q)", r2.Diff)
+	}
+	if n := len(sink.posts()); n != 0 {
+		t.Fatalf("tick 2 webhooks = %d, want 0", n)
+	}
+
+	// Tick 3: matching 10-K 2026 -> Changed=true, semantic diff names new 10-K, 1 webhook
+	tick.Store(2)
+	r3, err := scrape.CheckForChange(t.Context(), deps, srv.URL, opts)
+	if err != nil {
+		t.Fatalf("tick 3: %v", err)
+	}
+	if !r3.Changed || r3.JSONDiff == nil || len(r3.JSONDiff.ArrayGrew) != 1 {
+		t.Fatalf("tick 3 = %+v, want Changed=true with ArrayGrew", r3)
+	}
+	if !strings.Contains(r3.Diff, "2026-11-01") {
+		t.Errorf("tick 3 diff = %q, want 2026-11-01", r3.Diff)
+	}
+	if n := len(sink.posts()); n != 1 {
+		t.Fatalf("tick 3 webhooks = %d, want 1", n)
+	}
+}
+
+func TestWatch_UnfilteredJSONUnchanged(t *testing.T) {
+	db := openScrapeDB(t)
+	wf := &watchFetcher{body: `{"title":"Alpha Report","summary":"The quarterly sales rose by twelve percent across all regions in the latest fiscal period."}`}
+	deps := scrape.Deps{DB: db, Fetcher: wf}
+	rawURL := "https://api.example.com/report.json"
+
+	r1, err := scrape.CheckForChange(t.Context(), deps, rawURL, scrape.Options{Render: "static"})
+	if err != nil {
+		t.Fatalf("baseline: %v", err)
+	}
+	if r1.Changed || r1.JSONDiff != nil {
+		t.Errorf("baseline = %+v, want Changed=false JSONDiff=nil", r1)
+	}
+	wf.set(`{"title":"Alpha Report","summary":"The quarterly sales rose by nineteen percent across all regions in the latest fiscal period."}`)
+	r2, err := scrape.CheckForChange(t.Context(), deps, rawURL, scrape.Options{Render: "static"})
+	if err != nil {
+		t.Fatalf("change: %v", err)
+	}
+	if !r2.Changed || r2.JSONDiff != nil {
+		t.Errorf("unfiltered watch must keep DiffWords path (JSONDiff=nil): %+v", r2)
+	}
+	if !strings.Contains(r2.Diff, "nineteen") {
+		t.Errorf("unfiltered word diff = %q, want 'nineteen'", r2.Diff)
+	}
+}

@@ -1038,8 +1038,8 @@ keyring > config file.
 | 4 | partial success — incl. `crawl --status` with an unknown run_id |
 | 5 | robots-blocked — aborts a single-seed crawl; in a `--seeds-file` run only when **every** seed is blocked (blocked seeds are otherwise skipped with a warning) |
 | 6 | cost ceiling reached |
-| 7 | credentials missing, OAuth sign-in required/unconfigured, or missing saved session (`session.ErrNoSession` — API-key hint, `magpie auth login google-ai-ultra`, or `magpie session ls`) |
-| 8 | quality-blocked — incl. a bot challenge that survives the warmup retry + browser escalation; the typed error names the vendor, e.g. `fetch: bot challenge (cloudflare) on … [status 403]` |
+| 7 | credentials missing (`MAGPIE_*_API_KEY` incl. BYOK verticals such as `fec`), `cache heal` without an LLM extractor when deterministic relocation declines, OAuth sign-in required/unconfigured, or missing saved session (`session.ErrNoSession` — API-key hint, `magpie auth login google-ai-ultra`, or `magpie session ls`) |
+| 8 | quality-blocked or format mismatch — incl. a bot challenge that survives the warmup retry + browser escalation (`fetch: bot challenge (cloudflare) on … [status 403]`) and a non-JSON response in `watch --jq` / `--json-diff` (`scrape.ErrNotJSON`) |
 
 ### Providers
 
