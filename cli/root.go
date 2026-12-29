@@ -3,9 +3,11 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 
 	"github.com/motherlodelab/magpie/config"
+	"github.com/motherlodelab/magpie/core"
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/scrape"
 
@@ -18,6 +20,7 @@ var (
 	maxCost   float64
 	apiKey    string
 	proxyFile string
+	logFormat = "text"
 )
 
 // Execute runs the magpie command tree and returns the process exit code.
@@ -49,6 +52,15 @@ func rootCmd() *cobra.Command {
 		Short:   "Fetch → clean → extract structured data from the web",
 		Version: Version,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			switch logFormat {
+			case "", "text":
+				core.SetJSONLogging(false, nil)
+			case "json":
+				core.SetJSONLogging(true, nil)
+			default:
+				core.SetJSONLogging(false, nil)
+				return fail(2, "invalid --log-format %q: must be text|json", logFormat)
+			}
 			// ponytail: the env is the real config surface; the flag is
 			// sugar so GUI/docs don't need env plumbing.
 			if proxyFile != "" {
@@ -68,9 +80,10 @@ func rootCmd() *cobra.Command {
 	root.PersistentFlags().Float64Var(&maxCost, "max-cost", 0, "USD cost ceiling (abort before exceeding; flat-rate providers codex, opencode-go, zai-coding, google-ai-ultra exempt)")
 	root.PersistentFlags().StringVar(&apiKey, "api-key", "", "LLM provider API key (overrides env/keyring; never sent to a search engine)")
 	root.PersistentFlags().StringVar(&proxyFile, "proxy-file", "", "proxy pool file: one URL (http|https|socks5) or host:port:user:pass per line; # comments (overrides MAGPIE_PROXY)")
+	root.PersistentFlags().StringVar(&logFormat, "log-format", "text", "stderr log format: text|json")
 	root.AddCommand(newScrapeCmd(), newExtractCmd(), newConfigCmd(), newAuthCmd(), newCrawlCmd(), newCacheCmd(), newArchiveCmd(), newServeCmd(), newBuildCmd(),
 		newBatchCmd(), newMapCmd(), newProbeCmd(), newSummarizeCmd(), newDiffCmd(), newBrandCmd(), newVerticalCmd(), newShopifyCmd(), newSearchCmd(), newWatchCmd(), newWebhookCmd(), newInitCmd(), newProfileCmd(), newSessionCmd(), newResearchCmd(), newVersionCmd(), newDoctorCmd(),
-		newSchemaCmd(), newRunCmd())
+		newSchemaCmd(), newRunCmd(), newStatsCmd())
 	registerCompletions(root)
 	return root
 }
@@ -120,6 +133,17 @@ func exitCode(err error) int {
 // mapping. Only Execute calls it; tests use exitCode to stay silent.
 func exitFor(err error) int {
 	code := exitCode(err)
+	if core.JSONLogging() {
+		msg := err.Error()
+		if ce, ok := err.(*cmdError); ok {
+			msg = ce.msg
+		}
+		core.LogEvent(slog.LevelError, "error", core.LogFields{
+			Status: "error",
+			Error:  msg,
+		})
+		return code
+	}
 	if ce, ok := err.(*cmdError); ok {
 		fmt.Fprintln(os.Stderr, ce.msg)
 		return code

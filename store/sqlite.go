@@ -327,8 +327,21 @@ var errorColumns = []struct{ name, def string }{
 	{"error_msg", "TEXT NOT NULL DEFAULT ''"},
 }
 
+// counterColumns record per-run cache hit, selector heal, and bot challenge
+// counts (F-32 observability). Additive: schemaVersion stays 1 so older
+// binaries keep opening the store.
+var counterColumns = []struct{ name, def string }{
+	{"cache_hits", "INTEGER NOT NULL DEFAULT 0"},
+	{"cache_heals", "INTEGER NOT NULL DEFAULT 0"},
+	{"challenges", "INTEGER NOT NULL DEFAULT 0"},
+}
+
 func (d *DB) migrateRunHistory() error {
-	return d.addMissingColumns("run_history", append(fetchColumns, errorColumns...))
+	cols := make([]struct{ name, def string }, 0, len(fetchColumns)+len(errorColumns)+len(counterColumns))
+	cols = append(cols, fetchColumns...)
+	cols = append(cols, errorColumns...)
+	cols = append(cols, counterColumns...)
+	return d.addMissingColumns("run_history", cols)
 }
 
 // sourceColumn tags who wrote a snapshot: 'watch' (PutSnapshot), 'read'
@@ -484,11 +497,14 @@ type RunInfo struct {
 	Proxy            string
 	ErrorKind        string // "" unless SetRunError ran (failed runs only)
 	ErrorMsg         string
+	CacheHits        int
+	CacheHeals       int
+	Challenges       int
 }
 
 // runCols is the run_history column list scanned into RunInfo — one home
 // so GetRun and ListRuns cannot drift apart.
-const runCols = "run_id, command, started_at, finished_at, status, pages_ok, pages_err, prompt_tokens, completion_tokens, usd_estimate, fetch_pages, fetch_bytes, fetch_ms, proxy, error_kind, error_msg"
+const runCols = "run_id, command, started_at, finished_at, status, pages_ok, pages_err, prompt_tokens, completion_tokens, usd_estimate, fetch_pages, fetch_bytes, fetch_ms, proxy, error_kind, error_msg, cache_hits, cache_heals, challenges"
 
 // GetRun reads a run_history status row; unknown ids error loudly.
 func (d *DB) GetRun(runID string) (RunInfo, error) {
@@ -496,7 +512,7 @@ func (d *DB) GetRun(runID string) (RunInfo, error) {
 	var finished sql.NullString
 	err := d.db.QueryRow(`SELECT `+runCols+` FROM run_history WHERE run_id=?`, runID).Scan(
 		&r.RunID, &r.Command, &r.StartedAt, &finished, &r.Status, &r.PagesOK, &r.PagesErr, &r.PromptTokens, &r.CompletionTokens, &r.USDEstimate,
-		&r.FetchPages, &r.FetchBytes, &r.FetchMs, &r.Proxy, &r.ErrorKind, &r.ErrorMsg)
+		&r.FetchPages, &r.FetchBytes, &r.FetchMs, &r.Proxy, &r.ErrorKind, &r.ErrorMsg, &r.CacheHits, &r.CacheHeals, &r.Challenges)
 	if err == sql.ErrNoRows {
 		return RunInfo{}, fmt.Errorf("store: unknown run_id %q", runID)
 	}
@@ -531,7 +547,7 @@ func (d *DB) ListRuns(limit int) ([]RunInfo, error) {
 		var r RunInfo
 		var finished sql.NullString
 		if err := rows.Scan(&r.RunID, &r.Command, &r.StartedAt, &finished, &r.Status, &r.PagesOK, &r.PagesErr, &r.PromptTokens, &r.CompletionTokens, &r.USDEstimate,
-			&r.FetchPages, &r.FetchBytes, &r.FetchMs, &r.Proxy, &r.ErrorKind, &r.ErrorMsg); err != nil {
+			&r.FetchPages, &r.FetchBytes, &r.FetchMs, &r.Proxy, &r.ErrorKind, &r.ErrorMsg, &r.CacheHits, &r.CacheHeals, &r.Challenges); err != nil {
 			return nil, fmt.Errorf("store: list runs: %w", err)
 		}
 		r.FinishedAt = finished.String

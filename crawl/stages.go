@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/motherlodelab/magpie/clean"
@@ -51,13 +52,22 @@ func (c *crawlContext) fetchPage(ctx context.Context, task core.FetchTask) (core
 	// snapshots riding the response. One path for the two cases.
 	if c.opts.Render == "browser" || len(c.actions) > 0 {
 		bresp, berr := browserFetch(ctx, c.opts.CDP, c.opts.Proxy, fetch.FetchRequest{URL: task.URL, Lang: c.opts.Lang, Cookies: c.opts.Cookies, Session: c.session, Headers: c.opts.Headers}, c.actions)
+		fetchMS := time.Since(fetchStart).Milliseconds()
 		if berr != nil {
+			var ce *fetch.ChallengeError
+			if errors.As(berr, &ce) {
+				c.recordChallenge(task.URL, ce.Vendor, strconv.Itoa(ce.StatusCode), fetchMS)
+			}
 			if qerr := qualityErr(ctx, task, bresp); qerr != nil {
+				if ce == nil && clean.QualityIssue(qerr) == clean.IssueAccessDenied {
+					c.recordChallenge(task.URL, "", string(clean.IssueAccessDenied), fetchMS)
+				}
 				return core.FetchedPage{Task: task, Err: qerr}, nil
 			}
 			return core.FetchedPage{Task: task, Err: berr}, nil
 		}
-		if lerr := c.db.LogFetch(c.runID, int64(len(bresp.HTML)), time.Since(fetchStart).Milliseconds()); lerr != nil {
+		c.logFetch(task.URL, bresp.StatusCode, int64(len(bresp.HTML)), fetchMS)
+		if lerr := c.db.LogFetch(c.runID, int64(len(bresp.HTML)), fetchMS); lerr != nil {
 			fmt.Fprintf(os.Stderr, "warning: log fetch: %v\n", lerr)
 		}
 		return core.FetchedPage{Task: task, Resp: bresp}, nil
@@ -79,14 +89,26 @@ func (c *crawlContext) fetchPage(ctx context.Context, task core.FetchTask) (core
 		return r, ferr
 	})
 	if err != nil {
+		fetchMS := time.Since(fetchStart).Milliseconds()
+		var ce *fetch.ChallengeError
+		if errors.As(err, &ce) {
+			c.recordChallenge(task.URL, ce.Vendor, strconv.Itoa(ce.StatusCode), fetchMS)
+		}
 		// Retry taxonomy (backoff.go) already ran: classify the outcome.
 		if qerr := qualityErr(ctx, task, last); qerr != nil {
+			if ce == nil && clean.QualityIssue(qerr) == clean.IssueAccessDenied {
+				c.recordChallenge(task.URL, "", string(clean.IssueAccessDenied), fetchMS)
+			}
 			return core.FetchedPage{Task: task, Err: qerr}, nil
 		}
 		return core.FetchedPage{Task: task, Err: err}, nil
 	}
 	if resp.StatusCode/100 != 2 {
+		fetchMS := time.Since(fetchStart).Milliseconds()
 		if qerr := qualityErr(ctx, task, resp); qerr != nil {
+			if clean.QualityIssue(qerr) == clean.IssueAccessDenied {
+				c.recordChallenge(task.URL, "", string(clean.IssueAccessDenied), fetchMS)
+			}
 			return core.FetchedPage{Task: task, Err: qerr}, nil
 		}
 		return core.FetchedPage{Task: task, Err: classify(resp, nil)}, nil
@@ -112,7 +134,9 @@ func (c *crawlContext) fetchPage(ctx context.Context, task core.FetchTask) (core
 	}
 	// Fetch telemetry rides the run row next to LLM usage. Warn-only:
 	// a logging failure must never fail the page.
-	if lerr := c.db.LogFetch(c.runID, int64(len(resp.HTML)), time.Since(fetchStart).Milliseconds()); lerr != nil {
+	fetchMS := time.Since(fetchStart).Milliseconds()
+	c.logFetch(task.URL, resp.StatusCode, int64(len(resp.HTML)), fetchMS)
+	if lerr := c.db.LogFetch(c.runID, int64(len(resp.HTML)), fetchMS); lerr != nil {
 		fmt.Fprintf(os.Stderr, "warning: log fetch: %v\n", lerr)
 	}
 	return core.FetchedPage{Task: task, Resp: resp}, nil
@@ -184,10 +208,15 @@ func (c *crawlContext) extractOne(ctx context.Context, markdown string, sidecar 
 	if err := c.checkCeiling(markdown + string(sidecar)); err != nil {
 		return extract.ExtractResult{}, err
 	}
-	return c.opts.Extractor.Extract(ctx, extract.ExtractInput{
+	start := time.Now()
+	res, err := c.opts.Extractor.Extract(ctx, extract.ExtractInput{
 		Markdown: markdown, StructuredData: sidecar,
 		Schema: c.opts.Schema, Purpose: purpose, PromptExtra: extra,
 	})
+	if err == nil {
+		c.logExtract(res.Provider, res.Model, time.Since(start).Milliseconds(), res.Usage.USDEstimate)
+	}
+	return res, err
 }
 
 func (c *crawlContext) extractPage(ctx context.Context, cl core.Cleaned) (core.PageResult, error) {
@@ -300,7 +329,9 @@ func (c *crawlContext) extractPage(ctx context.Context, cl core.Cleaned) (core.P
 				}
 			}
 		}
-		if len(nulls) > 0 {
+		if len(nulls) == 0 {
+			c.recordCacheHit(finalURL, domain)
+		} else {
 			// Per-page LLM fill: the LLM's items array REPLACES the page's
 			// items (degraded but complete) and is retained under the list rule.
 			res, err := c.extractOne(ctx, md, cl.Sidecar, "extract", "")
@@ -354,7 +385,9 @@ func (c *crawlContext) extractPage(ctx context.Context, cl core.Cleaned) (core.P
 			}
 		}
 		// Fill non-cacheable fields via per-page LLM.
-		if len(nulls) > 0 {
+		if len(nulls) == 0 {
+			c.recordCacheHit(finalURL, domain)
+		} else {
 			res, err := c.extractOne(ctx, md, cl.Sidecar, "extract", "")
 			if err != nil {
 				if errors.Is(err, ErrCostCeiling) {

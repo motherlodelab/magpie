@@ -20,6 +20,8 @@ func registerCompletions(root *cobra.Command) {
 		return append(extract.ProviderNames(), "auto")
 	})
 
+	registerFlagCompletion(root, "log-format", completeValues("text", "json"))
+
 	for _, cmd := range root.Commands() {
 		registerFlagCompletion(cmd, "page-format", pageFormats)
 		registerFlagCompletion(cmd, "render", renders)
@@ -112,7 +114,7 @@ func filterPrefix(values []string, prefix string) []string {
 }
 
 func registerFlagCompletion(cmd *cobra.Command, flag string, fn func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective)) {
-	if cmd.Flags().Lookup(flag) == nil {
+	if cmd.Flags().Lookup(flag) == nil && cmd.PersistentFlags().Lookup(flag) == nil {
 		return
 	}
 	_ = cmd.RegisterFlagCompletionFunc(flag, fn) //nolint:errcheck // flag presence verified on the line above

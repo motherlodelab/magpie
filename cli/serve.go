@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/motherlodelab/magpie/api"
 	"github.com/motherlodelab/magpie/config"
+	"github.com/motherlodelab/magpie/core"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/jobs"
 	"github.com/motherlodelab/magpie/loopback"
@@ -42,6 +44,7 @@ func newServeCmd() *cobra.Command {
 		tokenFile    string
 		allowOrigins []string
 		apiOn        bool
+		metricsOn    bool
 		compat       string
 		maxJobs      int
 	)
@@ -75,6 +78,7 @@ bearer token via --token-file or MAGPIE_SERVE_TOKEN.`,
 				TokenFile:    tokenFile,
 				AllowOrigins: allowOrigins,
 				API:          apiOn,
+				Metrics:      metricsOn,
 				Compat:       compat,
 				MaxJobs:      maxJobs,
 			})
@@ -85,6 +89,7 @@ bearer token via --token-file or MAGPIE_SERVE_TOKEN.`,
 	cmd.Flags().StringVar(&tokenFile, "token-file", "", "file containing Bearer token for HTTP mode (overrides MAGPIE_SERVE_TOKEN)")
 	cmd.Flags().StringArrayVar(&allowOrigins, "allow-origin", nil, "additional Origin header value to allow in HTTP mode (repeatable)")
 	cmd.Flags().BoolVar(&apiOn, "api", false, "mount the REST API (/api/v1/*, /openapi.json) beside /mcp (HTTP transport only)")
+	cmd.Flags().BoolVar(&metricsOn, "metrics", false, "expose Prometheus metrics at GET /metrics (HTTP transport only)")
 	cmd.Flags().StringVar(&compat, "compat", "", "compatibility mount: firecrawl adds Firecrawl v2 shapes under /v2/* (requires --api)")
 	cmd.Flags().IntVar(&maxJobs, "max-jobs", 2, "max background jobs (async crawl/research) running at once")
 	return cmd
@@ -96,6 +101,7 @@ type serveOptions struct {
 	TokenFile    string
 	AllowOrigins []string
 	API          bool
+	Metrics      bool
 	Compat       string
 	MaxJobs      int
 }
@@ -137,6 +143,9 @@ func runServe(ctx context.Context, o serveOptions) error {
 	}
 	if o.API && transport != "http" {
 		return fail(2, "serve: --api requires --transport http")
+	}
+	if o.Metrics && transport != "http" {
+		return fail(2, "serve: --metrics requires --transport http")
 	}
 	addr := cfg.ServeAddr
 	if addr == "" {
@@ -210,6 +219,10 @@ func runServe(ctx context.Context, o serveOptions) error {
 				ResolveProfile: resolveProfile,
 			})
 		}
+		var metricsReg *api.MetricsRegistry
+		if o.Metrics {
+			metricsReg = api.NewMetricsRegistry(db)
+		}
 		ln, err := net.Listen("tcp", addr)
 		if err != nil {
 			return fmt.Errorf("serve: %w", err)
@@ -217,13 +230,24 @@ func runServe(ctx context.Context, o serveOptions) error {
 		boundAddr := ln.Addr().String()
 		httpSrv := &http.Server{
 			Addr:              boundAddr,
-			Handler:           buildServeHTTPHandler(serveHTTPDeps{mcp: srv, token: token, origins: o.AllowOrigins, api: apiSrv}),
+			Handler:           buildServeHTTPHandler(serveHTTPDeps{mcp: srv, token: token, origins: o.AllowOrigins, api: apiSrv, metrics: metricsReg}),
 			ReadHeaderTimeout: 10 * time.Second,
 		}
-		if apiSrv != nil {
-			fmt.Fprintf(os.Stderr, "magpie: serving REST API on http://%s/openapi.json\n", boundAddr)
+		if core.JSONLogging() {
+			core.LogEvent(slog.LevelInfo, core.EventRunStart, core.LogFields{
+				Command: "serve",
+				URL:     "http://" + boundAddr,
+				Status:  "listening",
+			})
+		} else {
+			if apiSrv != nil {
+				fmt.Fprintf(os.Stderr, "magpie: serving REST API on http://%s/openapi.json\n", boundAddr)
+			}
+			if metricsReg != nil {
+				fmt.Fprintf(os.Stderr, "magpie: serving Prometheus metrics on http://%s/metrics\n", boundAddr)
+			}
+			fmt.Fprintf(os.Stderr, "magpie: serving MCP over http on %s\n", boundAddr)
 		}
-		fmt.Fprintf(os.Stderr, "magpie: serving MCP over http on %s\n", boundAddr)
 		if err := serveHTTP(ctx, httpSrv, ln); err != nil {
 			return fmt.Errorf("serve: %w", err)
 		}
@@ -313,12 +337,14 @@ func newGuard(token string, allowOrigins []string) func(http.Handler) http.Handl
 }
 
 // serveHTTPDeps is what the HTTP handler is built from: the MCP server,
-// the guard inputs, and — with --api — the REST server (nil otherwise).
+// the guard inputs, and — with --api / --metrics — the REST server and
+// Prometheus registry (nil otherwise).
 type serveHTTPDeps struct {
 	mcp     *sdk.Server
 	token   string
 	origins []string
 	api     *api.Server
+	metrics *api.MetricsRegistry
 }
 
 // newServeHTTPHandler is the --api-less handler: /healthz (bare), /mcp and
@@ -349,8 +375,18 @@ func buildServeHTTPHandler(o serveHTTPDeps) http.Handler {
 			_, _ = w.Write([]byte("ok")) //nolint:errcheck // best-effort health probe response
 		})
 	}
+	if o.metrics != nil {
+		// Mounted outside api.Server.routes() so /openapi.json stays byte-identical.
+		mux.Handle("GET /metrics", guard(o.metrics.Handler()))
+	}
 	mux.Handle("/mcp", guard(mcpHandler))
 	mux.Handle("/", guard(mcpHandler))
+	if o.metrics != nil {
+		return o.metrics.Middleware(mux)
+	}
+	if core.JSONLogging() {
+		return api.HTTPRequestLogMiddleware(mux)
+	}
 	return mux
 }
 

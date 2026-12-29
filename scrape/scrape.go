@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -105,6 +106,11 @@ func runAs(ctx context.Context, d Deps, rawURL string, o Options, command string
 // run is Run after BeginRun: it owns the run row's finish, unless the run
 // was joined (its owner finishes it).
 func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertical.Extractor, runID string, joined bool) (Result, error) {
+	runStart := time.Now()
+	domain := domainOfURL(rawURL)
+	if !joined {
+		logScrapeStart(runID, rawURL, domain)
+	}
 	finish := func(ok, er int, status string) {
 		if joined {
 			return
@@ -112,6 +118,7 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 		if err := d.DB.FinishRun(runID, ok, er, status); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: finish run: %v\n", err)
 		}
+		logScrapeFinish(d.DB, runID, rawURL, domain, status, ok, er, runStart)
 	}
 	// One deferred finish owns the run row: return paths below only flip
 	// the counters. (0,1,"error") is the default; success paths set
@@ -180,16 +187,24 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 	vbase := Result{RunID: runID, URL: rawURL}
 
 	page, err := fetchURL(ctx, vf, rawURL, render, o)
+	fetchMS := time.Since(fetchStart).Milliseconds()
 	if err != nil {
+		var ce *fetch.ChallengeError
+		if errors.As(err, &ce) {
+			recordScrapeChallenge(d.DB, runID, rawURL, domain, strconv.Itoa(ce.StatusCode), ce.Vendor, fetchMS, true)
+		} else {
+			logScrapeFetchErr(runID, rawURL, domain, fetchMS, err)
+		}
 		if dispatch == nil {
 			return Result{}, err
 		}
 		return verticalDone(runVertical(ctx, vfetch, rawURL, *dispatch, vbase))
 	}
+	logScrapeFetch(runID, page.FinalURL, page.StatusCode, int64(len(page.HTML)), fetchMS)
 	// Fetch telemetry rides the run row next to LLM usage; warn-only,
 	// never fails the page. The proxy entry that served (redacted
 	// host:port) lands in run_history.proxy.
-	if lerr := d.DB.LogFetch(runID, int64(len(page.HTML)), time.Since(fetchStart).Milliseconds()); lerr != nil {
+	if lerr := d.DB.LogFetch(runID, int64(len(page.HTML)), fetchMS); lerr != nil {
 		fmt.Fprintf(os.Stderr, "warning: log fetch: %v\n", lerr)
 	}
 	if page.Proxy != "" {
@@ -219,6 +234,9 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 		res := Result{RunID: runID, URL: page.URL, FinalURL: cleaned.FinalURL}
 		if o.SuggestAPI {
 			res.SuggestedEndpoints = SuggestEndpoints(page.URL, page.XHR, suggestTopN)
+		}
+		if cleaned.Quality == clean.IssueAccessDenied {
+			recordScrapeChallenge(d.DB, runID, rawURL, domainOfURL(cleaned.FinalURL), string(cleaned.Quality), "", 0, false)
 		}
 		return res, &clean.QualityError{Issue: cleaned.Quality, URL: rawURL}
 	}
@@ -299,15 +317,18 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 
 	// Selector cache: hit + all required fields non-null → 0 LLM calls.
 	if o.UseCache {
-		if doc, found, gerr := d.DB.GetSelectors(domainOfURL(cleaned.FinalURL), selector.SchemaHash(o.Schema)); gerr == nil && found {
+		finalDomain := domainOfURL(cleaned.FinalURL)
+		if doc, found, gerr := d.DB.GetSelectors(finalDomain, selector.SchemaHash(o.Schema)); gerr == nil && found {
 			if isList {
 				records, nulls := selectorApplyList(doc, o.Schema, snapshots, cleaned.StructuredData)
 				if len(nulls) == 0 {
+					recordScrapeCacheHit(d.DB, runID, cleaned.FinalURL, finalDomain)
 					ok, er, status = 1, 0, "finished"
 					base.Records, base.Pages, base.FromCache = dedupeItems(records, o.Schema), len(snapshots), true
 					return base, nil
 				}
 			} else if rec, nulls := selectorApply(doc, o.Schema, page.HTML, cleaned.StructuredData); len(nulls) == 0 {
+				recordScrapeCacheHit(d.DB, runID, cleaned.FinalURL, finalDomain)
 				ok, er, status = 1, 0, "finished"
 				base.Record = rec
 				base.FromCache = true
@@ -322,10 +343,12 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 		return base, fmt.Errorf("scrape: %w", err)
 	}
 
+	extractStart := time.Now()
 	if isList {
 		// One LLM extraction per snapshot; each record's list property is
 		// projected to items and the concatenation deduplicated.
 		var records []map[string]any
+		var totalUSD float64
 		for i, snap := range snapshots {
 			md, sidecar := cleaned.Markdown, cleaned.StructuredData
 			if i < len(snapshots)-1 || len(snapshots) > 1 {
@@ -337,12 +360,14 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 			if err != nil {
 				return base, err
 			}
+			totalUSD += res.Usage.USDEstimate
 			records = append(records, projectItems(res.Record, listProp)...)
 			if i == len(snapshots)-1 {
 				base.Usage, base.Provider, base.Model = res.Usage, res.Provider, res.Model
 				base.Record = res.Record
 			}
 		}
+		logScrapeExtract(runID, cleaned.FinalURL, base.Provider, base.Model, time.Since(extractStart).Milliseconds(), totalUSD)
 		ok, er, status = 1, 0, "finished"
 		base.Records, base.Pages = dedupeItems(records, o.Schema), len(snapshots)
 		return base, nil
@@ -353,6 +378,7 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 	if err != nil {
 		return base, err
 	}
+	logScrapeExtract(runID, cleaned.FinalURL, res.Provider, res.Model, time.Since(extractStart).Milliseconds(), res.Usage.USDEstimate)
 	ok, er, status = 1, 0, "finished"
 	base.Record = res.Record
 	base.Usage = res.Usage

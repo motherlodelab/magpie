@@ -71,8 +71,9 @@ type crawlContext struct {
 	dedup      *dedup
 	duplicates int
 	// actions is opts.Actions parsed once (nil = none).
-	actions []fetch.Action
-	session *session.Session
+	actions   []fetch.Action
+	session   *session.Session
+	startedAt time.Time
 }
 
 // seedList is the run's seed set — the one home for "which seeds":
@@ -251,6 +252,7 @@ func (c *crawlContext) begin() error {
 		}
 	}
 	c.opened = true
+	c.logStart()
 
 	c.checker = NewChecker()
 	// Validated in newCrawlContext (pre-I/O); robots fetches ride the
@@ -439,6 +441,7 @@ func (c *crawlContext) finish(ctx context.Context, w *writer, sinkErr error, pum
 		if ferr := c.db.FinishRun(c.runID, done, errs, status); ferr != nil {
 			fmt.Fprintf(os.Stderr, "warning: finish run: %v\n", ferr)
 		}
+		c.logFinish(status, done, errs)
 	}
 	if sinkErr != nil {
 		finishWarn("error")
@@ -463,6 +466,7 @@ func (c *crawlContext) finish(ctx context.Context, w *writer, sinkErr error, pum
 	if ferr := c.db.FinishRun(c.runID, done, errs, status); ferr != nil {
 		return Result{RunID: c.runID}, ferr
 	}
+	c.logFinish(status, done, errs)
 	return res, nil
 }
 
