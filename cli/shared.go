@@ -194,9 +194,41 @@ func openCmdDB(cfg config.Config) (*store.DB, error) {
 	return store.Open(cfg.CacheDB)
 }
 
+// openConfigDB resolves config and opens the cache DB in one call.
+func openConfigDB() (config.Config, *store.DB, error) {
+	cfg, err := resolveConfig()
+	if err != nil {
+		return config.Config{}, nil, err
+	}
+	db, err := openCmdDB(cfg)
+	if err != nil {
+		return config.Config{}, nil, err
+	}
+	return cfg, db, nil
+}
+
 // closeDB closes the command DB; end-of-command close errors are unactionable.
 func closeDB(db *store.DB) {
 	_ = db.Close() //nolint:errcheck // end of command; close error unactionable
+}
+
+// writeFileAtomic writes data to path via a sibling temp file, chmod 0600, fsync, and rename.
+func writeFileAtomic(path string, data []byte, pattern string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer func() { _ = os.Remove(tmp) }() //nolint:errcheck // no-op after rename
+	_, werr := f.Write(data)
+	if err := errors.Join(werr, f.Chmod(0o600), f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // setKeyHint is the single home for the API-key setup hint, shared by

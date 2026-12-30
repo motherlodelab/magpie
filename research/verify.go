@@ -118,7 +118,7 @@ func stripEmphasis(s string) string {
 
 func isPunct(r rune) bool { return unicode.IsPunct(r) || unicode.IsSymbol(r) }
 
-// quoteFound: minQuoteRunes ≤ len(q) ≤ maxQuoteRunes and normText(markdown)
+// quoteIn checks that minQuoteRunes ≤ len(q) ≤ maxQuoteRunes and folded page
 // holds q at word and number boundaries, where q is normText(quote) with
 // its edge punctuation and wrapping quote marks trimmed. Models end a
 // mid-sentence fragment with a period ("…platforms." where the page goes
@@ -126,9 +126,6 @@ func isPunct(r rune) bool { return unicode.IsPunct(r) || unicode.IsSymbol(r) }
 // end, never what it says. The boundaries keep a quote from dropping a
 // prefix ("supported" inside "unsupported") or cutting a number short
 // ("Go 1.1" inside "Go 1.18", "$1,000" inside "$1,000,000").
-func quoteFound(markdown, quote string) bool { return quoteIn(normText(markdown), quote) }
-
-// quoteIn is quoteFound against an already-folded page.
 func quoteIn(page, quote string) bool {
 	q := strings.TrimSpace(strings.Trim(normText(quote), `.,;:!?"' `))
 	if n := utf8.RuneCountInString(q); n < minQuoteRunes || n > maxQuoteRunes {

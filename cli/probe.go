@@ -54,11 +54,7 @@ func runProbe(ctx context.Context, rawURL string, o probeOptions) error {
 	if err := scrape.ValidateProbeURL(rawURL); err != nil {
 		return err
 	}
-	cfg, err := resolveConfig()
-	if err != nil {
-		return err
-	}
-	db, err := openCmdDB(cfg)
+	_, db, err := openConfigDB()
 	if err != nil {
 		return err
 	}

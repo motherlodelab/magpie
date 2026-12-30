@@ -40,11 +40,7 @@ func runSearch(ctx context.Context, queries, providers []string, limit int, merg
 	if merge != "" && merge != "rrf" && merge != "interleave" {
 		return fail(2, "search: --merge %q unknown (want rrf|interleave)", merge)
 	}
-	cfg, err := resolveConfig()
-	if err != nil {
-		return err
-	}
-	db, err := openCmdDB(cfg)
+	cfg, db, err := openConfigDB()
 	if err != nil {
 		return err
 	}

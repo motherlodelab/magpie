@@ -26,7 +26,6 @@ import (
 	"github.com/motherlodelab/magpie/loopback"
 	magpiemcp "github.com/motherlodelab/magpie/mcp"
 	"github.com/motherlodelab/magpie/scrape"
-	"github.com/motherlodelab/magpie/store"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -169,11 +168,11 @@ func runServe(ctx context.Context, o serveOptions) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	db, err := store.Open(cfg.CacheDB)
+	db, err := openCmdDB(cfg)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = db.Close() }() //nolint:errcheck // server lifetime; close unactionable
+	defer closeDB(db)
 
 	// The registry opens after the store and closes on EVERY return path,
 	// after the server returned and before the deferred db.Close (defers
@@ -354,12 +353,6 @@ type serveHTTPDeps struct {
 	origins []string
 	api     *api.Server
 	metrics *api.MetricsRegistry
-}
-
-// newServeHTTPHandler is the --api-less handler: /healthz (bare), /mcp and
-// the / alias under the guard.
-func newServeHTTPHandler(srv *sdk.Server, token string, allowOrigins []string) http.Handler {
-	return buildServeHTTPHandler(serveHTTPDeps{mcp: srv, token: token, origins: allowOrigins})
 }
 
 // buildServeHTTPHandler assembles the mux. With --api the api package

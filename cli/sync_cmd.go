@@ -1,8 +1,8 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -161,15 +161,27 @@ func buildGitBackend(f syncTargetFlags) (*msync.GitBackend, error) {
 	})
 }
 
+type syncBackend interface {
+	Push(context.Context, *msync.Bundle, bool) (msync.PushReport, error)
+	Pull(context.Context) (*msync.Bundle, error)
+}
+
+func buildSyncBackend(f syncTargetFlags) (syncBackend, error) {
+	switch strings.ToLower(strings.TrimSpace(f.target)) {
+	case "s3":
+		return buildS3Backend(f)
+	case "git":
+		return buildGitBackend(f)
+	default:
+		return nil, fail(2, "sync: unknown target %q (want s3|git)", f.target)
+	}
+}
+
 func runSyncPush(cmd *cobra.Command, f syncTargetFlags) error {
 	if err := validateTargetFlags(f); err != nil {
 		return err
 	}
-	cfg, err := resolveConfig()
-	if err != nil {
-		return err
-	}
-	db, err := openCmdDB(cfg)
+	_, db, err := openConfigDB()
 	if err != nil {
 		return err
 	}
@@ -187,26 +199,13 @@ func runSyncPush(cmd *cobra.Command, f syncTargetFlags) error {
 		return err
 	}
 
-	var rep msync.PushReport
-	switch strings.ToLower(strings.TrimSpace(f.target)) {
-	case "s3":
-		backend, err := buildS3Backend(f)
-		if err != nil {
-			return err
-		}
-		rep, err = backend.Push(cmd.Context(), bundle, f.dryRun)
-		if err != nil {
-			return err
-		}
-	case "git":
-		backend, err := buildGitBackend(f)
-		if err != nil {
-			return err
-		}
-		rep, err = backend.Push(cmd.Context(), bundle, f.dryRun)
-		if err != nil {
-			return err
-		}
+	backend, err := buildSyncBackend(f)
+	if err != nil {
+		return err
+	}
+	rep, err := backend.Push(cmd.Context(), bundle, f.dryRun)
+	if err != nil {
+		return err
 	}
 
 	if !f.dryRun {
@@ -238,36 +237,19 @@ func runSyncPull(cmd *cobra.Command, f syncTargetFlags, onConflict string) error
 	if err := validateTargetFlags(f); err != nil {
 		return err
 	}
-	cfg, err := resolveConfig()
-	if err != nil {
-		return err
-	}
-	db, err := openCmdDB(cfg)
+	_, db, err := openConfigDB()
 	if err != nil {
 		return err
 	}
 	defer closeDB(db)
 
-	var bundle *msync.Bundle
-	switch strings.ToLower(strings.TrimSpace(f.target)) {
-	case "s3":
-		backend, err := buildS3Backend(f)
-		if err != nil {
-			return err
-		}
-		bundle, err = backend.Pull(cmd.Context())
-		if err != nil {
-			return err
-		}
-	case "git":
-		backend, err := buildGitBackend(f)
-		if err != nil {
-			return err
-		}
-		bundle, err = backend.Pull(cmd.Context())
-		if err != nil {
-			return err
-		}
+	backend, err := buildSyncBackend(f)
+	if err != nil {
+		return err
+	}
+	bundle, err := backend.Pull(cmd.Context())
+	if err != nil {
+		return err
 	}
 
 	configDir := syncConfigDir()
@@ -306,11 +288,7 @@ func runSyncPull(cmd *cobra.Command, f syncTargetFlags, onConflict string) error
 }
 
 func runSyncStatus(cmd *cobra.Command, jsonOut bool) error {
-	cfg, err := resolveConfig()
-	if err != nil {
-		return err
-	}
-	db, err := openCmdDB(cfg)
+	_, db, err := openConfigDB()
 	if err != nil {
 		return err
 	}
@@ -390,26 +368,13 @@ func loadSyncState(configDir string) syncState {
 }
 
 func saveSyncState(configDir string, st syncState) error {
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		return fmt.Errorf("sync: create config dir: %w", err)
-	}
 	raw, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return fmt.Errorf("sync: marshal sync state: %w", err)
 	}
-	f, err := os.CreateTemp(configDir, ".sync-state-*.tmp")
-	if err != nil {
-		return fmt.Errorf("sync: create sync state temp file: %w", err)
-	}
-	tmp := f.Name()
-	defer func() { _ = os.Remove(tmp) }() //nolint:errcheck // no-op after rename
-	_, werr := f.Write(append(raw, '\n'))
-	if err := errors.Join(werr, f.Chmod(0o600), f.Sync(), f.Close()); err != nil {
-		return fmt.Errorf("sync: write sync state: %w", err)
-	}
 	p := filepath.Join(configDir, syncStateFilename)
-	if err := os.Rename(tmp, p); err != nil {
-		return fmt.Errorf("sync: rename sync state: %w", err)
+	if err := writeFileAtomic(p, append(raw, '\n'), ".sync-state-*.tmp"); err != nil {
+		return fmt.Errorf("sync: write sync state: %w", err)
 	}
 	return nil
 }

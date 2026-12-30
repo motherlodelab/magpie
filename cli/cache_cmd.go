@@ -66,14 +66,6 @@ func newCacheCmd() *cobra.Command {
 	return cmd
 }
 
-func openCacheDB() (*store.DB, error) {
-	cfg, err := resolveConfig()
-	if err != nil {
-		return nil, err
-	}
-	return store.Open(cfg.CacheDB) //nolint:wrapcheck // config error already contextual
-}
-
 func runCacheInspect(cmd *cobra.Command, _ []string) error {
 	domain, err := cmd.Flags().GetString("domain")
 	if err != nil {
@@ -83,11 +75,11 @@ func runCacheInspect(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	db, err := openCacheDB()
+	_, db, err := openConfigDB()
 	if err != nil {
 		return err
 	}
-	defer func() { _ = db.Close() }() //nolint:errcheck // read-only; close unactionable
+	defer closeDB(db)
 	entries, err := db.ListSelectors(domain)
 	if err != nil {
 		return err
@@ -135,11 +127,11 @@ func runCacheClear(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	db, err := openCacheDB()
+	_, db, err := openConfigDB()
 	if err != nil {
 		return err
 	}
-	defer func() { _ = db.Close() }() //nolint:errcheck // close unactionable
+	defer closeDB(db)
 	if hash != "" && domain == "" {
 		return fail(2, "cache clear: --schema-hash needs --domain")
 	}
@@ -268,7 +260,7 @@ func runCacheHeal(cmd *cobra.Command, _ []string) error {
 }
 
 func runCacheExport(cmd *cobra.Command, domain, schemaHash, outPath string) error {
-	db, err := openCacheDB()
+	_, db, err := openConfigDB()
 	if err != nil {
 		return err
 	}
@@ -318,6 +310,25 @@ func runCacheExport(cmd *cobra.Command, domain, schemaHash, outPath string) erro
 	return nil
 }
 
+func selectorRowsFromPack(entries []selector.SelectorDoc, cmdPrefix string) ([]store.SelectorEntry, error) {
+	rows := make([]store.SelectorEntry, 0, len(entries))
+	for _, doc := range entries {
+		raw, err := json.Marshal(doc)
+		if err != nil {
+			return nil, fmt.Errorf("%s: marshal %s/%s: %w", cmdPrefix, doc.Domain, doc.SchemaHash, err)
+		}
+		rows = append(rows, store.SelectorEntry{
+			Domain:        doc.Domain,
+			SchemaHash:    doc.SchemaHash,
+			FieldsJSON:    string(raw),
+			SamplesUsed:   doc.SamplesUsed,
+			EngineVersion: doc.EngineVersion,
+			SynthesizedAt: doc.SynthesizedAt,
+		})
+	}
+	return rows, nil
+}
+
 func runCacheImport(cmd *cobra.Command, src, onConflict string, dryRun bool) error {
 	if onConflict != store.ConflictSkip && onConflict != store.ConflictOverwrite {
 		return fail(2, "cache import: --on-conflict %q must be skip|overwrite", onConflict)
@@ -330,22 +341,11 @@ func runCacheImport(cmd *cobra.Command, src, onConflict string, dryRun bool) err
 	if err != nil {
 		return fmt.Errorf("cache import: %w", err)
 	}
-	rows := make([]store.SelectorEntry, 0, len(pack.Entries))
-	for _, doc := range pack.Entries {
-		raw, err := json.Marshal(doc)
-		if err != nil {
-			return fmt.Errorf("cache import: marshal %s/%s: %w", doc.Domain, doc.SchemaHash, err)
-		}
-		rows = append(rows, store.SelectorEntry{
-			Domain:        doc.Domain,
-			SchemaHash:    doc.SchemaHash,
-			FieldsJSON:    string(raw),
-			SamplesUsed:   doc.SamplesUsed,
-			EngineVersion: doc.EngineVersion,
-			SynthesizedAt: doc.SynthesizedAt,
-		})
+	rows, err := selectorRowsFromPack(pack.Entries, "cache import")
+	if err != nil {
+		return err
 	}
-	db, err := openCacheDB()
+	_, db, err := openConfigDB()
 	if err != nil {
 		return err
 	}

@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -33,6 +34,10 @@ func diffFixtures(t *testing.T) (prevPath, curPath string) {
 {"sku":"sku-4","price":"5.99","name":"Sprocket"}
 `)
 	return prev, cur
+}
+
+func runRecordDiff(prevPath, curPath string, o recdiff.Options, format string, out, errW io.Writer) error {
+	return runRecordDiffWithSeries(prevPath, curPath, o, format, "", "", "", out, errW)
 }
 
 func TestDiffRecords_NoChangeSilent(t *testing.T) {

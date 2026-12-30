@@ -32,8 +32,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/motherlodelab/magpie/core"
-
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
@@ -41,6 +39,10 @@ import (
 
 // Defaults: 128 pages = 8 MiB addressable per instance, 10s per call.
 const (
+	// CoreAPIVersion is the expected guest ABI semver major/minor/patch.
+	// Kept in sync with core.CoreAPIVersion (verified by core/wasm_version_test.go)
+	// so plugin/wasm remains a strict leaf package with zero magpie imports.
+	CoreAPIVersion        = "1.0.0"
 	DefaultMaxMemoryPages = 128
 	DefaultTimeout        = 10 * time.Second
 	// maxHostAlloc caps host-side allocation per call (4 MiB). It is an
@@ -78,7 +80,7 @@ type LogEntry struct {
 
 // NewRunner compiles wasmBytes with default sandbox limits and enforces the
 // version gate: the guest must export magpie_api_version ("not a magpie
-// plugin" otherwise) and its major must match core.CoreAPIVersion.
+// plugin" otherwise) and its major must match CoreAPIVersion.
 func NewRunner(ctx context.Context, wasmBytes []byte) (*Runner, error) {
 	return NewRunnerWithOptions(ctx, wasmBytes, Options{})
 }
@@ -122,14 +124,14 @@ func newRunnerWithConfig(ctx context.Context, wasmBytes []byte, config map[strin
 	}
 	if ver/10000 != coreMajor() {
 		_ = r.Close(context.WithoutCancel(ctx)) //nolint:errcheck // gate failed; teardown unactionable
-		return nil, fmt.Errorf("wasm: api version %d incompatible with core %s (major mismatch)", ver, core.CoreAPIVersion)
+		return nil, fmt.Errorf("wasm: api version %d incompatible with core %s (major mismatch)", ver, CoreAPIVersion)
 	}
 	return rn, nil
 }
 
 func coreMajor() uint32 {
 	var maj uint32
-	_, _ = fmt.Sscanf(core.CoreAPIVersion, "%d.", &maj) //nolint:errcheck // CoreAPIVersion is a const; unparsable means gate rejects loudly below
+	_, _ = fmt.Sscanf(CoreAPIVersion, "%d.", &maj) //nolint:errcheck // CoreAPIVersion is a const; unparsable means gate rejects loudly below
 	return maj
 }
 
