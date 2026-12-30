@@ -57,7 +57,7 @@ func pollJobWithin(t *testing.T, ts *httptest.Server, id, status string, wait ti
 		if isTerminal(last.Status) {
 			break
 		}
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond) // clock-bound: HTTP poll interval for async job status
 	}
 	t.Fatalf("job %s never reached %q (last %+v)", id, status, last)
 	return Job{}
@@ -98,7 +98,7 @@ func TestJobs_CrawlAccepted(t *testing.T) {
 		if j.Status == "running" && j.Run != nil && j.Run.Records >= 1 {
 			break
 		}
-		time.Sleep(2 * time.Millisecond)
+		time.Sleep(2 * time.Millisecond) // clock-bound: HTTP poll interval for live crawl progress
 	}
 	if j.Status != "running" || j.RunID == "" || j.StartedAt == "" || j.Run == nil || j.Run.Records < 1 || j.Run.Records > 3 {
 		t.Errorf("while gated = %+v run=%+v (want running, run_id set, 1..3 live records, p2 withheld)", j, j.Run)
@@ -229,7 +229,7 @@ func TestJobs_Cancel(t *testing.T) {
 	assertResponse(t, s, http.MethodDelete, "/api/v1/runs/{id}", resp.StatusCode, []byte(body))
 	f.release()
 	waitStatus(t, ts, holder.ID, "completed")
-	time.Sleep(50 * time.Millisecond)
+	time.Sleep(50 * time.Millisecond) // clock-bound: negative-assertion settle window verifying cancelled queued job does not start after slot opens
 	// started_at is stamped only by SetJobRunning and a run row only by
 	// crawl.Run: both absent means the slot skip won.
 	if j := pollJobOnce(t, ts, queued.ID); j.Status != "cancelled" || j.StartedAt != "" || j.Run != nil {
@@ -291,7 +291,7 @@ func waitStatus(t *testing.T, ts *httptest.Server, id, status string) {
 		if j := pollJobOnce(t, ts, id); j.Status == status {
 			return
 		}
-		time.Sleep(3 * time.Millisecond)
+		time.Sleep(3 * time.Millisecond) // clock-bound: HTTP poll interval for async job status
 	}
 	t.Fatalf("job %s never reached %q", id, status)
 }
