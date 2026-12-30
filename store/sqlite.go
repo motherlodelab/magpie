@@ -199,6 +199,21 @@ CREATE TRIGGER IF NOT EXISTS archive_docs_au AFTER UPDATE ON archive_docs BEGIN
     INSERT INTO archive_fts(rowid, title, body) VALUES (new.aid, new.title, new.body);
 END;
 
+-- archive_embeddings: dense vectors for hybrid semantic archive search (F-53).
+-- Additive: schemaVersion stays 1 so old and new binaries share a store.
+CREATE TABLE IF NOT EXISTS archive_embeddings (
+    aid          INTEGER NOT NULL,
+    chunk_idx    INTEGER NOT NULL,
+    model        TEXT NOT NULL,
+    dims         INTEGER NOT NULL,
+    vec          BLOB NOT NULL,
+    norm         REAL NOT NULL,
+    content_hash TEXT NOT NULL,
+    indexed_at   TEXT NOT NULL,
+    PRIMARY KEY (aid, chunk_idx, model)
+);
+CREATE INDEX IF NOT EXISTS idx_archive_embeddings_model ON archive_embeddings(model, aid);
+
 -- webhook_deliveries is the durable write-ahead webhook queue (F-21).
 -- Additive: schemaVersion stays 1 so old and new binaries share a store.
 -- Rows never store signing secrets; endpoint holds an endpoint ID (resolved
@@ -219,6 +234,26 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
     finished_at   TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_webhook_due ON webhook_deliveries(status, next_retry_at);
+
+-- dataset_deltas persists typed row- and field-level diffs between consecutive
+-- runs of a recurring dataset series (F-51).
+-- Additive: schemaVersion stays 1 so old and new binaries share a store.
+CREATE TABLE IF NOT EXISTS dataset_deltas (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    series_key  TEXT NOT NULL,
+    run_id      TEXT NOT NULL,
+    prev_run_id TEXT NOT NULL,
+    row_key     TEXT NOT NULL,
+    change_type TEXT NOT NULL,
+    field       TEXT NOT NULL DEFAULT '',
+    old_val     TEXT NOT NULL DEFAULT '',
+    new_val     TEXT NOT NULL DEFAULT '',
+    delta_num   REAL,
+    delta_pct   REAL,
+    ts          TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_dataset_deltas_run ON dataset_deltas(run_id, change_type, row_key);
+CREATE INDEX IF NOT EXISTS idx_dataset_deltas_series ON dataset_deltas(series_key, ts DESC);
 `
 
 // schemaVersion is bumped only by a NON-additive change (a dropped or
@@ -937,6 +972,8 @@ var tables = map[string]bool{
 	"jobs":               true, // async Job Registry (serve --api)
 	"records":            true, // crawl records behind GET /runs/{id}/records
 	"archive_docs":       true, // F-42a full-text archive index
+	"archive_embeddings": true, // F-53 dense archive embeddings
+	"dataset_deltas":     true, // F-51 dataset diffing & delta persistence
 	"webhook_deliveries": true, // durable webhook queue (F-21)
 }
 

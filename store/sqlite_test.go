@@ -30,7 +30,7 @@ func openTempDB(t *testing.T) *store.DB {
 
 func TestTablesExist(t *testing.T) {
 	db := openTempDB(t)
-	for _, tbl := range []string{"selector_cache", "crawl_state", "dedup", "run_history", "llm_calls", "snapshots", "research_runs", "facts", "jobs", "records", "webhook_deliveries"} {
+	for _, tbl := range []string{"selector_cache", "crawl_state", "dedup", "run_history", "llm_calls", "snapshots", "research_runs", "facts", "jobs", "records", "archive_embeddings", "dataset_deltas", "webhook_deliveries"} {
 		n, err := db.TableCount(tbl)
 		if err != nil {
 			t.Errorf("table %s: %v", tbl, err)
@@ -969,6 +969,10 @@ func TestOpen_AdditiveTablesOnly(t *testing.T) {
 		// F-21 additive webhook queue table + index
 		"index:idx_webhook_due",
 		"table:webhook_deliveries",
+		// F-51 additive dataset_deltas table + indexes
+		"index:idx_dataset_deltas_run",
+		"index:idx_dataset_deltas_series",
+		"table:dataset_deltas",
 		// F-45 additive run_history.project_id index
 		"index:idx_run_history_project",
 		// F-42a additive tables (archive_docs + archive_fts + FTS5 shadow tables)
@@ -984,6 +988,9 @@ func TestOpen_AdditiveTablesOnly(t *testing.T) {
 		"trigger:archive_docs_ad",
 		"trigger:archive_docs_ai",
 		"trigger:archive_docs_au",
+		// F-53 additive archive embeddings table + index
+		"index:idx_archive_embeddings_model",
+		"table:archive_embeddings",
 	}
 	slices.Sort(want)
 	if !slices.Equal(got, want) {

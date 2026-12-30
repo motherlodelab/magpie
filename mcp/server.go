@@ -9,6 +9,7 @@
 package mcp
 
 import (
+	"github.com/motherlodelab/magpie/embed"
 	"github.com/motherlodelab/magpie/jobs"
 	"github.com/motherlodelab/magpie/scrape"
 	"github.com/motherlodelab/magpie/store"
@@ -28,6 +29,9 @@ type Deps struct {
 	// Jobs enables crawl_site's async mode (serve opens the registry);
 	// nil → async is refused with a clear error, never a panic.
 	Jobs *jobs.Registry
+	// EmbedProvider optionally supplies the embedding client for
+	// archive_search hybrid/semantic modes; when nil, resolved from config.
+	EmbedProvider embed.Provider
 }
 
 // NewServer registers the sixteen tools on a fresh server. Every tool goes

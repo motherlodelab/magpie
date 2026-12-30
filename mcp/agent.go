@@ -15,7 +15,9 @@ import (
 	"strings"
 
 	"github.com/motherlodelab/magpie/clean"
+	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/crawl"
+	"github.com/motherlodelab/magpie/embed"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/scrape"
 	"github.com/motherlodelab/magpie/session"
@@ -459,56 +461,151 @@ func handleSearch(d Deps) func(context.Context, *sdk.CallToolRequest, SearchIn) 
 
 // --- archive_search ---
 
-// ArchiveSearchIn is the archive_search input: full-text query over the local
-// SQLite FTS5 archive index (snapshots, crawl records, research reports).
+// ArchiveSearchIn is the archive_search input: full-text or hybrid semantic
+// query over the local SQLite archive index (snapshots, crawl records, research reports).
 type ArchiveSearchIn struct {
 	Q     string  `json:"q" jsonschema:"search query words (matched against stored snapshots, records, and research reports)"`
 	Kind  string  `json:"kind,omitempty" jsonschema:"optional kind filter: snapshot, record, or report"`
 	RunID string  `json:"run_id,omitempty" jsonschema:"optional run_id filter"`
 	Limit FlexInt `json:"limit,omitempty" jsonschema:"max hits to return (default 25, max 100)"`
+	Mode  string  `json:"mode,omitempty" jsonschema:"optional search mode: fts (default), hybrid, or semantic"`
 }
 
 // ArchiveHitOut is one ranked match returned by archive_search.
 type ArchiveHitOut struct {
-	Kind      string  `json:"kind" jsonschema:"document kind: snapshot, record, or report"`
-	URL       string  `json:"url" jsonschema:"source URL (empty for research reports)"`
-	RunID     string  `json:"run_id" jsonschema:"run_id (when scoped to a run)"`
-	CheckedAt string  `json:"checked_at" jsonschema:"timestamp of the indexed document"`
-	Title     string  `json:"title" jsonschema:"document title or host"`
-	Snippet   string  `json:"snippet" jsonschema:"matching excerpt from the document body"`
-	Rank      float64 `json:"rank" jsonschema:"BM25 relevance score (lower is better)"`
+	Kind       string  `json:"kind" jsonschema:"document kind: snapshot, record, or report"`
+	URL        string  `json:"url" jsonschema:"source URL (empty for research reports)"`
+	RunID      string  `json:"run_id" jsonschema:"run_id (when scoped to a run)"`
+	CheckedAt  string  `json:"checked_at" jsonschema:"timestamp of the indexed document"`
+	Title      string  `json:"title" jsonschema:"document title or host"`
+	Snippet    string  `json:"snippet" jsonschema:"matching excerpt from the document body"`
+	Rank       float64 `json:"rank" jsonschema:"BM25 relevance score (lower is better)"`
+	Score      float64 `json:"score,omitempty" jsonschema:"hybrid RRF or semantic similarity score"`
+	Similarity float64 `json:"similarity,omitempty" jsonschema:"cosine similarity (0..1) for semantic/hybrid hits"`
 }
 
 // ArchiveSearchOut is the archive_search output.
 type ArchiveSearchOut struct {
-	Hits []ArchiveHitOut `json:"hits" jsonschema:"matching archive hits ordered by BM25 relevance"`
+	Hits []ArchiveHitOut `json:"hits" jsonschema:"matching archive hits ordered by relevance"`
+	Mode string          `json:"mode,omitempty" jsonschema:"effective search mode used: fts, hybrid, or semantic"`
+	Note string          `json:"note,omitempty" jsonschema:"optional fallback notice when embeddings are unavailable"`
+}
+
+func resolveMCPEmbedProvider(d Deps) (embed.Provider, error) {
+	if d.EmbedProvider != nil {
+		return d.EmbedProvider, nil
+	}
+	cfg, err := config.Load(config.DefaultConfigPath())
+	if err != nil {
+		return nil, err
+	}
+	if cfg.EmbedProvider == "" && cfg.EmbedBaseURL == "" {
+		return nil, nil
+	}
+	baseURL := cfg.EmbedBaseURL
+	if baseURL == "" && strings.EqualFold(cfg.EmbedProvider, "ollama") {
+		u, uerr := scrape.EffectiveOllamaURL(cfg.OllamaHost)
+		if uerr != nil {
+			return nil, uerr
+		}
+		baseURL = u
+	}
+	apiKey := ""
+	if cfg.EmbedProvider != "" {
+		if d.ScrapeDeps.APIKeyFor != nil {
+			apiKey = d.ScrapeDeps.APIKeyFor(cfg.EmbedProvider)
+		}
+		if apiKey == "" {
+			apiKey = cfg.APIKey(cfg.EmbedProvider)
+		}
+	}
+	return embed.NewProvider(cfg.EmbedProvider, cfg.EmbedModel, baseURL, apiKey)
+}
+
+func archiveHitsToOut(hits []store.ArchiveHit) []ArchiveHitOut {
+	out := make([]ArchiveHitOut, 0, len(hits))
+	for _, h := range hits {
+		out = append(out, ArchiveHitOut{
+			Kind:       h.Kind,
+			URL:        h.URL,
+			RunID:      h.RunID,
+			CheckedAt:  h.CheckedAt,
+			Title:      h.Title,
+			Snippet:    h.Snippet,
+			Rank:       h.Rank,
+			Score:      h.Score,
+			Similarity: h.Similarity,
+		})
+	}
+	return out
 }
 
 func handleArchiveSearch(d Deps) func(context.Context, *sdk.CallToolRequest, ArchiveSearchIn) (*sdk.CallToolResult, ArchiveSearchOut, error) {
-	return func(_ context.Context, _ *sdk.CallToolRequest, in ArchiveSearchIn) (*sdk.CallToolResult, ArchiveSearchOut, error) {
+	return func(ctx context.Context, _ *sdk.CallToolRequest, in ArchiveSearchIn) (*sdk.CallToolResult, ArchiveSearchOut, error) {
 		if d.DB == nil {
 			return nil, ArchiveSearchOut{}, fmt.Errorf("mcp: archive_search: store not configured")
 		}
-		hits, err := d.DB.SearchArchive(in.Q, store.ArchiveQuery{
+		mode := strings.ToLower(strings.TrimSpace(in.Mode))
+		switch mode {
+		case "", "fts", "hybrid", "semantic":
+		default:
+			return nil, ArchiveSearchOut{}, fmt.Errorf("mcp: archive_search: invalid mode %q (want fts|hybrid|semantic)", in.Mode)
+		}
+
+		q := store.ArchiveQuery{
 			Kind:  in.Kind,
 			RunID: in.RunID,
 			Limit: int(in.Limit),
-		})
+		}
+
+		if mode == "" || mode == "fts" {
+			hits, err := d.DB.SearchArchive(in.Q, q)
+			if err != nil {
+				return nil, ArchiveSearchOut{}, fmt.Errorf("mcp: archive_search: %w", err)
+			}
+			return nil, ArchiveSearchOut{Hits: archiveHitsToOut(hits), Mode: "fts"}, nil
+		}
+
+		if strings.TrimSpace(in.Q) == "" {
+			return nil, ArchiveSearchOut{}, fmt.Errorf("mcp: archive_search: %w", store.ErrEmptyArchiveQuery)
+		}
+
+		fallbackFTS := func(note string) (*sdk.CallToolResult, ArchiveSearchOut, error) {
+			hits, err := d.DB.SearchArchive(in.Q, q)
+			if err != nil {
+				return nil, ArchiveSearchOut{}, fmt.Errorf("mcp: archive_search: %w", err)
+			}
+			return nil, ArchiveSearchOut{Hits: archiveHitsToOut(hits), Mode: "fts", Note: note}, nil
+		}
+
+		p, err := resolveMCPEmbedProvider(d)
+		if err != nil {
+			return fallbackFTS(fmt.Sprintf("embedding provider unavailable (%v); fell back to FTS5", err))
+		}
+		if p == nil {
+			return fallbackFTS("no embedding provider configured; fell back to FTS5")
+		}
+		indexed, _, err := d.DB.ArchiveEmbedStatus(p.Model())
 		if err != nil {
 			return nil, ArchiveSearchOut{}, fmt.Errorf("mcp: archive_search: %w", err)
 		}
-		out := make([]ArchiveHitOut, 0, len(hits))
-		for _, h := range hits {
-			out = append(out, ArchiveHitOut{
-				Kind:      h.Kind,
-				URL:       h.URL,
-				RunID:     h.RunID,
-				CheckedAt: h.CheckedAt,
-				Title:     h.Title,
-				Snippet:   h.Snippet,
-				Rank:      h.Rank,
-			})
+		if indexed == 0 {
+			return fallbackFTS(fmt.Sprintf("no archive embeddings indexed for model %q; run 'magpie archive index' first; fell back to FTS5", p.Model()))
 		}
-		return nil, ArchiveSearchOut{Hits: out}, nil
+		vecs, err := p.Embed(ctx, []string{in.Q})
+		if err != nil || len(vecs) == 0 {
+			return fallbackFTS(fmt.Sprintf("embedding query failed (%v); fell back to FTS5", err))
+		}
+
+		var hits []store.ArchiveHit
+		if mode == "semantic" {
+			hits, err = d.DB.SearchArchiveSemantic(ctx, vecs[0], p.Model(), q)
+		} else {
+			hits, err = d.DB.SearchArchiveHybrid(ctx, in.Q, vecs[0], p.Model(), q)
+		}
+		if err != nil {
+			return nil, ArchiveSearchOut{}, fmt.Errorf("mcp: archive_search: %w", err)
+		}
+		return nil, ArchiveSearchOut{Hits: archiveHitsToOut(hits), Mode: mode}, nil
 	}
 }

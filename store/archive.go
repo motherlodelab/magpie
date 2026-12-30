@@ -34,16 +34,18 @@ type ArchiveQuery struct {
 	MarkEnd   string // optional highlight end marker for snippet() (default "")
 }
 
-// ArchiveHit is one ranked full-text match from the local archive index.
+// ArchiveHit is one ranked full-text or hybrid match from the local archive index.
 type ArchiveHit struct {
-	AID       int64   `json:"aid,omitempty"`
-	Kind      string  `json:"kind"`
-	URL       string  `json:"url"`
-	RunID     string  `json:"run_id"`
-	CheckedAt string  `json:"checked_at"`
-	Title     string  `json:"title"`
-	Snippet   string  `json:"snippet"`
-	Rank      float64 `json:"rank"`
+	AID        int64   `json:"aid,omitempty"`
+	Kind       string  `json:"kind"`
+	URL        string  `json:"url"`
+	RunID      string  `json:"run_id"`
+	CheckedAt  string  `json:"checked_at"`
+	Title      string  `json:"title"`
+	Snippet    string  `json:"snippet"`
+	Rank       float64 `json:"rank"`
+	Score      float64 `json:"score,omitempty"`
+	Similarity float64 `json:"similarity,omitempty"`
 }
 
 // ArchiveStats summarizes the state of the FTS5 archive index.
@@ -182,23 +184,30 @@ func hasSearchableRune(s string) bool {
 // SearchArchive searches the FTS5 archive index across snapshots, records, and
 // research reports, ordered by BM25 relevance.
 func (d *DB) SearchArchive(q string, o ArchiveQuery) ([]ArchiveHit, error) {
-	if !validArchiveKinds[o.Kind] {
-		return nil, fmt.Errorf("store: archive: invalid kind %q (want snapshot|record|report)", o.Kind)
-	}
-	ftsQuery, err := sanitizeArchiveQuery(q)
-	if err != nil {
-		return nil, err
-	}
-	limit := o.Limit
+	limit, offset := normalizeArchivePaging(o.Limit, o.Offset)
+	return d.searchArchiveFTS(q, o, limit, offset)
+}
+
+func normalizeArchivePaging(limit, offset int) (int, int) {
 	if limit <= 0 {
 		limit = defaultArchiveLimit
 	}
 	if limit > maxArchiveLimit {
 		limit = maxArchiveLimit
 	}
-	offset := o.Offset
 	if offset < 0 {
 		offset = 0
+	}
+	return limit, offset
+}
+
+func (d *DB) searchArchiveFTS(q string, o ArchiveQuery, limit, offset int) ([]ArchiveHit, error) {
+	if !validArchiveKinds[o.Kind] {
+		return nil, fmt.Errorf("store: archive: invalid kind %q (want snapshot|record|report)", o.Kind)
+	}
+	ftsQuery, err := sanitizeArchiveQuery(q)
+	if err != nil {
+		return nil, err
 	}
 
 	var b strings.Builder
@@ -421,15 +430,18 @@ func (d *DB) backfillReports(ctx context.Context, limit int) (int, error) {
 	return d.insertArchiveBatch(ctx, batch)
 }
 
-// ResetArchive clears archive_docs (and its external-content FTS index via
-// triggers) so a subsequent BackfillArchive loop rebuilds every document from
-// scratch (`magpie archive reindex --full`).
+// ResetArchive clears archive_docs, archive_embeddings, and the external-content
+// FTS index via triggers so a subsequent BackfillArchive loop rebuilds every
+// document from scratch (`magpie archive reindex --full`).
 func (d *DB) ResetArchive() error {
 	tx, err := d.db.Begin()
 	if err != nil {
 		return fmt.Errorf("store: reset archive: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }() //nolint:errcheck // Rollback after Commit is a no-op
+	if _, err := tx.Exec(`DELETE FROM archive_embeddings`); err != nil {
+		return fmt.Errorf("store: reset archive: %w", err)
+	}
 	if _, err := tx.Exec(`DELETE FROM archive_docs`); err != nil {
 		return fmt.Errorf("store: reset archive: %w", err)
 	}
@@ -442,31 +454,55 @@ func (d *DB) ResetArchive() error {
 	return nil
 }
 
-// DeleteArchiveByURL removes archive_docs rows matching (kind, url) — used by
-// snapshot/watch forget and retention paths so deletions never touch FTS rowids.
+// DeleteArchiveByURL removes archive_docs and corresponding archive_embeddings
+// rows matching (kind, url) — used by snapshot/watch forget and retention paths
+// so deletions never touch FTS rowids or leave orphaned vectors.
 func (d *DB) DeleteArchiveByURL(kind, rawURL string) (int64, error) {
 	if kind == "" || !validArchiveKinds[kind] {
 		return 0, fmt.Errorf("store: delete archive by url: invalid kind %q", kind)
 	}
-	res, err := d.db.Exec(`DELETE FROM archive_docs WHERE kind=? AND url=?`, kind, rawURL)
+	tx, err := d.db.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("store: delete archive by url: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() //nolint:errcheck // Rollback after Commit is a no-op
+	if _, err := tx.Exec(`DELETE FROM archive_embeddings WHERE aid IN (SELECT aid FROM archive_docs WHERE kind=? AND url=?)`, kind, rawURL); err != nil {
+		return 0, fmt.Errorf("store: delete archive by url: %w", err)
+	}
+	res, err := tx.Exec(`DELETE FROM archive_docs WHERE kind=? AND url=?`, kind, rawURL)
 	if err != nil {
 		return 0, fmt.Errorf("store: delete archive by url: %w", err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
+		return 0, fmt.Errorf("store: delete archive by url: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("store: delete archive by url: %w", err)
 	}
 	return n, nil
 }
 
-// DeleteArchiveByRun removes all archive_docs rows scoped to runID.
+// DeleteArchiveByRun removes all archive_docs and corresponding
+// archive_embeddings rows scoped to runID.
 func (d *DB) DeleteArchiveByRun(runID string) (int64, error) {
-	res, err := d.db.Exec(`DELETE FROM archive_docs WHERE run_id=?`, runID)
+	tx, err := d.db.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("store: delete archive by run: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() //nolint:errcheck // Rollback after Commit is a no-op
+	if _, err := tx.Exec(`DELETE FROM archive_embeddings WHERE aid IN (SELECT aid FROM archive_docs WHERE run_id=?)`, runID); err != nil {
+		return 0, fmt.Errorf("store: delete archive by run: %w", err)
+	}
+	res, err := tx.Exec(`DELETE FROM archive_docs WHERE run_id=?`, runID)
 	if err != nil {
 		return 0, fmt.Errorf("store: delete archive by run: %w", err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
+		return 0, fmt.Errorf("store: delete archive by run: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("store: delete archive by run: %w", err)
 	}
 	return n, nil

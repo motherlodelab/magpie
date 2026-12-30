@@ -871,3 +871,127 @@ func TestWASMTransforms_ConfigRoundTrip(t *testing.T) {
 		t.Errorf("after clear WASMTransforms = %v, want empty", cfg.WASMTransforms)
 	}
 }
+
+func TestEmbedConfig_SetSaveEnvRoundTrip(t *testing.T) {
+	dir := isolatedXDG(t)
+	path := writeInitial(t, dir, "# embed comment\nextract_provider: anthropic\n")
+
+	// Default config must leave embed_provider unset (never auto-enable paid embeddings).
+	def, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load default: %v", err)
+	}
+	if def.EmbedProvider != "" || def.EmbedModel != "" || def.EmbedBaseURL != "" {
+		t.Fatalf("defaults = (%q, %q, %q), want all empty", def.EmbedProvider, def.EmbedModel, def.EmbedBaseURL)
+	}
+
+	// Set valid values and verify comment-preserving round-trip.
+	if err := config.Set(path, "embed_provider", "ollama"); err != nil {
+		t.Fatalf("Set embed_provider: %v", err)
+	}
+	if err := config.Set(path, "embed_model", "nomic-embed-text"); err != nil {
+		t.Fatalf("Set embed_model: %v", err)
+	}
+	if err := config.Set(path, "embed_base_url", "http://127.0.0.1:11434/v1"); err != nil {
+		t.Fatalf("Set embed_base_url: %v", err)
+	}
+	raw := mustRead(t, path)
+	if !strings.Contains(raw, "# embed comment") {
+		t.Errorf("Set lost comment:\n%s", raw)
+	}
+
+	loaded, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load after Set: %v", err)
+	}
+	if loaded.EmbedProvider != "ollama" || loaded.EmbedModel != "nomic-embed-text" || loaded.EmbedBaseURL != "http://127.0.0.1:11434/v1" {
+		t.Fatalf("loaded = (%q, %q, %q)", loaded.EmbedProvider, loaded.EmbedModel, loaded.EmbedBaseURL)
+	}
+	red := loaded.Redacted()
+	if red["embed_provider"] != "ollama" || red["embed_model"] != "nomic-embed-text" || red["embed_base_url"] != "http://127.0.0.1:11434/v1" {
+		t.Errorf("Redacted() embed fields = %v", red)
+	}
+
+	// Invalid provider and base_url rejected with ErrInvalid.
+	if err := config.Set(path, "embed_provider", "bogus"); !errors.Is(err, config.ErrInvalid) {
+		t.Errorf("Set bad embed_provider = %v, want ErrInvalid", err)
+	}
+	if err := config.Set(path, "embed_base_url", "ftp://bad.example/v1"); !errors.Is(err, config.ErrInvalid) {
+		t.Errorf("Set bad embed_base_url = %v, want ErrInvalid", err)
+	}
+
+	// Env vars override file values.
+	t.Setenv("MAGPIE_EMBED_PROVIDER", "openai")
+	t.Setenv("MAGPIE_EMBED_MODEL", "text-embedding-3-small")
+	t.Setenv("MAGPIE_EMBED_BASE_URL", "https://custom.example/v1")
+	envCfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load with env: %v", err)
+	}
+	if envCfg.EmbedProvider != "openai" || envCfg.EmbedModel != "text-embedding-3-small" || envCfg.EmbedBaseURL != "https://custom.example/v1" {
+		t.Fatalf("env overlay = (%q, %q, %q)", envCfg.EmbedProvider, envCfg.EmbedModel, envCfg.EmbedBaseURL)
+	}
+}
+
+func TestSet_RegistryURL(t *testing.T) {
+	dir := isolatedXDG(t)
+	initial := "# operator comment\nextract_provider: anthropic\n"
+	path := writeInitial(t, dir, initial)
+
+	if !slices.Contains(config.SettableKeys(), "registry_url") {
+		t.Fatalf("SettableKeys() missing registry_url: %v", config.SettableKeys())
+	}
+
+	const customURL = "https://example.com/magpie-registry/index.json"
+	if err := config.Set(path, "registry_url", customURL); err != nil {
+		t.Fatalf("Set(registry_url): %v", err)
+	}
+	after := mustRead(t, path)
+	want := initial + "registry_url: " + customURL + "\n"
+	if after != want {
+		t.Errorf("file diff mismatch:\ngot:\n%q\nwant:\n%q", after, want)
+	}
+
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.RegistryURL != customURL {
+		t.Errorf("RegistryURL = %q, want %q", cfg.RegistryURL, customURL)
+	}
+	if red := cfg.Redacted(); red["registry_url"] != customURL {
+		t.Errorf("Redacted()[registry_url] = %v, want %q", red["registry_url"], customURL)
+	}
+
+	// Env MAGPIE_REGISTRY_URL overrides file.
+	const envURL = "https://mirror.example.com/index.json"
+	t.Setenv("MAGPIE_REGISTRY_URL", envURL)
+	cfgEnv, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load with env: %v", err)
+	}
+	if cfgEnv.RegistryURL != envURL {
+		t.Errorf("env RegistryURL = %q, want %q", cfgEnv.RegistryURL, envURL)
+	}
+	t.Setenv("MAGPIE_REGISTRY_URL", "")
+
+	// Invalid or non-HTTPS URLs are rejected without mutating the file.
+	for _, bad := range []string{"http://example.com/index.json", "file:///etc/passwd", "not-a-url", "https://user:pass@example.com/index.json"} {
+		err := config.Set(path, "registry_url", bad)
+		if !errors.Is(err, config.ErrInvalid) {
+			t.Errorf("Set(registry_url, %q) err = %v, want ErrInvalid", bad, err)
+		}
+		if got := mustRead(t, path); got != after {
+			t.Fatalf("Set(registry_url, %q) mutated file", bad)
+		}
+	}
+
+	// Clearing sets it back to empty (default).
+	if err := config.Set(path, "registry_url", ""); err != nil {
+		t.Fatalf("Set(registry_url, \"\"): %v", err)
+	}
+	cfg, err = config.Load(path)
+	if err != nil || cfg.RegistryURL != "" {
+		t.Errorf("after clear: RegistryURL=%q err=%v, want empty", cfg.RegistryURL, err)
+	}
+}

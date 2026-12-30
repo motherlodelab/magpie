@@ -3,12 +3,14 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/motherlodelab/magpie/recdiff"
+	"github.com/motherlodelab/magpie/store"
 )
 
 // The plan's fixture pair: +1 · ~1 · -1, no changes prints nothing (exit 0).
@@ -100,5 +102,131 @@ func TestDiffRecords_BadInput(t *testing.T) {
 	}
 	if err := runRecordDiff("/dev/null", "/dev/null", recdiff.Options{}, "yaml", &out, &errW); err == nil {
 		t.Fatal("bad format must error")
+	}
+}
+
+func TestDiffRecords_SeriesPersistsDeltas(t *testing.T) {
+	dbPath := testEnv(t, "cache.db")
+	prev, cur := diffFixtures(t)
+
+	root := rootCmd()
+	var out, errW bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&errW)
+	root.SetArgs([]string{
+		"diff", "--records", "--key", "sku",
+		"--series", "catalog-watch",
+		"--run-id", "run-2",
+		"--prev-run-id", "run-1",
+		prev, cur,
+	})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("diff --records --series: %v", err)
+	}
+	if !strings.Contains(out.String(), "~ sku-2 price: 19.99 → 17.99") {
+		t.Fatalf("unexpected stdout: %q", out.String())
+	}
+
+	db, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() {
+		if cerr := db.Close(); cerr != nil {
+			t.Errorf("close db: %v", cerr)
+		}
+	}()
+
+	deltas, err := db.ListDatasetDeltas(store.DeltaQuery{SeriesKey: "catalog-watch", RunID: "run-2"})
+	if err != nil {
+		t.Fatalf("ListDatasetDeltas: %v", err)
+	}
+	if len(deltas) != 3 {
+		t.Fatalf("len(deltas) = %d, want 3: %+v", len(deltas), deltas)
+	}
+	var foundPrice bool
+	for _, d := range deltas {
+		if d.RowKey == "sku-2" && d.Field == "price" {
+			foundPrice = true
+			if d.PrevRunID != "run-1" || d.OldVal != "19.99" || d.NewVal != "17.99" {
+				t.Fatalf("unexpected price delta: %+v", d)
+			}
+			if d.DeltaNum == nil || math.Abs(*d.DeltaNum-(-2.0)) > 1e-6 {
+				t.Fatalf("DeltaNum = %v, want -2.0", d.DeltaNum)
+			}
+		}
+	}
+	if !foundPrice {
+		t.Fatalf("price delta not found in %+v", deltas)
+	}
+
+	sum, err := db.DatasetDeltaSeriesSummary("catalog-watch", 10)
+	if err != nil {
+		t.Fatalf("DatasetDeltaSeriesSummary: %v", err)
+	}
+	if len(sum) != 1 || sum[0].RunID != "run-2" || sum[0].PrevRunID != "run-1" ||
+		sum[0].Added != 1 || sum[0].Changed != 1 || sum[0].Gone != 1 {
+		t.Fatalf("summary = %+v", sum)
+	}
+}
+
+func TestDiffRecords_SeriesAutoRunID(t *testing.T) {
+	dbPath := testEnv(t, "cache.db")
+	prev, cur := diffFixtures(t)
+
+	root := rootCmd()
+	var out, errW bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&errW)
+	root.SetArgs([]string{
+		"diff", "--records", "--key", "sku",
+		"--series", "auto-series",
+		prev, cur,
+	})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("diff --records --series (auto run-id): %v", err)
+	}
+
+	db, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() {
+		if cerr := db.Close(); cerr != nil {
+			t.Errorf("close db: %v", cerr)
+		}
+	}()
+
+	sum, err := db.DatasetDeltaSeriesSummary("auto-series", 10)
+	if err != nil {
+		t.Fatalf("DatasetDeltaSeriesSummary: %v", err)
+	}
+	if len(sum) != 1 || sum[0].RunID == "" {
+		t.Fatalf("expected auto-generated run_id in summary, got %+v", sum)
+	}
+}
+
+func TestDiffRecords_SeriesFlagValidation(t *testing.T) {
+	prev, cur := diffFixtures(t)
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"series without records", []string{"diff", "--series", "s1", "--against", prev, "https://example.com"}},
+		{"run-id without series", []string{"diff", "--records", "--run-id", "r1", prev, cur}},
+		{"prev-run-id without series", []string{"diff", "--records", "--prev-run-id", "r0", prev, cur}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := rootCmd()
+			root.SetArgs(tc.args)
+			err := root.Execute()
+			if err == nil {
+				t.Fatalf("expected error for %v", tc.args)
+			}
+			if got := exitCode(err); got != 2 {
+				t.Fatalf("exitCode(%v) = %d, want 2", err, got)
+			}
+		})
 	}
 }

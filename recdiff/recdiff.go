@@ -52,11 +52,14 @@ type Result struct {
 	NoKey     int // records without Key: counted and skipped
 }
 
-// Row is one added, changed or gone record.
+// Row is one added, changed or gone record. Values holds the current non-long
+// field values (capped at 256 bytes) for added and changed rows so row-level
+// alert rules can correlate changed fields with unchanged sibling fields.
 type Row struct {
 	Key    string
 	Change string // added | changed | gone
 	Fields []FieldChange
+	Values map[string]string `json:",omitempty"`
 }
 
 // FieldChange is one field of a changed record. Old/New hold a string leaf
@@ -287,16 +290,16 @@ func Diff(prev, cur Set, o Options) Result {
 	}
 
 	var addedRows, changedRows, goneRows []Row
-	for key := range cur.recs {
+	for key, curFields := range cur.recs {
 		prevFields, ok := prev.recs[key]
 		if !ok {
 			res.Added++
-			addedRows = append(addedRows, Row{Key: key, Change: "added"})
+			addedRows = append(addedRows, Row{Key: key, Change: "added", Values: snapshotValues(curFields, o.Ignore)})
 			continue
 		}
-		if fields := diffFields(prevFields, cur.recs[key], o.Ignore); len(fields) > 0 {
+		if fields := diffFields(prevFields, curFields, o.Ignore); len(fields) > 0 {
 			res.Changed++
-			changedRows = append(changedRows, Row{Key: key, Change: "changed", Fields: fields})
+			changedRows = append(changedRows, Row{Key: key, Change: "changed", Fields: fields, Values: snapshotValues(curFields, o.Ignore)})
 		}
 	}
 	if !o.NoGone {
@@ -326,6 +329,23 @@ func Diff(prev, cur Set, o Options) Result {
 
 func sortRows(rows []Row) {
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Key < rows[j].Key })
+}
+
+func snapshotValues(fields map[string]leaf, ignore []string) map[string]string {
+	if len(fields) == 0 {
+		return nil
+	}
+	var out map[string]string
+	for p, lf := range fields {
+		if lf.long || isIgnored(p, ignore) {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]string, len(fields))
+		}
+		out[p] = cap256(lf.text)
+	}
+	return out
 }
 
 // diffFields compares two records field by field; missing paths are

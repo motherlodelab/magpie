@@ -8,9 +8,12 @@ import (
 
 	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/core"
+	"github.com/motherlodelab/magpie/embed"
 	"github.com/motherlodelab/magpie/fetch"
+	"github.com/motherlodelab/magpie/registry"
 	"github.com/motherlodelab/magpie/scrape"
 	"github.com/motherlodelab/magpie/store"
+	msync "github.com/motherlodelab/magpie/sync"
 
 	"github.com/spf13/cobra"
 )
@@ -86,7 +89,7 @@ func rootCmd() *cobra.Command {
 	root.PersistentFlags().StringVar(&logFormat, "log-format", "text", "stderr log format: text|json")
 	root.AddCommand(newScrapeCmd(), newExtractCmd(), newConfigCmd(), newAuthCmd(), newCrawlCmd(), newCacheCmd(), newArchiveCmd(), newServeCmd(), newBuildCmd(),
 		newBatchCmd(), newMapCmd(), newProbeCmd(), newSummarizeCmd(), newDiffCmd(), newBrandCmd(), newVerticalCmd(), newShopifyCmd(), newSearchCmd(), newWatchCmd(), newWebhookCmd(), newInitCmd(), newProfileCmd(), newSessionCmd(), newResearchCmd(), newVersionCmd(), newDoctorCmd(),
-		newSchemaCmd(), newRunCmd(), newStatsCmd(), newPluginCmd())
+		newSchemaCmd(), newRunCmd(), newStatsCmd(), newPluginCmd(), newPackCmd(), newRecipeCmd(), newSyncCmd())
 	registerCompletions(root)
 	return root
 }
@@ -126,8 +129,20 @@ func exitCode(err error) int {
 	if ce, ok := err.(*cmdError); ok {
 		return ce.code
 	}
-	if errors.Is(err, config.ErrInvalid) {
+	if errors.Is(err, config.ErrInvalid) ||
+		errors.Is(err, embed.ErrInvalidProvider) ||
+		errors.Is(err, registry.ErrInsecureURL) ||
+		errors.Is(err, registry.ErrInvalidIndex) ||
+		errors.Is(err, registry.ErrDigestMismatch) ||
+		errors.Is(err, registry.ErrSizeExceeded) ||
+		errors.Is(err, registry.ErrNotFound) ||
+		errors.Is(err, msync.ErrSecretRefused) ||
+		errors.Is(err, msync.ErrEmbeddedGitCreds) ||
+		errors.Is(err, msync.ErrInvalidBundle) {
 		return 2
+	}
+	if errors.Is(err, msync.ErrMissingS3Credentials) {
+		return 7
 	}
 	return scrape.ExitCode(err)
 }
