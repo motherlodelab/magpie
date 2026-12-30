@@ -984,6 +984,9 @@ func TestOpen_AdditiveTablesOnly(t *testing.T) {
 		"trigger:archive_docs_ad",
 		"trigger:archive_docs_ai",
 		"trigger:archive_docs_au",
+		// F-53 additive archive embeddings table + index
+		"index:idx_archive_embeddings_model",
+		"table:archive_embeddings",
 	}
 	slices.Sort(want)
 	if !slices.Equal(got, want) {

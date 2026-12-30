@@ -20,6 +20,7 @@ import (
 	"github.com/motherlodelab/magpie/api"
 	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/core"
+	"github.com/motherlodelab/magpie/embed"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/jobs"
 	"github.com/motherlodelab/magpie/loopback"
@@ -189,6 +190,13 @@ func runServe(ctx context.Context, o serveOptions) error {
 		}
 	}()
 
+	var embedProvider embed.Provider
+	if cfg.EmbedProvider != "" || cfg.EmbedBaseURL != "" {
+		if ep, eerr := resolveEmbedProvider(cfg, "", "", ""); eerr == nil {
+			embedProvider = ep
+		}
+	}
+
 	provider, model := cfg.ExtractProvider, cfg.Model
 	srv := magpiemcp.NewServer(magpiemcp.Deps{
 		DB: db,
@@ -200,6 +208,7 @@ func runServe(ctx context.Context, o serveOptions) error {
 			APIKeyFor: cfg.APIKey,
 		},
 		DefaultProvider: provider, DefaultModel: model, MaxCost: cfg.MaxCost, Jobs: reg,
+		EmbedProvider: embedProvider,
 	})
 
 	if transport == "http" {

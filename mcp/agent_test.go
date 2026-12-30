@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/motherlodelab/magpie/config"
+	"github.com/motherlodelab/magpie/embed"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
 	magpiemcp "github.com/motherlodelab/magpie/mcp"
@@ -1665,5 +1666,135 @@ func TestMCPSessions_RefusedByDefault(t *testing.T) {
 	defer ff.mu.Unlock()
 	if len(ff.reqs) != 1 || ff.reqs[0].Session == nil || ff.reqs[0].Session.Domain != "example.com" {
 		t.Errorf("fetcher did not receive attached session: reqs=%+v", ff.reqs)
+	}
+}
+
+func TestMCPArchiveSearch_HybridAndFTSMode(t *testing.T) {
+	keyring.MockInit()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("MAGPIE_EMBED_PROVIDER", "")
+	t.Setenv("MAGPIE_EMBED_MODEL", "")
+	t.Setenv("MAGPIE_EMBED_BASE_URL", "")
+
+	db := openMCPDB(t)
+	if _, err := db.PutSnapshot("https://finance.test/q3", "h1", "# Q3 Update\n\nquarterly revenue dropped 12% in Q3.", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.PutSnapshot("https://weather.test/today", "h2", "# Forecast\n\nweather forecast sunny skies.", true); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mock Ollama OpenAI-compatible embedding server.
+	embedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/embeddings" {
+			http.NotFound(w, r)
+			return
+		}
+		var req struct {
+			Model string   `json:"model"`
+			Input []string `json:"input"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		data := make([]map[string]any, len(req.Input))
+		for i, text := range req.Input {
+			low := strings.ToLower(text)
+			vec := []float32{0, 1, 0}
+			if strings.Contains(low, "revenue") || strings.Contains(low, "earnings") {
+				vec = []float32{1, 0, 0}
+			}
+			data[i] = map[string]any{"index": i, "embedding": vec}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(map[string]any{"data": data}); err != nil {
+			t.Errorf("encode embed response: %v", err)
+		}
+	}))
+	t.Cleanup(embedSrv.Close)
+
+	// 1. Without embed config, mode="hybrid" degrades cleanly to FTS5 with a note.
+	csFallback := dialInMemory(t, testMCPServer(t, db, &fakeExtractor{}), nil)
+	fbOut := decodeOut(t, callTool(t, csFallback, "archive_search", map[string]any{
+		"q":    "revenue dropped",
+		"mode": "hybrid",
+	}, ""))
+	fbHits, _ := fbOut["hits"].([]any)
+	if len(fbHits) != 1 {
+		t.Fatalf("fallback hybrid hits = %#v, want 1 FTS hit", fbOut)
+	}
+	if fbOut["mode"] != "fts" {
+		t.Errorf("fallback mode = %v, want fts", fbOut["mode"])
+	}
+	if note, _ := fbOut["note"].(string); note == "" {
+		t.Errorf("fallback note is empty, want fallback explanation")
+	}
+
+	// Index embeddings against the mock server.
+	p, err := embed.NewProvider("ollama", "nomic-embed-text", embedSrv.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.IndexArchiveEmbeddings(context.Background(), p, store.EmbedIndexOptions{}); err != nil {
+		t.Fatalf("IndexArchiveEmbeddings: %v", err)
+	}
+
+	// 2. With MAGPIE_EMBED_* env configured, MCP resolves provider automatically.
+	t.Setenv("MAGPIE_EMBED_PROVIDER", "ollama")
+	t.Setenv("MAGPIE_EMBED_MODEL", "nomic-embed-text")
+	t.Setenv("MAGPIE_EMBED_BASE_URL", embedSrv.URL)
+
+	cs := dialInMemory(t, testMCPServer(t, db, &fakeExtractor{}), nil)
+
+	// FTS mode returns 0 hits for paraphrase "earnings fell".
+	ftsOut := decodeOut(t, callTool(t, cs, "archive_search", map[string]any{
+		"q":    "earnings fell",
+		"mode": "fts",
+	}, ""))
+	if hits, _ := ftsOut["hits"].([]any); len(hits) != 0 {
+		t.Fatalf("fts mode paraphrase hits = %#v, want 0", ftsOut)
+	}
+
+	// Hybrid mode ranks finance.test/q3 #1 with similarity > 0.8.
+	hybOut := decodeOut(t, callTool(t, cs, "archive_search", map[string]any{
+		"q":    "earnings fell",
+		"mode": "hybrid",
+	}, ""))
+	if hybOut["mode"] != "hybrid" {
+		t.Errorf("hybrid out mode = %v, want hybrid", hybOut["mode"])
+	}
+	hybHits, _ := hybOut["hits"].([]any)
+	if len(hybHits) == 0 {
+		t.Fatalf("hybrid mode hits = %#v, want >= 1", hybOut)
+	}
+	top := hybHits[0].(map[string]any)
+	if top["url"] != "https://finance.test/q3" {
+		t.Errorf("hybrid top url = %v, want https://finance.test/q3", top["url"])
+	}
+	if sim, _ := top["similarity"].(float64); sim <= 0.8 {
+		t.Errorf("hybrid top similarity = %v, want > 0.8", sim)
+	}
+
+	// Semantic mode also ranks finance.test/q3 #1.
+	semOut := decodeOut(t, callTool(t, cs, "archive_search", map[string]any{
+		"q":    "earnings fell",
+		"mode": "semantic",
+	}, ""))
+	if semOut["mode"] != "semantic" {
+		t.Errorf("semantic out mode = %v, want semantic", semOut["mode"])
+	}
+	semHits, _ := semOut["hits"].([]any)
+	if len(semHits) == 0 || semHits[0].(map[string]any)["url"] != "https://finance.test/q3" {
+		t.Fatalf("semantic hits = %#v, want finance.test/q3 #1", semOut)
+	}
+
+	// Invalid mode fails cleanly as a tool error.
+	badRes := callTool(t, cs, "archive_search", map[string]any{
+		"q":    "revenue",
+		"mode": "bogus",
+	}, "")
+	if !badRes.IsError {
+		t.Errorf("invalid mode expected IsError=true, got %+v", badRes)
 	}
 }
