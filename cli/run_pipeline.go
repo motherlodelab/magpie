@@ -140,11 +140,7 @@ func runPipeline(ctx context.Context, spec *recipe.PipelineSpec) error {
 	if err := validatePipelineRun(spec); err != nil {
 		return err
 	}
-	cfg, err := resolveConfig()
-	if err != nil {
-		return err
-	}
-	db, err := openCmdDB(cfg)
+	cfg, db, err := openConfigDB()
 	if err != nil {
 		return err
 	}

@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/recdiff"
 	"github.com/motherlodelab/magpie/scrape"
 	"github.com/motherlodelab/magpie/store"
@@ -106,23 +105,13 @@ func runDiff(ctx context.Context, rawURL string, o diffOptions) error {
 			return fmt.Errorf("diff: read %s: %w", o.Against, err)
 		}
 	}
-	cfg, err := resolveConfig()
+	cfg, db, err := openConfigDB()
 	if err != nil {
 		return err
 	}
-	db, err := store.Open(cfg.CacheDB)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = db.Close() }() //nolint:errcheck // end of command; close error unactionable
+	defer closeDB(db)
 
-	res, err := scrape.Run(ctx, scrape.Deps{
-		DB: db,
-		ExtractorFor: func(p, key, m string, s *extract.Schema, runID string) (extract.Extractor, error) {
-			return newExtractor(p, key, m, s, db, runID, cfg.OllamaHost)
-		},
-		APIKeyFor: cfg.APIKey,
-	}, rawURL, scrape.Options{})
+	res, err := scrape.Run(ctx, scrapeDeps(db, cfg), rawURL, scrape.Options{})
 	if err != nil {
 		return keyHint(err, "") // markdown-only (no schema → no key), nothing to name
 	}
@@ -134,10 +123,6 @@ func runDiff(ctx context.Context, rawURL string, o diffOptions) error {
 		fmt.Print(diff)
 	}
 	return nil
-}
-
-func runRecordDiff(prevPath, curPath string, o recdiff.Options, format string, out, errW io.Writer) error {
-	return runRecordDiffWithSeries(prevPath, curPath, o, format, "", "", "", out, errW)
 }
 
 func runRecordDiffWithSeries(prevPath, curPath string, o recdiff.Options, format, series, runID, prevRunID string, out, errW io.Writer) error {
@@ -165,15 +150,11 @@ func runRecordDiffWithSeries(prevPath, curPath string, o recdiff.Options, format
 	}
 	res := recdiff.Diff(prev, cur, o)
 	if series != "" {
-		cfg, err := resolveConfig()
+		_, db, err := openConfigDB()
 		if err != nil {
 			return err
 		}
-		db, err := store.Open(cfg.CacheDB)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = db.Close() }() //nolint:errcheck // end of command; close error unactionable
+		defer closeDB(db)
 		if runID == "" {
 			runID = store.NewRunID()
 		}

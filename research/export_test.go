@@ -30,7 +30,7 @@ func SetLimits(rps float64, burst int) { limitRPS, limitBurst = rps, burst }
 // The verifier's pure functions, for the black-box tables.
 var (
 	NormText   = normText
-	QuoteFound = quoteFound
+	QuoteFound = func(markdown, quote string) bool { return quoteIn(normText(markdown), quote) }
 	InRange    = inRange
 	RegDomain  = regDomain
 	Backends   = backends

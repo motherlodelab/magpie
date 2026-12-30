@@ -175,11 +175,7 @@ func runArchiveSearch(cmd *cobra.Command, q, kind, runID string, limit int, asJS
 	if semantic && hybrid {
 		return fail(2, "archive search: --semantic and --hybrid are mutually exclusive")
 	}
-	cfg, err := resolveConfig()
-	if err != nil {
-		return err
-	}
-	db, err := openCmdDB(cfg)
+	cfg, db, err := openConfigDB()
 	if err != nil {
 		return err
 	}
@@ -266,11 +262,7 @@ func runArchiveSearch(cmd *cobra.Command, q, kind, runID string, limit int, asJS
 }
 
 func runArchiveReindex(cmd *cobra.Command, full bool) error {
-	cfg, err := resolveConfig()
-	if err != nil {
-		return err
-	}
-	db, err := openCmdDB(cfg)
+	_, db, err := openConfigDB()
 	if err != nil {
 		return err
 	}
@@ -315,11 +307,7 @@ func runArchiveReindex(cmd *cobra.Command, full bool) error {
 }
 
 func runArchiveStats(cmd *cobra.Command) error {
-	cfg, err := resolveConfig()
-	if err != nil {
-		return err
-	}
-	db, err := openCmdDB(cfg)
+	_, db, err := openConfigDB()
 	if err != nil {
 		return err
 	}

@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -60,100 +59,6 @@ func DefaultConfig() Config {
 		ServeTransport:  "stdio",
 		ServeAddr:       "127.0.0.1:8080",
 	}
-}
-
-func DefaultConfigDir() string {
-	if v := os.Getenv("XDG_CONFIG_HOME"); v != "" {
-		return filepath.Join(v, "magpie")
-	}
-	if h, err := os.UserHomeDir(); err == nil {
-		return filepath.Join(h, ".config", "magpie")
-	}
-	return "."
-}
-
-func DefaultConfigPath() string {
-	if appdata := os.Getenv("APPDATA"); appdata != "" {
-		return filepath.Join(appdata, "magpie", "config.yaml")
-	}
-	return filepath.Join(DefaultConfigDir(), "config.yaml")
-}
-
-// SchemaDir is the shared schema library: plain .json/.yaml/.yml files
-// beside config.yaml, so a schema saved by the desktop app is a
-// --schema <name> for the CLI and vice versa. Derived from
-// DefaultConfigPath, never DefaultConfigDir — on Windows those differ
-// (%APPDATA% vs XDG) and the library must sit where config.yaml does.
-func SchemaDir() string {
-	return filepath.Join(filepath.Dir(DefaultConfigPath()), "schemas")
-}
-
-// PipelinesDir is the shared pipeline/recipe library beside config.yaml.
-func PipelinesDir() string {
-	return filepath.Join(filepath.Dir(DefaultConfigPath()), "pipelines")
-}
-
-// DefaultDBPath is where history, snapshots and records live. An existing
-// store under the cache dir keeps working (it is never moved — QA §4: a move
-// races the CLI and loses WAL/records on a cross-volume rename); a new
-// install gets the OS's data dir, which cache cleaners leave alone.
-func DefaultDBPath() string {
-	legacy := LegacyDBPath()
-	if _, err := os.Stat(legacy); err == nil {
-		return legacy
-	}
-	if d := DataDBPath(); d != "" {
-		return d
-	}
-	return legacy
-}
-
-// DataDBPath is where a new install's store goes ("" when the OS data dir
-// is unknown). With LegacyDBPath, it lets an embedder tell a user whose
-// store still sits in the cache dir where to move it.
-func DataDBPath() string {
-	if d := dataDir(); d != "" {
-		return filepath.Join(d, "magpie", "cache.db")
-	}
-	return ""
-}
-
-// LegacyDBPath is the pre-v0.1.30 location on every OS.
-func LegacyDBPath() string {
-	if v := os.Getenv("XDG_CACHE_HOME"); v != "" {
-		return filepath.Join(v, "magpie", "cache.db")
-	}
-	if h, err := os.UserHomeDir(); err == nil {
-		return filepath.Join(h, ".cache", "magpie", "cache.db")
-	}
-	return filepath.Join(".", "cache.db")
-}
-
-// dataDir is the per-user, non-roaming data dir ("" when unknown): a
-// multi-GB store must not roam (Windows) or sit where cleaners look.
-func dataDir() string {
-	switch runtime.GOOS {
-	case "darwin":
-		if d, err := os.UserConfigDir(); err == nil { // ~/Library/Application Support
-			return d
-		}
-		return ""
-	case "windows":
-		if v := os.Getenv("LOCALAPPDATA"); v != "" {
-			return v
-		}
-		if d, err := os.UserCacheDir(); err == nil { // %LocalAppData% too
-			return d
-		}
-		return ""
-	}
-	if v := os.Getenv("XDG_DATA_HOME"); v != "" {
-		return v
-	}
-	if h, err := os.UserHomeDir(); err == nil {
-		return filepath.Join(h, ".local", "share")
-	}
-	return ""
 }
 
 func DefaultModel(provider string) string {
@@ -435,54 +340,33 @@ func save(path, forceKey string, mutate func(*Config) error) error {
 }
 
 func syncMappingFields(root *yaml.Node, before, after Config, forceKey string) {
-	if after.ExtractProvider != before.ExtractProvider || forceKey == "extract_provider" {
-		setMappingScalar(root, "extract_provider", "!!str", after.ExtractProvider)
+	syncStr := func(key, beforeV, afterV string) {
+		if afterV != beforeV || forceKey == key {
+			setMappingScalar(root, key, "!!str", afterV)
+		}
 	}
-	if after.Model != before.Model || forceKey == "model" {
-		setMappingScalar(root, "model", "!!str", after.Model)
-	}
-	if after.Render != before.Render || forceKey == "render" {
-		setMappingScalar(root, "render", "!!str", after.Render)
-	}
-	if after.Format != before.Format || forceKey == "format" {
-		setMappingScalar(root, "format", "!!str", after.Format)
-	}
-	if after.CacheDB != before.CacheDB || forceKey == "cache_db" {
-		setMappingScalar(root, "cache_db", "!!str", after.CacheDB)
-	}
+	syncStr("extract_provider", before.ExtractProvider, after.ExtractProvider)
+	syncStr("model", before.Model, after.Model)
+	syncStr("render", before.Render, after.Render)
+	syncStr("format", before.Format, after.Format)
+	syncStr("cache_db", before.CacheDB, after.CacheDB)
 	if after.MaxCost != before.MaxCost || forceKey == "max_cost" {
 		setMappingScalar(root, "max_cost", "", strconv.FormatFloat(after.MaxCost, 'g', -1, 64))
 	}
 	if after.NoCache != before.NoCache || forceKey == "no_cache" {
 		setMappingScalar(root, "no_cache", "!!bool", strconv.FormatBool(after.NoCache))
 	}
-	if after.ServeTransport != before.ServeTransport || forceKey == "serve_transport" {
-		setMappingScalar(root, "serve_transport", "!!str", after.ServeTransport)
-	}
-	if after.ServeAddr != before.ServeAddr || forceKey == "serve_addr" {
-		setMappingScalar(root, "serve_addr", "!!str", after.ServeAddr)
-	}
-	if after.ExporterCmd != before.ExporterCmd || forceKey == "exporter_cmd" {
-		setMappingScalar(root, "exporter_cmd", "!!str", after.ExporterCmd)
-	}
-	if after.OllamaHost != before.OllamaHost || forceKey == "ollama_host" {
-		setMappingScalar(root, "ollama_host", "!!str", after.OllamaHost)
-	}
+	syncStr("serve_transport", before.ServeTransport, after.ServeTransport)
+	syncStr("serve_addr", before.ServeAddr, after.ServeAddr)
+	syncStr("exporter_cmd", before.ExporterCmd, after.ExporterCmd)
+	syncStr("ollama_host", before.OllamaHost, after.OllamaHost)
 	if !slices.Equal(after.WASMTransforms, before.WASMTransforms) || forceKey == "wasm_transforms" {
 		setMappingSequence(root, "wasm_transforms", after.WASMTransforms)
 	}
-	if after.EmbedProvider != before.EmbedProvider || forceKey == "embed_provider" {
-		setMappingScalar(root, "embed_provider", "!!str", after.EmbedProvider)
-	}
-	if after.EmbedModel != before.EmbedModel || forceKey == "embed_model" {
-		setMappingScalar(root, "embed_model", "!!str", after.EmbedModel)
-	}
-	if after.EmbedBaseURL != before.EmbedBaseURL || forceKey == "embed_base_url" {
-		setMappingScalar(root, "embed_base_url", "!!str", after.EmbedBaseURL)
-	}
-	if after.RegistryURL != before.RegistryURL || forceKey == "registry_url" {
-		setMappingScalar(root, "registry_url", "!!str", after.RegistryURL)
-	}
+	syncStr("embed_provider", before.EmbedProvider, after.EmbedProvider)
+	syncStr("embed_model", before.EmbedModel, after.EmbedModel)
+	syncStr("embed_base_url", before.EmbedBaseURL, after.EmbedBaseURL)
+	syncStr("registry_url", before.RegistryURL, after.RegistryURL)
 }
 
 // writeFileAtomic replaces path via a same-dir temp + rename, so a crash
@@ -577,108 +461,58 @@ func Load(path string) (Config, error) {
 
 // overlay copies non-zero file values over c.
 func (c *Config) overlay(o Config) {
-	if o.ExtractProvider != "" {
-		c.ExtractProvider = o.ExtractProvider
+	setStr := func(dst *string, src string) {
+		if src != "" {
+			*dst = src
+		}
 	}
-	if o.Model != "" {
-		c.Model = o.Model
-	}
-	if o.Render != "" {
-		c.Render = o.Render
-	}
-	if o.Format != "" {
-		c.Format = o.Format
-	}
-	if o.Out != "" {
-		c.Out = o.Out
-	}
-	if o.Schema != "" {
-		c.Schema = o.Schema
-	}
-	if o.CacheDB != "" {
-		c.CacheDB = o.CacheDB
-	}
+	setStr(&c.ExtractProvider, o.ExtractProvider)
+	setStr(&c.Model, o.Model)
+	setStr(&c.Render, o.Render)
+	setStr(&c.Format, o.Format)
+	setStr(&c.Out, o.Out)
+	setStr(&c.Schema, o.Schema)
+	setStr(&c.CacheDB, o.CacheDB)
 	if o.MaxCost != 0 {
 		c.MaxCost = o.MaxCost
 	}
 	if o.NoCache {
 		c.NoCache = o.NoCache
 	}
-	if o.ServeTransport != "" {
-		c.ServeTransport = o.ServeTransport
-	}
-	if o.ServeAddr != "" {
-		c.ServeAddr = o.ServeAddr
-	}
-	if o.ExporterCmd != "" {
-		c.ExporterCmd = o.ExporterCmd
-	}
-	if o.OllamaHost != "" {
-		c.OllamaHost = o.OllamaHost
-	}
+	setStr(&c.ServeTransport, o.ServeTransport)
+	setStr(&c.ServeAddr, o.ServeAddr)
+	setStr(&c.ExporterCmd, o.ExporterCmd)
+	setStr(&c.OllamaHost, o.OllamaHost)
 	if len(o.WASMTransforms) > 0 {
 		c.WASMTransforms = slices.Clone(o.WASMTransforms)
 	}
-	if o.EmbedProvider != "" {
-		c.EmbedProvider = o.EmbedProvider
-	}
-	if o.EmbedModel != "" {
-		c.EmbedModel = o.EmbedModel
-	}
-	if o.EmbedBaseURL != "" {
-		c.EmbedBaseURL = o.EmbedBaseURL
-	}
-	if o.RegistryURL != "" {
-		c.RegistryURL = o.RegistryURL
-	}
+	setStr(&c.EmbedProvider, o.EmbedProvider)
+	setStr(&c.EmbedModel, o.EmbedModel)
+	setStr(&c.EmbedBaseURL, o.EmbedBaseURL)
+	setStr(&c.RegistryURL, o.RegistryURL)
 }
 
 func (c *Config) overlayEnv() {
-	if v := os.Getenv("MAGPIE_EXTRACT_PROVIDER"); v != "" {
-		c.ExtractProvider = v
+	envStr := func(dst *string, env string) {
+		if v := os.Getenv(env); v != "" {
+			*dst = v
+		}
 	}
-	if v := os.Getenv("MAGPIE_PROVIDER"); v != "" {
-		c.ExtractProvider = v
-	}
-	if v := os.Getenv("MAGPIE_MODEL"); v != "" {
-		c.Model = v
-	}
-	if v := os.Getenv("MAGPIE_RENDER"); v != "" {
-		c.Render = v
-	}
-	if v := os.Getenv("MAGPIE_FORMAT"); v != "" {
-		c.Format = v
-	}
-	if v := os.Getenv("MAGPIE_OUT"); v != "" {
-		c.Out = v
-	}
-	if v := os.Getenv("MAGPIE_SCHEMA"); v != "" {
-		c.Schema = v
-	}
-	if v := os.Getenv("MAGPIE_CACHE_DB"); v != "" {
-		c.CacheDB = v
-	}
-	if v := os.Getenv("MAGPIE_SERVE_TRANSPORT"); v != "" {
-		c.ServeTransport = v
-	}
-	if v := os.Getenv("MAGPIE_SERVE_ADDR"); v != "" {
-		c.ServeAddr = v
-	}
-	if v := os.Getenv("MAGPIE_EXPORTER_CMD"); v != "" {
-		c.ExporterCmd = v
-	}
-	if v := os.Getenv("MAGPIE_EMBED_PROVIDER"); v != "" {
-		c.EmbedProvider = v
-	}
-	if v := os.Getenv("MAGPIE_EMBED_MODEL"); v != "" {
-		c.EmbedModel = v
-	}
-	if v := os.Getenv("MAGPIE_EMBED_BASE_URL"); v != "" {
-		c.EmbedBaseURL = v
-	}
-	if v := os.Getenv("MAGPIE_REGISTRY_URL"); v != "" {
-		c.RegistryURL = v
-	}
+	envStr(&c.ExtractProvider, "MAGPIE_EXTRACT_PROVIDER")
+	envStr(&c.ExtractProvider, "MAGPIE_PROVIDER")
+	envStr(&c.Model, "MAGPIE_MODEL")
+	envStr(&c.Render, "MAGPIE_RENDER")
+	envStr(&c.Format, "MAGPIE_FORMAT")
+	envStr(&c.Out, "MAGPIE_OUT")
+	envStr(&c.Schema, "MAGPIE_SCHEMA")
+	envStr(&c.CacheDB, "MAGPIE_CACHE_DB")
+	envStr(&c.ServeTransport, "MAGPIE_SERVE_TRANSPORT")
+	envStr(&c.ServeAddr, "MAGPIE_SERVE_ADDR")
+	envStr(&c.ExporterCmd, "MAGPIE_EXPORTER_CMD")
+	envStr(&c.EmbedProvider, "MAGPIE_EMBED_PROVIDER")
+	envStr(&c.EmbedModel, "MAGPIE_EMBED_MODEL")
+	envStr(&c.EmbedBaseURL, "MAGPIE_EMBED_BASE_URL")
+	envStr(&c.RegistryURL, "MAGPIE_REGISTRY_URL")
 	if v := os.Getenv("MAGPIE_MAX_COST"); v != "" {
 		var f float64
 		if _, err := fmt.Sscanf(v, "%g", &f); err != nil {
