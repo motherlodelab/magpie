@@ -42,9 +42,10 @@ type Spec struct {
 	RootKey       string
 	ProjectScoped bool
 
-	pathFn     func(Dirs) string
-	stdioEntry func(exe string) any
-	extractExe func(entry any) (string, bool)
+	legacyRootKey string
+	pathFn        func(Dirs) string
+	stdioEntry    func(exe string) any
+	extractExe    func(entry any) (string, bool)
 }
 
 // Path resolves the client's config path against d.
@@ -87,7 +88,6 @@ type zedEntry struct {
 type opencodeEntry struct {
 	Type    string   `json:"type"`
 	Command []string `json:"command"`
-	Enabled bool     `json:"enabled"`
 }
 
 func standardStdioEntry(exe string) any {
@@ -204,12 +204,13 @@ var registry = []Spec{
 		extractExe: extractCommandString,
 	},
 	{
-		ID:      "opencode",
-		Format:  FormatJSON,
-		RootKey: "mcp",
-		pathFn:  func(d Dirs) string { return filepath.Join(xdgConfigDir(d), "opencode", "opencode.json") },
+		ID:            "opencode",
+		Format:        FormatJSON,
+		RootKey:       "mcp.servers",
+		legacyRootKey: "mcp",
+		pathFn:        func(d Dirs) string { return filepath.Join(xdgConfigDir(d), "opencode", "opencode.json") },
 		stdioEntry: func(exe string) any {
-			return opencodeEntry{Type: "local", Command: []string{exe, "serve"}, Enabled: true}
+			return opencodeEntry{Type: "local", Command: []string{exe, "serve"}}
 		},
 		extractExe: extractOpenCodeCommand,
 	},
@@ -316,15 +317,87 @@ func Merge(path, name string, entry any) error {
 	return MergeKey(path, "mcpServers", name, entry)
 }
 
+func splitRootKey(rootKey string) ([]string, error) {
+	if rootKey == "" {
+		return nil, fmt.Errorf("clients: rootKey must be non-empty")
+	}
+	segs := strings.Split(rootKey, ".")
+	if len(segs) > 2 {
+		return nil, fmt.Errorf("clients: root key %q too deep", rootKey)
+	}
+	for _, s := range segs {
+		if s == "" {
+			return nil, fmt.Errorf("clients: invalid root key %q", rootKey)
+		}
+	}
+	return segs, nil
+}
+
+func lookupJSONRoot(path string, cfg map[string]any, rootKey string) (map[string]any, bool, error) {
+	segs, err := splitRootKey(rootKey)
+	if err != nil {
+		return nil, false, err
+	}
+	raw, ok := cfg[segs[0]]
+	if !ok || raw == nil {
+		return nil, false, nil
+	}
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return nil, false, fmt.Errorf("clients: %s: %s is %T, want an object", path, segs[0], raw)
+	}
+	if len(segs) == 1 {
+		return m, true, nil
+	}
+	child, ok := m[segs[1]]
+	if !ok || child == nil {
+		return nil, false, nil
+	}
+	cm, ok := child.(map[string]any)
+	if !ok {
+		return nil, false, fmt.Errorf("clients: %s: %s is %T, want an object", path, rootKey, child)
+	}
+	return cm, true, nil
+}
+
+func lookupJSONEntry(spec Spec, path string, cfg map[string]any, name string) (entry any, found bool, err error) {
+	servers, ok, err := lookupJSONRoot(path, cfg, spec.RootKey)
+	if err != nil {
+		return nil, false, err
+	}
+	if ok {
+		if v, exists := servers[name]; exists && v != nil {
+			return v, true, nil
+		}
+	}
+	if spec.legacyRootKey != "" {
+		legacy, ok, lerr := lookupJSONRoot(path, cfg, spec.legacyRootKey)
+		if lerr != nil {
+			return nil, false, lerr
+		}
+		if ok {
+			if v, exists := legacy[name]; exists && v != nil {
+				return v, true, nil
+			}
+		}
+	}
+	return nil, false, nil
+}
+
 // MergeKey sets <rootKey>[name] = entry in a JSON config file and nothing
-// else. Read-side is map[string]any — client configs carry arbitrary user keys
-// a typed struct would drop. A non-object rootKey or JSONC comments are hard
-// errors, never overwrites and never create a .magpie.bak backup. The write is
-// atomic: 0600 on create, an existing file keeps its mode, and a missing
-// parent directory is an error (never created).
+// else. rootKey may have one segment ("mcpServers") or two dotted segments
+// ("mcp.servers"). Read-side is map[string]any — client configs carry
+// arbitrary user keys a typed struct would drop. A non-object rootKey or
+// JSONC comments are hard errors, never overwrites and never create a
+// .magpie.bak backup. The write is atomic: 0600 on create, an existing file
+// keeps its mode, and a missing parent directory is an error (never created).
 func MergeKey(path, rootKey, name string, entry any) error {
 	if rootKey == "" || name == "" {
 		return fmt.Errorf("clients: rootKey and name must be non-empty")
+	}
+	segs, err := splitRootKey(rootKey)
+	if err != nil {
+		return err
 	}
 	var cfg map[string]any
 	raw, err := os.ReadFile(path)
@@ -339,17 +412,41 @@ func MergeKey(path, rootKey, name string, entry any) error {
 	if cfg == nil {
 		cfg = map[string]any{}
 	}
-	var servers map[string]any
-	switch v := cfg[rootKey].(type) {
-	case map[string]any:
-		servers = v
-	case nil: // key absent, or explicit JSON null — nothing of theirs to lose
-		servers = map[string]any{}
-	default:
-		return fmt.Errorf("clients: %s: %s is %T, want an object — not overwriting", path, rootKey, cfg[rootKey])
+	if len(segs) == 1 {
+		var servers map[string]any
+		switch v := cfg[segs[0]].(type) {
+		case map[string]any:
+			servers = v
+		case nil: // key absent, or explicit JSON null — nothing of theirs to lose
+			servers = map[string]any{}
+		default:
+			return fmt.Errorf("clients: %s: %s is %T, want an object — not overwriting", path, rootKey, cfg[segs[0]])
+		}
+		servers[name] = entry
+		cfg[segs[0]] = servers
+	} else {
+		var parent map[string]any
+		switch v := cfg[segs[0]].(type) {
+		case map[string]any:
+			parent = v
+		case nil:
+			parent = map[string]any{}
+		default:
+			return fmt.Errorf("clients: %s: %s is %T, want an object — not overwriting", path, segs[0], cfg[segs[0]])
+		}
+		var servers map[string]any
+		switch v := parent[segs[1]].(type) {
+		case map[string]any:
+			servers = v
+		case nil:
+			servers = map[string]any{}
+		default:
+			return fmt.Errorf("clients: %s: %s is %T, want an object — not overwriting", path, rootKey, parent[segs[1]])
+		}
+		servers[name] = entry
+		parent[segs[1]] = servers
+		cfg[segs[0]] = parent
 	}
-	servers[name] = entry
-	cfg[rootKey] = servers
 	b, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return fmt.Errorf("clients: encode %s: %w", path, err)
@@ -407,16 +504,11 @@ func CheckConfig(spec Spec, path, name string) (exePath string, configured bool,
 		if cfg == nil {
 			return "", false, nil
 		}
-		rawServers, ok := cfg[spec.RootKey]
-		if !ok || rawServers == nil {
-			return "", false, nil
+		entry, ok, lerr := lookupJSONEntry(spec, path, cfg, name)
+		if lerr != nil {
+			return "", false, lerr
 		}
-		servers, ok := rawServers.(map[string]any)
 		if !ok {
-			return "", false, fmt.Errorf("clients: %s: %s is %T, want an object", path, spec.RootKey, rawServers)
-		}
-		entry, ok := servers[name]
-		if !ok || entry == nil {
 			return "", false, nil
 		}
 		extract := spec.extractExe
@@ -428,6 +520,53 @@ func CheckConfig(spec Spec, path, name string) (exePath string, configured bool,
 			return "", true, fmt.Errorf("clients: %s: %s.%s missing executable command path", path, spec.RootKey, name)
 		}
 		return cmd, true, nil
+	default:
+		return "", false, fmt.Errorf("clients: unsupported format %q for %s", spec.Format, spec.ID)
+	}
+}
+
+// RemoteURL inspects path for a remote/HTTP MCP entry under name using spec's
+// schema. Missing files or absent entries return ("", false, nil). An entry
+// present without a URL (such as a stdio entry) returns ("", true, nil).
+// JSONC comment files propagate ErrJSONC; malformed or non-object entries
+// return an error.
+func RemoteURL(spec Spec, path, name string) (url string, configured bool, err error) {
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("clients: read %s: %w", path, err)
+	}
+	switch spec.Format {
+	case FormatTOML:
+		return readTOMLURL(path, raw, spec.RootKey, name)
+	case FormatJSON:
+		cfg, derr := decodeJSONConfig(path, raw)
+		if derr != nil {
+			return "", false, derr
+		}
+		if cfg == nil {
+			return "", false, nil
+		}
+		entry, ok, lerr := lookupJSONEntry(spec, path, cfg, name)
+		if lerr != nil {
+			return "", false, lerr
+		}
+		if !ok {
+			return "", false, nil
+		}
+		m, ok := entry.(map[string]any)
+		if !ok {
+			return "", true, fmt.Errorf("clients: %s: %s.%s is %T, want an object", path, spec.RootKey, name, entry)
+		}
+		if u, ok := m["url"].(string); ok && strings.TrimSpace(u) != "" {
+			return u, true, nil
+		}
+		if u, ok := m["serverUrl"].(string); ok && strings.TrimSpace(u) != "" {
+			return u, true, nil
+		}
+		return "", true, nil
 	default:
 		return "", false, fmt.Errorf("clients: unsupported format %q for %s", spec.Format, spec.ID)
 	}

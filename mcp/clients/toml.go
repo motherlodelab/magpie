@@ -108,7 +108,7 @@ func orderedTOMLKeys(kv map[string]any) []string {
 
 func tomlKeyRank(k string) int {
 	switch k {
-	case "command":
+	case "command", "url":
 		return 0
 	case "args":
 		return 1
@@ -214,6 +214,24 @@ func formatTOMLValue(v any) (string, error) {
 			return "", fmt.Errorf("invalid json.Number %q", s)
 		}
 		return s, nil
+	case map[string]any:
+		if len(val) == 0 {
+			return "{}", nil
+		}
+		keys := make([]string, 0, len(val))
+		for k := range val {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		parts := make([]string, len(keys))
+		for i, k := range keys {
+			f, err := formatTOMLValue(val[k])
+			if err != nil {
+				return "", fmt.Errorf("inline table key %q: %w", k, err)
+			}
+			parts[i] = formatTOMLKey(k) + " = " + f
+		}
+		return "{ " + strings.Join(parts, ", ") + " }", nil
 	default:
 		return "", fmt.Errorf("unsupported TOML value type %T", v)
 	}
@@ -407,26 +425,57 @@ func spliceTOMLTable(path string, raw []byte, section, name string, blockLines [
 // readTOMLCommand extracts the "command" string from [section.name] in raw.
 // Returns ("", false, nil) if the table is absent.
 func readTOMLCommand(path string, raw []byte, section, name string) (string, bool, error) {
-	if len(bytes.TrimSpace(raw)) == 0 {
+	val, configured, found, err := readTOMLStringKey(path, raw, section, name, "command")
+	if err != nil {
+		return "", configured, err
+	}
+	if !configured {
 		return "", false, nil
+	}
+	if !found {
+		return "", true, fmt.Errorf("clients: %s: [%s.%s] missing command", path, section, name)
+	}
+	if val == "" {
+		return "", true, fmt.Errorf("clients: %s: [%s.%s] command is empty", path, section, name)
+	}
+	return val, true, nil
+}
+
+// readTOMLURL extracts the "url" string from [section.name] in raw.
+// Returns ("", false, nil) if the table is absent, or ("", true, nil) if the
+// table exists without a "url" key (e.g. a stdio entry).
+func readTOMLURL(path string, raw []byte, section, name string) (string, bool, error) {
+	val, configured, found, err := readTOMLStringKey(path, raw, section, name, "url")
+	if err != nil {
+		return "", configured, err
+	}
+	if !configured || !found {
+		return "", configured, nil
+	}
+	return val, true, nil
+}
+
+func readTOMLStringKey(path string, raw []byte, section, name, key string) (val string, configured, found bool, err error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return "", false, false, nil
 	}
 	lines, _ := splitTOMLLines(string(raw))
 	headers, err := scanTOMLHeaders(path, lines)
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	want := append(strings.Split(section, "."), name)
 	matchIdx := -1
 	for hi, h := range headers {
 		if !h.isArray && slices.Equal(h.parts, want) {
 			if matchIdx >= 0 {
-				return "", true, fmt.Errorf("clients: parse %s: duplicate [%s.%s] table", path, section, name)
+				return "", true, false, fmt.Errorf("clients: parse %s: duplicate [%s.%s] table", path, section, name)
 			}
 			matchIdx = hi
 		}
 	}
 	if matchIdx < 0 {
-		return "", false, nil
+		return "", false, false, nil
 	}
 	start := headers[matchIdx].line + 1
 	end := len(lines)
@@ -439,7 +488,7 @@ func readTOMLCommand(path string, raw []byte, section, name string) (string, boo
 			continue
 		}
 		k, rest, ok := parseTOMLKeyPrefix(line)
-		if !ok || k != "command" {
+		if !ok || k != key {
 			continue
 		}
 		rest = strings.TrimLeft(rest, " \t")
@@ -459,21 +508,18 @@ func readTOMLCommand(path string, raw []byte, section, name string) (string, boo
 					d, _ = advanceTOMLState(lines[i], d, 0)
 				}
 				if d != "" {
-					return "", true, fmt.Errorf("clients: parse %s line %d: unterminated %s string", path, i+1, delim)
+					return "", true, false, fmt.Errorf("clients: parse %s line %d: unterminated %s string", path, i+1, delim)
 				}
 				valStr = sb.String()
 			}
 		}
-		cmd, perr := parseTOMLStringValue(valStr)
+		parsed, perr := parseTOMLStringValue(valStr)
 		if perr != nil {
-			return "", true, fmt.Errorf("clients: parse %s line %d: %w", path, i+1, perr)
+			return "", true, false, fmt.Errorf("clients: parse %s line %d: %w", path, i+1, perr)
 		}
-		if cmd == "" {
-			return "", true, fmt.Errorf("clients: %s: [%s.%s] command is empty", path, section, name)
-		}
-		return cmd, true, nil
+		return parsed, true, true, nil
 	}
-	return "", true, fmt.Errorf("clients: %s: [%s.%s] missing command", path, section, name)
+	return "", true, false, nil
 }
 
 func parseTOMLHeader(trimmed string) (isArray bool, parts []string, err error) {

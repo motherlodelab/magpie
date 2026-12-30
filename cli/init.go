@@ -206,7 +206,7 @@ func runInitCheck(ctx context.Context) error {
 				fmt.Printf("SKIP %s (%s): JSONC comments (manual config)\n", spec.ID, path)
 				continue
 			}
-			if configured && spec.Format == clients.FormatJSON && hasHTTPURL(path, spec.RootKey, "magpie") {
+			if configured && hasRemoteURL(spec, path, "magpie") {
 				configuredCount++
 				fmt.Printf("OK   %s (%s): http\n", spec.ID, path)
 				continue
@@ -288,11 +288,16 @@ func formatClientStanza(spec clients.Spec, exe string) (string, error) {
 }
 
 func printJSONCSnippet(spec clients.Spec, exe string) {
-	snippet, err := json.MarshalIndent(map[string]any{
-		spec.RootKey: map[string]any{
-			"magpie": spec.StdioEntry(exe),
-		},
-	}, "", "  ")
+	inner := map[string]any{
+		"magpie": spec.StdioEntry(exe),
+	}
+	var root map[string]any
+	if a, b, ok := strings.Cut(spec.RootKey, "."); ok {
+		root = map[string]any{a: map[string]any{b: inner}}
+	} else {
+		root = map[string]any{spec.RootKey: inner}
+	}
+	snippet, err := json.MarshalIndent(root, "", "  ")
 	if err != nil {
 		return
 	}

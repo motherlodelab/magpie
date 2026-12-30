@@ -217,13 +217,13 @@ func TestMCPServer_ToolCount(t *testing.T) {
 	if !strings.Contains(mcpSec, "16") || !strings.Contains(mcpSec, "archive_search") {
 		t.Errorf("README.md MCP section must mention 16 tools and archive_search")
 	}
-	skillRaw, err := os.ReadFile(filepath.Join("..", "skill", "SKILL.md"))
+	skillRaw, err := os.ReadFile(filepath.Join("..", "skill", "magpie-web-scraping", "SKILL.md"))
 	if err != nil {
-		t.Fatalf("read skill/SKILL.md: %v", err)
+		t.Fatalf("read skill/magpie-web-scraping/SKILL.md: %v", err)
 	}
 	skill := string(skillRaw)
 	if !strings.Contains(skill, "16") || !strings.Contains(skill, "archive_search") {
-		t.Errorf("skill/SKILL.md must mention 16 tools and archive_search")
+		t.Errorf("skill/magpie-web-scraping/SKILL.md must mention 16 tools and archive_search")
 	}
 }
 
