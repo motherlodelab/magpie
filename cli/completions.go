@@ -78,6 +78,11 @@ func registerCompletions(root *cobra.Command) {
 			for _, sub := range cmd.Commands() {
 				registerFlagCompletion(sub, "lang", completeValues("go", "rust", "js"))
 			}
+		case "sync":
+			for _, sub := range cmd.Commands() {
+				registerFlagCompletion(sub, "target", completeValues("git", "s3"))
+				registerFlagCompletion(sub, "on-conflict", completeValues("skip", "overwrite"))
+			}
 		}
 	}
 }
