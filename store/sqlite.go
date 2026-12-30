@@ -219,6 +219,26 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
     finished_at   TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_webhook_due ON webhook_deliveries(status, next_retry_at);
+
+-- dataset_deltas persists typed row- and field-level diffs between consecutive
+-- runs of a recurring dataset series (F-51).
+-- Additive: schemaVersion stays 1 so old and new binaries share a store.
+CREATE TABLE IF NOT EXISTS dataset_deltas (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    series_key  TEXT NOT NULL,
+    run_id      TEXT NOT NULL,
+    prev_run_id TEXT NOT NULL,
+    row_key     TEXT NOT NULL,
+    change_type TEXT NOT NULL,
+    field       TEXT NOT NULL DEFAULT '',
+    old_val     TEXT NOT NULL DEFAULT '',
+    new_val     TEXT NOT NULL DEFAULT '',
+    delta_num   REAL,
+    delta_pct   REAL,
+    ts          TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_dataset_deltas_run ON dataset_deltas(run_id, change_type, row_key);
+CREATE INDEX IF NOT EXISTS idx_dataset_deltas_series ON dataset_deltas(series_key, ts DESC);
 `
 
 // schemaVersion is bumped only by a NON-additive change (a dropped or
