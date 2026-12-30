@@ -8,6 +8,7 @@ import (
 
 	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/core"
+	"github.com/motherlodelab/magpie/embed"
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/registry"
 	"github.com/motherlodelab/magpie/scrape"
@@ -129,6 +130,7 @@ func exitCode(err error) int {
 		return ce.code
 	}
 	if errors.Is(err, config.ErrInvalid) ||
+		errors.Is(err, embed.ErrInvalidProvider) ||
 		errors.Is(err, registry.ErrInsecureURL) ||
 		errors.Is(err, registry.ErrInvalidIndex) ||
 		errors.Is(err, registry.ErrDigestMismatch) ||

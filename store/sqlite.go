@@ -973,6 +973,7 @@ var tables = map[string]bool{
 	"records":            true, // crawl records behind GET /runs/{id}/records
 	"archive_docs":       true, // F-42a full-text archive index
 	"archive_embeddings": true, // F-53 dense archive embeddings
+	"dataset_deltas":     true, // F-51 dataset diffing & delta persistence
 	"webhook_deliveries": true, // durable webhook queue (F-21)
 }
 

@@ -54,7 +54,13 @@ func ValidateGitRemote(remote string) error {
 	if strings.ContainsAny(remote, "\r\n\x00") {
 		return errors.New("sync: git remote contains invalid control characters")
 	}
+	if strings.HasPrefix(remote, "-") {
+		return errors.New("sync: git remote must not start with '-'")
+	}
 	low := strings.ToLower(remote)
+	if strings.HasPrefix(low, "ext::") || strings.HasPrefix(low, "fd::") {
+		return errors.New("sync: unsafe git remote helper protocol is forbidden")
+	}
 	if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") {
 		u, err := url.Parse(remote)
 		if err != nil {
@@ -86,6 +92,14 @@ func ValidateGitRemote(remote string) error {
 		}
 		return nil
 	}
+	if !strings.Contains(remote, "://") {
+		if userPart, afterAt, hasAt := strings.Cut(remote, "@"); hasAt &&
+			!strings.Contains(userPart, "/") &&
+			strings.Contains(userPart, ":") &&
+			strings.Contains(afterAt, ":") {
+			return fmt.Errorf("%w: password in SCP-style git remote is forbidden", ErrEmbeddedGitCreds)
+		}
+	}
 	return nil
 }
 
@@ -102,7 +116,7 @@ func NewGitBackend(cfg GitConfig) (*GitBackend, error) {
 	if branch == "" {
 		branch = "main"
 	}
-	if strings.HasPrefix(branch, "-") || strings.ContainsAny(branch, " \t\r\n..") {
+	if strings.HasPrefix(branch, "-") || strings.ContainsAny(branch, " \t\r\n~^:?*[\\") || strings.Contains(branch, "..") {
 		return nil, fmt.Errorf("sync: invalid git branch %q", branch)
 	}
 	cacheDir := strings.TrimSpace(cfg.CacheDir)
@@ -219,6 +233,9 @@ func (g *GitBackend) Pull(ctx context.Context) (*Bundle, error) {
 	if m.SchemaVersion != ManifestSchemaVersion {
 		return nil, fmt.Errorf("%w: unsupported git manifest schema_version %d", ErrInvalidBundle, m.SchemaVersion)
 	}
+	if len(m.Entries) > maxBundleEntries {
+		return nil, fmt.Errorf("%w: git manifest has %d entries (max %d)", ErrInvalidBundle, len(m.Entries), maxBundleEntries)
+	}
 
 	b := &Bundle{
 		Manifest: m,
@@ -260,7 +277,7 @@ func (g *GitBackend) ensureRepo(ctx context.Context) error {
 			return fmt.Errorf("sync: git clone: %w", err)
 		}
 	} else {
-		if _, err := g.runGit(ctx, g.repoDir, "remote", "set-url", "origin", g.remote); err != nil {
+		if _, err := g.runGit(ctx, g.repoDir, "remote", "set-url", "origin", "--", g.remote); err != nil {
 			return fmt.Errorf("sync: git set-url: %w", err)
 		}
 		if _, err := g.runGit(ctx, g.repoDir, "fetch", "--prune", "origin"); err != nil {

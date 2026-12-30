@@ -283,3 +283,17 @@ func TestRecipeInstall_DryRunZeroWrites(t *testing.T) {
 		t.Fatalf("--dry-run created file %s", outPath)
 	}
 }
+
+func TestValidRecipeSlug_RejectsLeadingDot(t *testing.T) {
+	t.Parallel()
+	for _, bad := range []string{"", ".", "..", ".hidden", ".env", "..foo"} {
+		if validRecipeSlug(bad) {
+			t.Errorf("validRecipeSlug(%q) = true, want false", bad)
+		}
+	}
+	for _, good := range []string{"docs-to-rag", "shop.example", "v1_2.3"} {
+		if !validRecipeSlug(good) {
+			t.Errorf("validRecipeSlug(%q) = false, want true", good)
+		}
+	}
+}

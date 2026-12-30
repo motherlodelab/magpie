@@ -335,6 +335,18 @@ func TestApplyBundle_RejectsTamperedAndForbiddenZeroWrites(t *testing.T) {
 	if _, err := ApplyBundle(badBundle, ApplyOptions{ConfigDir: wsB}); !errors.Is(err, ErrSecretRefused) {
 		t.Fatalf("forbidden bundle err = %v, want ErrSecretRefused", err)
 	}
+
+	// 3. Entry count cap (>2000) -> ErrInvalidBundle.
+	tooMany := &Bundle{
+		Manifest: Manifest{
+			SchemaVersion: ManifestSchemaVersion,
+			Entries:       make([]BundleEntry, 2001),
+		},
+		Files: map[string][]byte{},
+	}
+	if err := ValidateBundle(tooMany); !errors.Is(err, ErrInvalidBundle) {
+		t.Fatalf("ValidateBundle(2001 entries) err = %v, want ErrInvalidBundle", err)
+	}
 }
 
 func TestSync_S3PushPullRoundTrip(t *testing.T) {
@@ -470,20 +482,37 @@ func TestSync_S3PushPullRoundTrip(t *testing.T) {
 func TestSync_RejectsEmbeddedGitCreds(t *testing.T) {
 	t.Parallel()
 
-	badRemotes := []string{
+	badCredRemotes := []string{
 		"https://user:pass@github.com/org/repo.git",
 		"http://token@git.example.com/team/ws.git",
 		"https://ghp_1234567890abcdef@github.com/org/repo.git",
 		"https://user:secret@gitlab.com/org/repo.git",
 		"ssh://git:password@github.com/org/repo.git",
+		"user:pass@github.com:org/repo.git",
 	}
-	for _, remote := range badRemotes {
+	for _, remote := range badCredRemotes {
 		err := ValidateGitRemote(remote)
 		if !errors.Is(err, ErrEmbeddedGitCreds) {
 			t.Errorf("ValidateGitRemote(%q) err = %v, want ErrEmbeddedGitCreds", remote, err)
 		}
 		if _, err := NewGitBackend(GitConfig{Remote: remote, CacheDir: t.TempDir()}); !errors.Is(err, ErrEmbeddedGitCreds) {
 			t.Errorf("NewGitBackend(%q) err = %v, want ErrEmbeddedGitCreds", remote, err)
+		}
+	}
+
+	unsafeRemotes := []string{
+		"--upload-pack=evil",
+		"-oProxyCommand=evil",
+		"ext::sh -c id",
+		"EXT::sh -c id",
+		"fd::17/foo",
+	}
+	for _, remote := range unsafeRemotes {
+		if err := ValidateGitRemote(remote); err == nil {
+			t.Errorf("ValidateGitRemote(%q) = nil, want error", remote)
+		}
+		if _, err := NewGitBackend(GitConfig{Remote: remote, CacheDir: t.TempDir()}); err == nil {
+			t.Errorf("NewGitBackend(%q) = nil, want error", remote)
 		}
 	}
 
@@ -497,6 +526,29 @@ func TestSync_RejectsEmbeddedGitCreds(t *testing.T) {
 	for _, remote := range goodRemotes {
 		if err := ValidateGitRemote(remote); err != nil {
 			t.Errorf("ValidateGitRemote(%q) unexpected error: %v", remote, err)
+		}
+	}
+}
+
+func TestNewGitBackend_BranchValidation(t *testing.T) {
+	t.Parallel()
+
+	for _, okBranch := range []string{"main", "release/v1.0", "team/v2.3.4"} {
+		if _, err := NewGitBackend(GitConfig{
+			Remote:   "https://github.com/org/repo.git",
+			Branch:   okBranch,
+			CacheDir: t.TempDir(),
+		}); err != nil {
+			t.Errorf("NewGitBackend(branch=%q) unexpected error: %v", okBranch, err)
+		}
+	}
+	for _, badBranch := range []string{"a..b", "-bad", "bad branch", "a~1", "a^2", "a:b", "a?b", "a*b", "a[0]", `a\b`} {
+		if _, err := NewGitBackend(GitConfig{
+			Remote:   "https://github.com/org/repo.git",
+			Branch:   badBranch,
+			CacheDir: t.TempDir(),
+		}); err == nil {
+			t.Errorf("NewGitBackend(branch=%q) = nil, want error", badBranch)
 		}
 	}
 }

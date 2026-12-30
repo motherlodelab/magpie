@@ -1033,12 +1033,12 @@ keyring > config file.
 | :-- | :-- |
 | 0 | ok |
 | 1 | runtime error |
-| 2 | usage error — incl. non-public/SSRF-rejected URLs, proxy-pool config errors, a `--schema <name>` that is neither a file nor a library entry, an empty `archive search` query, an invalid selector pack (`cache import`), and a mis-shaped list schema (a bare top-level `array`, or more than one array of objects — the message says to wrap the array in an object property) |
+| 2 | usage error — incl. non-public/SSRF-rejected URLs, proxy-pool config errors, a `--schema <name>` that is neither a file nor a library entry, an empty `archive search` query, an invalid embedding provider (`archive index`/`search`), an invalid selector pack (`cache import`), an invalid alert rule (`diff`), community registry rejections (insecure URL, invalid index, SHA256 mismatch, size exceeded, or missing entry), workspace sync safety rejections (secret refused, embedded Git credentials, or invalid bundle), and a mis-shaped list schema (a bare top-level `array`, or more than one array of objects — the message says to wrap the array in an object property) |
 | 3 | all-failed (batch/crawl) — incl. a store with no catalog (`magpie shopify`) and `cache heal` with fewer than 2 usable samples |
 | 4 | partial success — incl. `crawl --status` with an unknown run_id |
 | 5 | robots-blocked — aborts a single-seed crawl; in a `--seeds-file` run only when **every** seed is blocked (blocked seeds are otherwise skipped with a warning) |
 | 6 | cost ceiling reached |
-| 7 | credentials missing (`MAGPIE_*_API_KEY` incl. BYOK verticals such as `fec`), `cache heal` without an LLM extractor when deterministic relocation declines, OAuth sign-in required/unconfigured, or missing saved session (`session.ErrNoSession` — API-key hint, `magpie auth login google-ai-ultra`, or `magpie session ls`) |
+| 7 | credentials missing (`MAGPIE_*_API_KEY` incl. BYOK verticals such as `fec`, or S3 sync credentials `MAGPIE_SYNC_S3_ACCESS_KEY`/`MAGPIE_SYNC_S3_SECRET_KEY`), `cache heal` without an LLM extractor when deterministic relocation declines, OAuth sign-in required/unconfigured, or missing saved session (`session.ErrNoSession` — API-key hint, `magpie auth login google-ai-ultra`, or `magpie session ls`) |
 | 8 | quality-blocked or format mismatch — incl. a bot challenge that survives the warmup retry + browser escalation (`fetch: bot challenge (cloudflare) on … [status 403]`) and a non-JSON response in `watch --jq` / `--json-diff` (`scrape.ErrNotJSON`) |
 
 ### Providers

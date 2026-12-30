@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -91,6 +92,9 @@ func NewS3Backend(cfg S3Config) (*S3Backend, error) {
 	if u.User != nil {
 		return nil, errors.New("sync: s3 endpoint must not contain embedded userinfo")
 	}
+	if u.Scheme == "http" && !isLoopbackHost(u.Hostname()) {
+		return nil, fmt.Errorf("sync: s3 endpoint %q requires https for non-loopback hosts", cfg.Endpoint)
+	}
 	u.Path = strings.TrimRight(u.Path, "/")
 
 	cfg.Prefix = strings.TrimLeft(strings.TrimSpace(cfg.Prefix), "/")
@@ -100,7 +104,12 @@ func NewS3Backend(cfg S3Config) (*S3Backend, error) {
 
 	client := cfg.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = &http.Client{
+			Timeout: 30 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 	}
 
 	return &S3Backend{
@@ -128,6 +137,7 @@ func SignRequest(req *http.Request, payloadHash, accessKey, secretKey, region, s
 	if host == "" {
 		host = req.URL.Host
 	}
+	host = stripDefaultPort(host, req.URL.Scheme)
 
 	canonURI := canonicalURI(req.URL.Path)
 	canonQuery := canonicalQueryString(req.URL.RawQuery)
@@ -269,6 +279,44 @@ func awsURIEncode(s string, encodeSlash bool) string {
 	return b.String()
 }
 
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	h = strings.TrimPrefix(h, "[")
+	h = strings.TrimSuffix(h, "]")
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
+}
+
+func stripDefaultPort(host, scheme string) string {
+	h, port, err := net.SplitHostPort(host)
+	if err != nil {
+		return host
+	}
+	if (strings.EqualFold(scheme, "https") && port == "443") ||
+		(strings.EqualFold(scheme, "http") && port == "80") {
+		if strings.Contains(h, ":") {
+			return "[" + h + "]"
+		}
+		return h
+	}
+	return host
+}
+
+func (s *S3Backend) buildBucketURL(query url.Values) string {
+	u := *s.endpoint
+	if s.cfg.PathStyle {
+		u.Path = u.Path + "/" + s.cfg.Bucket
+	} else {
+		u.Host = s.cfg.Bucket + "." + u.Host
+		if u.Path == "" {
+			u.Path = "/"
+		}
+	}
+	if len(query) > 0 {
+		u.RawQuery = query.Encode()
+	}
+	return u.String()
+}
+
 func (s *S3Backend) buildURL(objectKey string, query url.Values) string {
 	u := *s.endpoint
 	fullKey := s.cfg.Prefix + strings.TrimLeft(objectKey, "/")
@@ -326,6 +374,7 @@ type listBucketResult struct {
 func (s *S3Backend) List(ctx context.Context) ([]string, error) {
 	var keys []string
 	token := ""
+	truncated := false
 	for range maxS3ListPages {
 		q := url.Values{}
 		q.Set("list-type", "2")
@@ -335,7 +384,7 @@ func (s *S3Backend) List(ctx context.Context) ([]string, error) {
 		if token != "" {
 			q.Set("continuation-token", token)
 		}
-		resp, err := s.doSigned(ctx, http.MethodGet, s.buildURL("", q), nil)
+		resp, err := s.doSigned(ctx, http.MethodGet, s.buildBucketURL(q), nil)
 		if err != nil {
 			return nil, err
 		}
@@ -357,10 +406,18 @@ func (s *S3Backend) List(ctx context.Context) ([]string, error) {
 				keys = append(keys, rel)
 			}
 		}
-		if !parsed.IsTruncated || parsed.NextContinuationToken == "" {
+		if !parsed.IsTruncated {
+			truncated = false
 			break
 		}
+		truncated = true
+		if parsed.NextContinuationToken == "" {
+			return nil, errors.New("sync: s3 list truncated without continuation token")
+		}
 		token = parsed.NextContinuationToken
+	}
+	if truncated {
+		return nil, fmt.Errorf("sync: s3 list exceeded max pages (%d)", maxS3ListPages)
 	}
 	sort.Strings(keys)
 	return keys, nil
@@ -427,10 +484,14 @@ func (s *S3Backend) Push(ctx context.Context, b *Bundle, dryRun bool) (PushRepor
 	remoteHashes := make(map[string]string)
 	if rawManifest, err := s.Get(ctx, ManifestFilename); err == nil {
 		var rm Manifest
-		if json.Unmarshal(rawManifest, &rm) == nil && rm.SchemaVersion == ManifestSchemaVersion {
-			for _, e := range rm.Entries {
-				remoteHashes[e.RelPath] = e.SHA256
-			}
+		if err := json.Unmarshal(rawManifest, &rm); err != nil {
+			return rep, fmt.Errorf("%w: decode remote manifest: %v", ErrInvalidBundle, err)
+		}
+		if rm.SchemaVersion != ManifestSchemaVersion {
+			return rep, fmt.Errorf("%w: unsupported remote schema_version %d", ErrInvalidBundle, rm.SchemaVersion)
+		}
+		for _, e := range rm.Entries {
+			remoteHashes[e.RelPath] = e.SHA256
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return rep, err
@@ -477,10 +538,11 @@ func (s *S3Backend) Pull(ctx context.Context) (*Bundle, error) {
 		return nil, fmt.Errorf("%w: unsupported remote schema_version %d", ErrInvalidBundle, m.SchemaVersion)
 	}
 
-	b := &Bundle{
-		Manifest: m,
-		Files:    make(map[string][]byte, len(m.Entries)),
+	if len(m.Entries) > maxBundleEntries {
+		return nil, fmt.Errorf("%w: remote manifest has %d entries (max %d)", ErrInvalidBundle, len(m.Entries), maxBundleEntries)
 	}
+
+	var declaredTotal int64
 	for _, e := range m.Entries {
 		if IsForbiddenPath(e.RelPath) {
 			return nil, fmt.Errorf("%w: remote manifest references forbidden path %q", ErrSecretRefused, e.RelPath)
@@ -488,9 +550,30 @@ func (s *S3Backend) Pull(ctx context.Context) (*Bundle, error) {
 		if _, ok := classifyAllowedPath(e.RelPath); !ok {
 			return nil, fmt.Errorf("%w: remote manifest references disallowed path %q", ErrInvalidBundle, e.RelPath)
 		}
+		if e.SizeBytes > MaxBundleFileBytes {
+			return nil, fmt.Errorf("%w: remote entry %q exceeds max size %d bytes", ErrInvalidBundle, e.RelPath, MaxBundleFileBytes)
+		}
+		if e.SizeBytes > 0 {
+			declaredTotal += e.SizeBytes
+			if declaredTotal > maxBundleTotalBytes {
+				return nil, fmt.Errorf("%w: remote bundle exceeds max total size %d bytes", ErrInvalidBundle, maxBundleTotalBytes)
+			}
+		}
+	}
+
+	b := &Bundle{
+		Manifest: m,
+		Files:    make(map[string][]byte, len(m.Entries)),
+	}
+	var totalBytes int64
+	for _, e := range m.Entries {
 		data, err := s.Get(ctx, e.RelPath)
 		if err != nil {
 			return nil, err
+		}
+		totalBytes += int64(len(data))
+		if totalBytes > maxBundleTotalBytes {
+			return nil, fmt.Errorf("%w: remote bundle exceeds max total size %d bytes", ErrInvalidBundle, maxBundleTotalBytes)
 		}
 		b.Files[e.RelPath] = data
 	}

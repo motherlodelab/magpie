@@ -478,6 +478,45 @@ func TestRegistry_HTTPSAndSizeCapEnforced(t *testing.T) {
 		t.Errorf("cross-origin redirect err = %v, want ErrInsecureURL", err)
 	}
 
+	// Cross-origin base_url in index.json refused at FetchIndex and FetchAndVerifyPack.
+	srvCross := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		idx := registry.Index{
+			SchemaVersion: 1,
+			BaseURL:       other.URL,
+			Packs: []registry.PackEntry{
+				{ID: "x", Domain: "x.com", Path: "packs/x.json", SHA256: strings.Repeat("a", 64)},
+			},
+		}
+		_ = json.NewEncoder(w).Encode(idx) //nolint:errcheck // httptest local
+	}))
+	t.Cleanup(srvCross.Close)
+
+	cCross := &registry.Client{IndexURL: srvCross.URL + "/index.json", AllowInsecureHTTP: true}
+	if _, err := cCross.FetchIndex(t.Context()); !errors.Is(err, registry.ErrInvalidIndex) || !errors.Is(err, registry.ErrInsecureURL) {
+		t.Errorf("cross-origin base_url FetchIndex err = %v, want ErrInvalidIndex + ErrInsecureURL", err)
+	}
+	if _, _, err := cCross.FetchAndVerifyPack(t.Context(), registry.Index{
+		SchemaVersion: 1,
+		BaseURL:       other.URL,
+	}, registry.PackEntry{
+		ID:     "x",
+		Domain: "x.com",
+		Path:   "packs/x.json",
+		SHA256: strings.Repeat("a", 64),
+	}); !errors.Is(err, registry.ErrInsecureURL) {
+		t.Errorf("cross-origin base_url FetchAndVerifyPack err = %v, want ErrInsecureURL", err)
+	}
+
+	// Default production client rejects loopback/private IPs even over HTTPS.
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"schema_version":1}`)) //nolint:errcheck // httptest local
+	}))
+	t.Cleanup(tlsSrv.Close)
+	cSSRF := registry.NewClient(tlsSrv.URL + "/index.json")
+	if _, err := cSSRF.FetchIndex(t.Context()); !errors.Is(err, registry.ErrInsecureURL) {
+		t.Errorf("SSRF loopback HTTPS FetchIndex err = %v, want ErrInsecureURL", err)
+	}
+
 	// Oversized index refused with ErrSizeExceeded.
 	cBigIdx := &registry.Client{IndexURL: srv.URL + "/big-index.json", AllowInsecureHTTP: true}
 	if _, err := cBigIdx.FetchIndex(t.Context()); !errors.Is(err, registry.ErrSizeExceeded) {
@@ -513,6 +552,8 @@ func TestRegistry_PathTraversalRejected(t *testing.T) {
 	badPaths := []string{
 		"../secret.json",
 		"packs/../../etc/passwd",
+		"packs/%2e%2e/secret.json",
+		"packs/%2fsecret.json",
 		"/etc/passwd",
 		`packs\evil.json`,
 		"https://evil.com/pack.json",

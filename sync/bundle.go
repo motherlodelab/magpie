@@ -30,6 +30,11 @@ const ManifestFilename = "manifest.json"
 // MaxBundleFileBytes caps individual files read into a sync bundle (50 MiB).
 const MaxBundleFileBytes = 50 << 20
 
+const (
+	maxBundleEntries    = 2000
+	maxBundleTotalBytes = 256 << 20
+)
+
 // ErrInvalidBundle marks a malformed, tampered, or disallowed sync bundle.
 var ErrInvalidBundle = errors.New("sync: invalid bundle")
 
@@ -253,7 +258,11 @@ func ValidateBundle(b *Bundle) error {
 	if b.Manifest.SchemaVersion != ManifestSchemaVersion {
 		return fmt.Errorf("%w: unsupported schema_version %d (want %d)", ErrInvalidBundle, b.Manifest.SchemaVersion, ManifestSchemaVersion)
 	}
+	if len(b.Manifest.Entries) > maxBundleEntries {
+		return fmt.Errorf("%w: bundle has %d entries (max %d)", ErrInvalidBundle, len(b.Manifest.Entries), maxBundleEntries)
+	}
 	seen := make(map[string]bool, len(b.Manifest.Entries))
+	var totalBytes int64
 	for _, e := range b.Manifest.Entries {
 		if seen[e.RelPath] {
 			return fmt.Errorf("%w: duplicate entry %q", ErrInvalidBundle, e.RelPath)
@@ -273,6 +282,10 @@ func ValidateBundle(b *Bundle) error {
 		}
 		if int64(len(data)) > MaxBundleFileBytes {
 			return fmt.Errorf("%w: %q exceeds max size %d bytes", ErrInvalidBundle, e.RelPath, MaxBundleFileBytes)
+		}
+		totalBytes += int64(len(data))
+		if totalBytes > maxBundleTotalBytes {
+			return fmt.Errorf("%w: bundle exceeds max total size %d bytes", ErrInvalidBundle, maxBundleTotalBytes)
 		}
 		if e.SizeBytes > 0 && int64(len(data)) != e.SizeBytes {
 			return fmt.Errorf("%w: %q size mismatch (got %d, manifest %d)", ErrInvalidBundle, e.RelPath, len(data), e.SizeBytes)
@@ -309,7 +322,6 @@ func ApplyBundle(b *Bundle, opts ApplyOptions) (ApplyReport, error) {
 
 	type fileAction struct {
 		relPath  string
-		destRoot string
 		destPath string
 		data     []byte
 		kind     string // "add" | "update" | "unchanged" | "skip"
@@ -364,7 +376,6 @@ func ApplyBundle(b *Bundle, opts ApplyOptions) (ApplyReport, error) {
 			}
 			fileActions = append(fileActions, fileAction{
 				relPath:  e.RelPath,
-				destRoot: opts.DatasetsDir,
 				destPath: destPath,
 				data:     data,
 				kind:     actionKind,
@@ -384,7 +395,6 @@ func ApplyBundle(b *Bundle, opts ApplyOptions) (ApplyReport, error) {
 			}
 			fileActions = append(fileActions, fileAction{
 				relPath:  e.RelPath,
-				destRoot: opts.ConfigDir,
 				destPath: destPath,
 				data:     data,
 				kind:     actionKind,

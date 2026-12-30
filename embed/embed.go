@@ -31,8 +31,9 @@ const (
 	// DefaultOpenRouterModel is the default OpenRouter embedding model.
 	DefaultOpenRouterModel = "openai/text-embedding-3-small"
 
-	defaultTimeout   = 30 * time.Second
-	maxResponseBytes = 32 << 20 // 32 MiB response guard
+	defaultTimeout       = 30 * time.Second
+	maxResponseBytes     = 32 << 20 // 32 MiB response guard
+	maxErrorSnippetBytes = 512
 )
 
 // ErrInvalidProvider marks an unknown embedding provider or invalid endpoint configuration.
@@ -204,7 +205,7 @@ func (p *OpenAICompatProvider) Embed(ctx context.Context, texts []string) ([][]f
 		return p.embedOllamaLegacy(ctx, texts)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("%w: %s returned HTTP %d: %s", ErrRequestFailed, endpoint, resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, fmt.Errorf("%w: %s returned HTTP %d: %s", ErrRequestFailed, endpoint, resp.StatusCode, truncateErrorSnippet(body))
 	}
 
 	var parsed struct {
@@ -275,7 +276,7 @@ func (p *OpenAICompatProvider) embedOllamaLegacy(ctx context.Context, texts []st
 			return nil, fmt.Errorf("%w: read legacy response: %w", ErrRequestFailed, rerr)
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, fmt.Errorf("%w: %s returned HTTP %d: %s", ErrRequestFailed, endpoint, resp.StatusCode, strings.TrimSpace(string(body)))
+			return nil, fmt.Errorf("%w: %s returned HTTP %d: %s", ErrRequestFailed, endpoint, resp.StatusCode, truncateErrorSnippet(body))
 		}
 		var parsed struct {
 			Embedding []float32 `json:"embedding"`
@@ -289,4 +290,12 @@ func (p *OpenAICompatProvider) embedOllamaLegacy(ctx context.Context, texts []st
 		out[i] = parsed.Embedding
 	}
 	return out, nil
+}
+
+func truncateErrorSnippet(body []byte) string {
+	s := strings.TrimSpace(string(body))
+	if len(s) > maxErrorSnippetBytes {
+		return s[:maxErrorSnippetBytes]
+	}
+	return s
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/crawl"
+	"github.com/motherlodelab/magpie/embed"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/recdiff"
@@ -17,6 +18,7 @@ import (
 	"github.com/motherlodelab/magpie/selector"
 	"github.com/motherlodelab/magpie/session"
 	"github.com/motherlodelab/magpie/store"
+	msync "github.com/motherlodelab/magpie/sync"
 	"github.com/motherlodelab/magpie/vertical"
 )
 
@@ -67,6 +69,11 @@ func TestExitCode(t *testing.T) {
 		{"registry digest mismatch", fmt.Errorf("pack install: %w", registry.ErrDigestMismatch), 2},
 		{"registry size exceeded", fmt.Errorf("pack install: %w", registry.ErrSizeExceeded), 2},
 		{"registry not found", fmt.Errorf("recipe install: %w", registry.ErrNotFound), 2},
+		{"embed invalid provider", fmt.Errorf("archive: %w", embed.ErrInvalidProvider), 2},
+		{"sync secret refused", fmt.Errorf("sync push: %w", msync.ErrSecretRefused), 2},
+		{"sync embedded git creds", fmt.Errorf("sync push: %w", msync.ErrEmbeddedGitCreds), 2},
+		{"sync invalid bundle", fmt.Errorf("sync pull: %w", msync.ErrInvalidBundle), 2},
+		{"sync missing s3 creds", fmt.Errorf("sync push: %w", msync.ErrMissingS3Credentials), 7},
 		{"usage cmdError", fail(3, "crawl: no records extracted"), 3},
 	}
 	for _, tt := range tests {

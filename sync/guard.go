@@ -22,6 +22,9 @@ var forbiddenBasenames = map[string]bool{
 	"sessions.json": true,
 	"webhooks.json": true,
 	"desktop.json":  true,
+	"config.yaml":   true,
+	"config.yml":    true,
+	"cache.db":      true,
 	".env":          true,
 	"id_rsa":        true,
 	"id_ed25519":    true,
@@ -55,6 +58,9 @@ var secretPatterns = []secretPattern{
 // uses path traversal, is absolute, or contains forbidden path patterns.
 func IsForbiddenPath(relPath string) bool {
 	if relPath == "" {
+		return true
+	}
+	if strings.ContainsRune(relPath, '\x00') {
 		return true
 	}
 	if strings.Contains(relPath, `\`) {

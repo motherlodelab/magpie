@@ -12,7 +12,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path"
 	"slices"
@@ -110,10 +112,59 @@ func NewClient(indexURL string) *Client {
 		indexURL = DefaultIndexURL
 	}
 	return &Client{
-		IndexURL:   indexURL,
-		HTTPClient: &http.Client{Timeout: defaultTimeout},
-		CacheTTL:   DefaultCacheTTL,
+		IndexURL: indexURL,
+		CacheTTL: DefaultCacheTTL,
 	}
+}
+
+var safeRegistryTransport = newSafeTransport()
+
+func newSafeTransport() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.DialContext = safeDialContext
+	return t
+}
+
+func safeDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid address %q: %v", ErrInsecureURL, addr, err)
+	}
+	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return nil, err
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("%w: no IP addresses resolved for %q", ErrInsecureURL, host)
+	}
+	for _, rawIP := range ips {
+		ip := rawIP.Unmap()
+		if isBlockedIP(ip) {
+			return nil, fmt.Errorf("%w: private or non-public address %s for %q", ErrInsecureURL, ip, host)
+		}
+	}
+	var d net.Dialer
+	d.Timeout = 10 * time.Second
+	d.KeepAlive = 30 * time.Second
+	var lastErr error
+	for _, rawIP := range ips {
+		ip := rawIP.Unmap()
+		conn, dialErr := d.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		if dialErr == nil {
+			return conn, nil
+		}
+		lastErr = dialErr
+	}
+	return nil, lastErr
+}
+
+func isBlockedIP(ip netip.Addr) bool {
+	return !ip.IsValid() ||
+		ip.IsLoopback() ||
+		ip.IsPrivate() ||
+		ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() ||
+		ip.IsUnspecified()
 }
 
 func (c *Client) effectiveIndexURL() string {
@@ -126,6 +177,12 @@ func (c *Client) effectiveIndexURL() string {
 func (c *Client) baseHTTPClient() *http.Client {
 	if c.HTTPClient != nil {
 		return c.HTTPClient
+	}
+	if !c.AllowInsecureHTTP {
+		return &http.Client{
+			Timeout:   defaultTimeout,
+			Transport: safeRegistryTransport,
+		}
 	}
 	return &http.Client{Timeout: defaultTimeout}
 }
@@ -323,7 +380,7 @@ func validateEntryPath(p string) error {
 	if p == "" {
 		return fmt.Errorf("%w: empty entry path", ErrInvalidIndex)
 	}
-	if strings.HasPrefix(p, "/") || strings.Contains(p, `\`) || strings.Contains(p, ":") || strings.ContainsAny(p, "?#\x00") {
+	if strings.HasPrefix(p, "/") || strings.Contains(p, `\`) || strings.Contains(p, ":") || strings.ContainsAny(p, "?#%\x00") {
 		return fmt.Errorf("%w: unsafe entry path %q", ErrInvalidIndex, p)
 	}
 	for _, seg := range strings.Split(p, "/") {
@@ -334,12 +391,31 @@ func validateEntryPath(p string) error {
 	return nil
 }
 
+func (c *Client) checkSameOriginAsIndex(candidate string) error {
+	idxURL := c.effectiveIndexURL()
+	iu, err := url.Parse(idxURL)
+	if err != nil || iu.Host == "" {
+		return fmt.Errorf("%w: invalid index URL %q", ErrInsecureURL, idxURL)
+	}
+	cu, err := url.Parse(strings.TrimSpace(candidate))
+	if err != nil || cu.Host == "" {
+		return fmt.Errorf("%w: invalid URL %q", ErrInsecureURL, candidate)
+	}
+	if !strings.EqualFold(cu.Scheme, iu.Scheme) || !strings.EqualFold(cu.Host, iu.Host) {
+		return fmt.Errorf("%w: cross-origin base_url %q (index origin %s://%s)", ErrInsecureURL, candidate, iu.Scheme, iu.Host)
+	}
+	return nil
+}
+
 func (c *Client) validateIndex(idx *Index) error {
 	if idx.SchemaVersion != SchemaVersion {
 		return fmt.Errorf("%w: unsupported schema_version %d (want %d)", ErrInvalidIndex, idx.SchemaVersion, SchemaVersion)
 	}
 	if strings.TrimSpace(idx.BaseURL) != "" {
 		if err := c.validateURL(idx.BaseURL); err != nil {
+			return fmt.Errorf("%w: base_url: %w", ErrInvalidIndex, err)
+		}
+		if err := c.checkSameOriginAsIndex(idx.BaseURL); err != nil {
 			return fmt.Errorf("%w: base_url: %w", ErrInvalidIndex, err)
 		}
 	}
@@ -365,7 +441,18 @@ func (c *Client) resolveArtifactURL(baseURL, entryPath string) (string, error) {
 		if err := c.validateURL(base); err != nil {
 			return "", err
 		}
-		resolved := strings.TrimRight(base, "/") + "/" + entryPath
+		if err := c.checkSameOriginAsIndex(base); err != nil {
+			return "", fmt.Errorf("%w: %w", ErrInvalidIndex, err)
+		}
+		bu, err := url.Parse(base)
+		if err != nil {
+			return "", fmt.Errorf("%w: parse base url: %v", ErrInsecureURL, err)
+		}
+		bu.Path = strings.TrimRight(bu.Path, "/") + "/" + entryPath
+		bu.RawPath = ""
+		bu.RawQuery = ""
+		bu.Fragment = ""
+		resolved := bu.String()
 		if err := c.validateURL(resolved); err != nil {
 			return "", err
 		}
@@ -385,6 +472,7 @@ func (c *Client) resolveArtifactURL(baseURL, entryPath string) (string, error) {
 	} else {
 		u.Path = strings.TrimRight(dir, "/") + "/" + entryPath
 	}
+	u.RawPath = ""
 	u.RawQuery = ""
 	u.Fragment = ""
 	resolved := u.String()

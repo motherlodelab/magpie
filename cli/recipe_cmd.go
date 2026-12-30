@@ -179,7 +179,7 @@ func runRecipeInstall(cmd *cobra.Command, slug, registryURL, outPath string, for
 }
 
 func validRecipeSlug(s string) bool {
-	if s == "" || s == "." || s == ".." {
+	if s == "" || strings.HasPrefix(s, ".") {
 		return false
 	}
 	for _, r := range s {

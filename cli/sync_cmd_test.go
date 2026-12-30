@@ -42,7 +42,7 @@ func newCLIMockS3(t *testing.T, bucket string) *cliMockS3 {
 		}
 		key := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, prefix), "/")
 
-		if r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "2" {
+		if r.Method == http.MethodGet && key == "" && r.URL.Query().Get("list-type") == "2" {
 			p := r.URL.Query().Get("prefix")
 			m.mu.Lock()
 			var matched []string

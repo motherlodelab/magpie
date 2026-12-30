@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -396,9 +397,19 @@ func saveSyncState(configDir string, st syncState) error {
 	if err != nil {
 		return fmt.Errorf("sync: marshal sync state: %w", err)
 	}
-	p := filepath.Join(configDir, syncStateFilename)
-	if err := os.WriteFile(p, append(raw, '\n'), 0o600); err != nil {
+	f, err := os.CreateTemp(configDir, ".sync-state-*.tmp")
+	if err != nil {
+		return fmt.Errorf("sync: create sync state temp file: %w", err)
+	}
+	tmp := f.Name()
+	defer func() { _ = os.Remove(tmp) }() //nolint:errcheck // no-op after rename
+	_, werr := f.Write(append(raw, '\n'))
+	if err := errors.Join(werr, f.Chmod(0o600), f.Sync(), f.Close()); err != nil {
 		return fmt.Errorf("sync: write sync state: %w", err)
+	}
+	p := filepath.Join(configDir, syncStateFilename)
+	if err := os.Rename(tmp, p); err != nil {
+		return fmt.Errorf("sync: rename sync state: %w", err)
 	}
 	return nil
 }

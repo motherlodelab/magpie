@@ -2,7 +2,6 @@ package cli
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -120,10 +119,7 @@ func resolveEmbedProvider(cfg config.Config, providerOverride, modelOverride, ba
 	}
 	p, err := embed.NewProvider(provider, model, baseURL, apiKey)
 	if err != nil {
-		if errors.Is(err, embed.ErrInvalidProvider) {
-			return nil, fail(2, "archive: %v", err)
-		}
-		return nil, err
+		return nil, fmt.Errorf("archive: %w", err)
 	}
 	return p, nil
 }

@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -155,6 +156,46 @@ func TestEmbed_OpenAICompatAndOllamaFallback404(t *testing.T) {
 		}
 		if _, err := embed.NewProvider("bogus", "", "", ""); err == nil {
 			t.Fatal("NewProvider(bogus) = nil, want error")
+		}
+	})
+
+	t.Run("non-2xx error body truncated to <= 512 bytes", func(t *testing.T) {
+		t.Parallel()
+		bigBody := strings.Repeat("X", 2048)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/embeddings" {
+				if r.Header.Get("Authorization") == "Bearer legacy" {
+					http.NotFound(w, r)
+					return
+				}
+			}
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(bigBody)) //nolint:errcheck // httptest local
+		}))
+		t.Cleanup(srv.Close)
+
+		p, err := embed.NewProvider("openai", "text-embedding-3-small", srv.URL+"/v1", "")
+		if err != nil {
+			t.Fatalf("NewProvider: %v", err)
+		}
+		_, err = p.Embed(context.Background(), []string{"hi"})
+		if err == nil {
+			t.Fatal("Embed on 502 = nil, want error")
+		}
+		if strings.Contains(err.Error(), strings.Repeat("X", 513)) {
+			t.Errorf("Embed error did not truncate body to <= 512 bytes (len=%d)", len(err.Error()))
+		}
+
+		pLegacy, err := embed.NewProvider("ollama", "nomic-embed-text", srv.URL, "legacy")
+		if err != nil {
+			t.Fatalf("NewProvider(ollama): %v", err)
+		}
+		_, err = pLegacy.Embed(context.Background(), []string{"hi"})
+		if err == nil {
+			t.Fatal("Embed legacy on 502 = nil, want error")
+		}
+		if strings.Contains(err.Error(), strings.Repeat("X", 513)) {
+			t.Errorf("legacy Embed error did not truncate body to <= 512 bytes (len=%d)", len(err.Error()))
 		}
 	})
 }

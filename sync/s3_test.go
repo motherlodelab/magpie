@@ -79,16 +79,46 @@ func TestSigV4_SigningVector(t *testing.T) {
 			t.Fatalf("Authorization =\n  %s\nwant\n  %s", got, wantAuth)
 		}
 	})
+
+	t.Run("GET Object strips default port 443 and 80", func(t *testing.T) {
+		t.Parallel()
+		req443, err := http.NewRequest(http.MethodGet, "https://examplebucket.s3.amazonaws.com:443/test.txt", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req443.Header.Set("Range", "bytes=0-9")
+		SignRequest(req443, EmptyPayloadSHA256, accessKey, secretKey, region, service, ts)
+
+		wantAuth := "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+		if got := req443.Header.Get("Authorization"); got != wantAuth {
+			t.Fatalf("https :443 Authorization =\n  %s\nwant\n  %s", got, wantAuth)
+		}
+
+		reqHTTP, err := http.NewRequest(http.MethodGet, "http://examplebucket.s3.amazonaws.com/test.txt", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reqHTTP80, err := http.NewRequest(http.MethodGet, "http://examplebucket.s3.amazonaws.com:80/test.txt", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		SignRequest(reqHTTP, EmptyPayloadSHA256, accessKey, secretKey, region, service, ts)
+		SignRequest(reqHTTP80, EmptyPayloadSHA256, accessKey, secretKey, region, service, ts)
+		if reqHTTP80.Header.Get("Authorization") != reqHTTP.Header.Get("Authorization") {
+			t.Fatalf("http :80 Authorization = %s, want %s", reqHTTP80.Header.Get("Authorization"), reqHTTP.Header.Get("Authorization"))
+		}
+	})
 }
 
 type mockS3 struct {
-	mu       stdsync.Mutex
-	objects  map[string][]byte
-	putCount atomic.Int64
-	delCount atomic.Int64
-	failPut  atomic.Bool
-	maxKeys  int
-	server   *httptest.Server
+	mu           stdsync.Mutex
+	objects      map[string][]byte
+	lastListPath string
+	putCount     atomic.Int64
+	delCount     atomic.Int64
+	failPut      atomic.Bool
+	maxKeys      int
+	server       *httptest.Server
 }
 
 func newMockS3(t *testing.T, bucket string) *mockS3 {
@@ -117,11 +147,12 @@ func newMockS3(t *testing.T, bucket string) *mockS3 {
 		key := strings.TrimPrefix(r.URL.Path, bucketPrefix)
 		key = strings.TrimPrefix(key, "/")
 
-		// ListObjectsV2
-		if r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "2" {
+		// ListObjectsV2 — real S3 requires bucket root path (key == "").
+		if r.Method == http.MethodGet && key == "" && r.URL.Query().Get("list-type") == "2" {
 			prefix := r.URL.Query().Get("prefix")
 			token := r.URL.Query().Get("continuation-token")
 			m.mu.Lock()
+			m.lastListPath = r.URL.Path
 			var matched []string
 			for k := range m.objects {
 				if strings.HasPrefix(k, prefix) {
@@ -265,6 +296,12 @@ func TestS3Backend_ListGetPutDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
+	srv.mu.Lock()
+	gotListPath := srv.lastListPath
+	srv.mu.Unlock()
+	if gotListPath != "/magpie-test" {
+		t.Fatalf("List request path = %q, want /magpie-test (prefix must only be in query)", gotListPath)
+	}
 	wantListed := []string{"pipelines/a.magpie.yaml", "projects.json", "schemas/p.yaml"}
 	if strings.Join(listed, ",") != strings.Join(wantListed, ",") {
 		t.Fatalf("List() = %v, want %v", listed, wantListed)
@@ -294,4 +331,195 @@ func TestS3Backend_ListGetPutDelete(t *testing.T) {
 	if strings.Contains(err.Error(), ak) || strings.Contains(err.Error(), sk) {
 		t.Fatalf("S3 error leaked credentials: %v", err)
 	}
+}
+
+func TestS3Backend_SecurityAndHardening(t *testing.T) {
+	t.Parallel()
+
+	t.Run("requires https for non-loopback endpoints", func(t *testing.T) {
+		t.Parallel()
+		if _, err := NewS3Backend(S3Config{
+			Endpoint:  "http://s3.example.com",
+			Bucket:    "b",
+			AccessKey: "ak",
+			SecretKey: "sk",
+		}); err == nil {
+			t.Fatal("expected error for non-loopback http:// endpoint")
+		}
+		for _, ep := range []string{
+			"http://localhost:9000",
+			"http://127.0.0.1:9000",
+			"http://[::1]:9000",
+			"https://s3.example.com",
+		} {
+			b, err := NewS3Backend(S3Config{
+				Endpoint:  ep,
+				Bucket:    "b",
+				AccessKey: "ak",
+				SecretKey: "sk",
+			})
+			if err != nil {
+				t.Errorf("NewS3Backend(%q) unexpected error: %v", ep, err)
+				continue
+			}
+			if b.client.CheckRedirect == nil {
+				t.Errorf("NewS3Backend(%q) default client missing CheckRedirect", ep)
+			} else if got := b.client.CheckRedirect(nil, nil); !errors.Is(got, http.ErrUseLastResponse) {
+				t.Errorf("CheckRedirect = %v, want http.ErrUseLastResponse", got)
+			}
+		}
+	})
+
+	t.Run("List errors when still truncated after max pages", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = w.Write([]byte(`<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>next</NextContinuationToken><Contents><Key>p/a.json</Key></Contents></ListBucketResult>`)) //nolint:errcheck // httptest local
+		}))
+		t.Cleanup(srv.Close)
+
+		b, err := NewS3Backend(S3Config{
+			Endpoint:   srv.URL,
+			Bucket:     "b",
+			Prefix:     "p/",
+			AccessKey:  "ak",
+			SecretKey:  "sk",
+			PathStyle:  true,
+			HTTPClient: srv.Client(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.List(t.Context()); err == nil {
+			t.Fatal("List() = nil on permanently truncated listing, want error")
+		}
+	})
+
+	t.Run("Push refuses corrupt or incompatible remote manifest", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name string
+			body string
+		}{
+			{"corrupt json", "{not-json"},
+			{"future schema version", `{"schema_version":99,"entries":[]}`},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				srv := newMockS3(t, "b")
+				srv.mu.Lock()
+				srv.objects["ws/"+ManifestFilename] = []byte(tc.body)
+				srv.mu.Unlock()
+
+				b, err := NewS3Backend(S3Config{
+					Endpoint:   srv.server.URL,
+					Bucket:     "b",
+					Prefix:     "ws/",
+					AccessKey:  "ak",
+					SecretKey:  "sk",
+					PathStyle:  true,
+					HTTPClient: srv.server.Client(),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				data := []byte(`[{"id":"1"}]`)
+				bundle := &Bundle{
+					Manifest: Manifest{
+						SchemaVersion: ManifestSchemaVersion,
+						PushedAt:      "2026-12-30T00:00:00Z",
+						Entries: []BundleEntry{{
+							RelPath:   "projects.json",
+							Kind:      "projects",
+							SHA256:    sha256Hex(data),
+							SizeBytes: int64(len(data)),
+						}},
+					},
+					Files: map[string][]byte{"projects.json": data},
+				}
+				if _, err := b.Push(t.Context(), bundle, false); !errors.Is(err, ErrInvalidBundle) {
+					t.Fatalf("Push err = %v, want ErrInvalidBundle", err)
+				}
+				if srv.putCount.Load() != 0 {
+					t.Fatalf("Push overwrote remote with %d PUTs, want 0", srv.putCount.Load())
+				}
+			})
+		}
+	})
+
+	t.Run("Pull rejects manifest exceeding maxBundleEntries", func(t *testing.T) {
+		t.Parallel()
+		srv := newMockS3(t, "b")
+		entries := make([]BundleEntry, 2001)
+		for i := range entries {
+			entries[i] = BundleEntry{
+				RelPath: "schemas/s.json",
+				Kind:    "schema",
+				SHA256:  EmptyPayloadSHA256,
+			}
+		}
+		var buf bytes.Buffer
+		buf.WriteString(`{"schema_version":1,"entries":[`)
+		for i := range entries {
+			if i > 0 {
+				buf.WriteByte(',')
+			}
+			buf.WriteString(`{"rel_path":"schemas/s.json","kind":"schema","sha256":"` + EmptyPayloadSHA256 + `"}`)
+		}
+		buf.WriteString(`]}`)
+		srv.mu.Lock()
+		srv.objects["ws/"+ManifestFilename] = buf.Bytes()
+		srv.mu.Unlock()
+
+		b, err := NewS3Backend(S3Config{
+			Endpoint:   srv.server.URL,
+			Bucket:     "b",
+			Prefix:     "ws/",
+			AccessKey:  "ak",
+			SecretKey:  "sk",
+			PathStyle:  true,
+			HTTPClient: srv.server.Client(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.Pull(t.Context()); !errors.Is(err, ErrInvalidBundle) {
+			t.Fatalf("Pull(2001 entries) err = %v, want ErrInvalidBundle", err)
+		}
+	})
+
+	t.Run("Pull rejects manifest exceeding maxBundleTotalBytes", func(t *testing.T) {
+		t.Parallel()
+		srv := newMockS3(t, "b")
+		// 6 entries * 50 MiB = 300 MiB > 256 MiB total cap.
+		var buf bytes.Buffer
+		buf.WriteString(`{"schema_version":1,"entries":[`)
+		for i := range 6 {
+			if i > 0 {
+				buf.WriteByte(',')
+			}
+			buf.WriteString(`{"rel_path":"schemas/s` + string(rune('0'+i)) + `.json","kind":"schema","sha256":"` + EmptyPayloadSHA256 + `","size_bytes":52428800}`)
+		}
+		buf.WriteString(`]}`)
+		srv.mu.Lock()
+		srv.objects["ws/"+ManifestFilename] = buf.Bytes()
+		srv.mu.Unlock()
+
+		b, err := NewS3Backend(S3Config{
+			Endpoint:   srv.server.URL,
+			Bucket:     "b",
+			Prefix:     "ws/",
+			AccessKey:  "ak",
+			SecretKey:  "sk",
+			PathStyle:  true,
+			HTTPClient: srv.server.Client(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.Pull(t.Context()); !errors.Is(err, ErrInvalidBundle) {
+			t.Fatalf("Pull(>256MiB) err = %v, want ErrInvalidBundle", err)
+		}
+	})
 }
