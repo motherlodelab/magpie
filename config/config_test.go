@@ -932,3 +932,66 @@ func TestEmbedConfig_SetSaveEnvRoundTrip(t *testing.T) {
 		t.Fatalf("env overlay = (%q, %q, %q)", envCfg.EmbedProvider, envCfg.EmbedModel, envCfg.EmbedBaseURL)
 	}
 }
+
+func TestSet_RegistryURL(t *testing.T) {
+	dir := isolatedXDG(t)
+	initial := "# operator comment\nextract_provider: anthropic\n"
+	path := writeInitial(t, dir, initial)
+
+	if !slices.Contains(config.SettableKeys(), "registry_url") {
+		t.Fatalf("SettableKeys() missing registry_url: %v", config.SettableKeys())
+	}
+
+	const customURL = "https://example.com/magpie-registry/index.json"
+	if err := config.Set(path, "registry_url", customURL); err != nil {
+		t.Fatalf("Set(registry_url): %v", err)
+	}
+	after := mustRead(t, path)
+	want := initial + "registry_url: " + customURL + "\n"
+	if after != want {
+		t.Errorf("file diff mismatch:\ngot:\n%q\nwant:\n%q", after, want)
+	}
+
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.RegistryURL != customURL {
+		t.Errorf("RegistryURL = %q, want %q", cfg.RegistryURL, customURL)
+	}
+	if red := cfg.Redacted(); red["registry_url"] != customURL {
+		t.Errorf("Redacted()[registry_url] = %v, want %q", red["registry_url"], customURL)
+	}
+
+	// Env MAGPIE_REGISTRY_URL overrides file.
+	const envURL = "https://mirror.example.com/index.json"
+	t.Setenv("MAGPIE_REGISTRY_URL", envURL)
+	cfgEnv, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load with env: %v", err)
+	}
+	if cfgEnv.RegistryURL != envURL {
+		t.Errorf("env RegistryURL = %q, want %q", cfgEnv.RegistryURL, envURL)
+	}
+	t.Setenv("MAGPIE_REGISTRY_URL", "")
+
+	// Invalid or non-HTTPS URLs are rejected without mutating the file.
+	for _, bad := range []string{"http://example.com/index.json", "file:///etc/passwd", "not-a-url", "https://user:pass@example.com/index.json"} {
+		err := config.Set(path, "registry_url", bad)
+		if !errors.Is(err, config.ErrInvalid) {
+			t.Errorf("Set(registry_url, %q) err = %v, want ErrInvalid", bad, err)
+		}
+		if got := mustRead(t, path); got != after {
+			t.Fatalf("Set(registry_url, %q) mutated file", bad)
+		}
+	}
+
+	// Clearing sets it back to empty (default).
+	if err := config.Set(path, "registry_url", ""); err != nil {
+		t.Fatalf("Set(registry_url, \"\"): %v", err)
+	}
+	cfg, err = config.Load(path)
+	if err != nil || cfg.RegistryURL != "" {
+		t.Errorf("after clear: RegistryURL=%q err=%v, want empty", cfg.RegistryURL, err)
+	}
+}
