@@ -70,7 +70,7 @@ func registerCompletions(root *cobra.Command) {
 			for _, sub := range cmd.Commands() {
 				registerFlagCompletion(sub, "status", completeValues("pending", "delivering", "delivered", "dead"))
 			}
-		case "cache":
+		case "cache", "pack":
 			for _, sub := range cmd.Commands() {
 				registerFlagCompletion(sub, "on-conflict", completeValues("skip", "overwrite"))
 			}

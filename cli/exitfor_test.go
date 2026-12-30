@@ -11,6 +11,7 @@ import (
 	"github.com/motherlodelab/magpie/crawl"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
+	"github.com/motherlodelab/magpie/registry"
 	"github.com/motherlodelab/magpie/scrape"
 	"github.com/motherlodelab/magpie/selector"
 	"github.com/motherlodelab/magpie/session"
@@ -59,6 +60,11 @@ func TestExitCode(t *testing.T) {
 		{"invalid ollama host", fmt.Errorf("extract: %w", extract.ErrInvalidOllamaHost), 2},
 		{"empty archive query", fmt.Errorf("archive search: %w", store.ErrEmptyArchiveQuery), 2},
 		{"invalid selector pack", fmt.Errorf("cache import: %w", selector.ErrInvalidPack), 2},
+		{"registry insecure url", fmt.Errorf("pack search: %w", registry.ErrInsecureURL), 2},
+		{"registry invalid index", fmt.Errorf("pack search: %w", registry.ErrInvalidIndex), 2},
+		{"registry digest mismatch", fmt.Errorf("pack install: %w", registry.ErrDigestMismatch), 2},
+		{"registry size exceeded", fmt.Errorf("pack install: %w", registry.ErrSizeExceeded), 2},
+		{"registry not found", fmt.Errorf("recipe install: %w", registry.ErrNotFound), 2},
 		{"usage cmdError", fail(3, "crawl: no records extracted"), 3},
 	}
 	for _, tt := range tests {

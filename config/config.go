@@ -39,6 +39,7 @@ type Config struct {
 	ExporterCmd     string   `yaml:"exporter_cmd" json:"exporter_cmd"`
 	OllamaHost      string   `yaml:"ollama_host,omitempty" json:"ollama_host,omitempty"`
 	WASMTransforms  []string `yaml:"wasm_transforms,omitempty" json:"wasm_transforms,omitempty"`
+	RegistryURL     string   `yaml:"registry_url,omitempty" json:"registry_url,omitempty"`
 
 	// flag-provided API key (never persisted, never logged)
 	APIKeyFlag string `yaml:"-" json:"-"`
@@ -82,6 +83,11 @@ func DefaultConfigPath() string {
 // (%APPDATA% vs XDG) and the library must sit where config.yaml does.
 func SchemaDir() string {
 	return filepath.Join(filepath.Dir(DefaultConfigPath()), "schemas")
+}
+
+// PipelinesDir is the shared pipeline/recipe library beside config.yaml.
+func PipelinesDir() string {
+	return filepath.Join(filepath.Dir(DefaultConfigPath()), "pipelines")
 }
 
 // DefaultDBPath is where history, snapshots and records live. An existing
@@ -204,6 +210,7 @@ var settableKeys = []string{
 	"exporter_cmd",
 	"ollama_host",
 	"wasm_transforms",
+	"registry_url",
 }
 
 // SettableKeys returns a copy of the allowlisted config.yaml keys accepted by Set.
@@ -311,6 +318,18 @@ func applyKey(c *Config, key, value string) error {
 			}
 		}
 		c.WASMTransforms = paths
+	case "registry_url":
+		v := strings.TrimSpace(value)
+		if v != "" {
+			u, err := url.Parse(v)
+			if err != nil || u.Scheme != "https" || u.Host == "" {
+				return fmt.Errorf("%w: registry_url %q must be an https:// URL with a host", ErrInvalid, value)
+			}
+			if u.User != nil {
+				return fmt.Errorf("%w: registry_url must not include userinfo credentials", ErrInvalid)
+			}
+		}
+		c.RegistryURL = v
 	case "api_key":
 		return fmt.Errorf("%w: api_key cannot be stored in config.yaml; use `magpie config set-key <provider>` or env vars", ErrInvalid)
 	default:
@@ -420,6 +439,9 @@ func syncMappingFields(root *yaml.Node, before, after Config, forceKey string) {
 	}
 	if !slices.Equal(after.WASMTransforms, before.WASMTransforms) || forceKey == "wasm_transforms" {
 		setMappingSequence(root, "wasm_transforms", after.WASMTransforms)
+	}
+	if after.RegistryURL != before.RegistryURL || forceKey == "registry_url" {
+		setMappingScalar(root, "registry_url", "!!str", after.RegistryURL)
 	}
 }
 
@@ -557,6 +579,9 @@ func (c *Config) overlay(o Config) {
 	if len(o.WASMTransforms) > 0 {
 		c.WASMTransforms = slices.Clone(o.WASMTransforms)
 	}
+	if o.RegistryURL != "" {
+		c.RegistryURL = o.RegistryURL
+	}
 }
 
 func (c *Config) overlayEnv() {
@@ -592,6 +617,9 @@ func (c *Config) overlayEnv() {
 	}
 	if v := os.Getenv("MAGPIE_EXPORTER_CMD"); v != "" {
 		c.ExporterCmd = v
+	}
+	if v := os.Getenv("MAGPIE_REGISTRY_URL"); v != "" {
+		c.RegistryURL = v
 	}
 	if v := os.Getenv("MAGPIE_MAX_COST"); v != "" {
 		var f float64
@@ -751,6 +779,7 @@ func (c Config) Redacted() map[string]any {
 		"exporter_cmd":     c.ExporterCmd,
 		"ollama_host":      c.OllamaHost,
 		"wasm_transforms":  slices.Clone(c.WASMTransforms),
+		"registry_url":     c.RegistryURL,
 		"api_key":          key,
 		"config_file":      c.filePath,
 	}
