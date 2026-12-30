@@ -1256,9 +1256,14 @@ print the generic stanza:
 { "mcpServers": { "magpie": { "command": "/abs/path/to/magpie", "args": ["serve"] } } }
 ```
 
-A ready-made agent skill lives in [`skill/SKILL.md`](skill/SKILL.md) — CLI verbs,
-the 16 tools below, and zero-LLM-first guidance for skill-compatible runners
-(Claude Code, Cursor, …).
+OpenCode uses the V2 `mcp.servers` nested object (`{"mcp":{"servers":{"magpie":{"type":"local","command":["/abs/path/to/magpie","serve"]}}}}`); legacy V1 `mcp.<name>` entries are still recognized by `magpie init --check` and `magpie doctor`. UI callers that inspect remote/HTTP entries use `clients.RemoteURL`.
+
+Ready-made agent skills live in [`skill/`](skill/) — start with the umbrella
+[`skill/magpie-web-scraping/SKILL.md`](skill/magpie-web-scraping/SKILL.md) plus
+seven per-capability skills (`magpie-scrape`, `magpie-crawl`, `magpie-map`,
+`magpie-search`, `magpie-watch`, `magpie-research`, `magpie-verticals`) covering
+CLI verbs, the 16 tools below, and zero-LLM-first guidance for skill-compatible
+runners (Claude Code, Cursor, Pi, …).
 
 | Tool | Action |
 | :-- | :-- |
