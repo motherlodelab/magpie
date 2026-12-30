@@ -45,7 +45,7 @@ func waitFor(t *testing.T, r *Registry, id, status string) store.Job {
 		if err == nil && j.Status == status {
 			return j
 		}
-		time.Sleep(2 * time.Millisecond)
+		time.Sleep(2 * time.Millisecond) // clock-bound: poll interval for async job status transition
 	}
 	j, _ := r.Get(id) //nolint:errcheck // the row may be missing; Fatalf reports whatever we have
 	t.Fatalf("job %s never reached %q (last: %+v)", id, status, j)
@@ -64,7 +64,7 @@ func waitOneRunning(t *testing.T, r *Registry) store.Job {
 		if err == nil && len(running) == 1 {
 			return running[0]
 		}
-		time.Sleep(2 * time.Millisecond)
+		time.Sleep(2 * time.Millisecond) // clock-bound: poll interval for async job slot acquisition
 	}
 	running, _ := r.List(0, store.JobRunning) //nolint:errcheck // Fatalf reports whatever we have
 	t.Fatalf("no single running job within 5s (running: %d)", len(running))
@@ -126,9 +126,11 @@ func TestRegistry_SubmitRunsToCompletion(t *testing.T) {
 func TestRegistry_Bounded(t *testing.T) {
 	reg, _ := openRegistry(t, 1)
 	release := make(chan struct{})
+	entered := make(chan struct{}, 3)
 	var started, finished atomic.Int32
 	run := func(ctx context.Context, _ store.Job) (any, error) {
 		started.Add(1)
+		entered <- struct{}{}
 		select {
 		case <-release:
 		case <-ctx.Done():
@@ -161,7 +163,7 @@ func TestRegistry_Bounded(t *testing.T) {
 			if len(running) > 1 {
 				violations.Add(1)
 			}
-			time.Sleep(time.Millisecond)
+			time.Sleep(time.Millisecond) // clock-bound: poll interval for concurrency invariant observer
 		}
 	}()
 	// Whichever job wins the slot is the holder — never assert it is ids[0].
@@ -170,7 +172,11 @@ func TestRegistry_Bounded(t *testing.T) {
 	// ids[0] then queues behind a holder that is never released — the
 	// 5-second flake this line used to be.
 	waitOneRunning(t, reg)
-	time.Sleep(10 * time.Millisecond)
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("holder job never entered run")
+	}
 	if n := started.Load(); n != 1 {
 		t.Errorf("started = %d with max=1 and the slot held; want 1", n)
 	}
@@ -436,14 +442,16 @@ func TestRegistry_OnFinished(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() }) //nolint:errcheck // test teardown
 	var mu sync.Mutex
 	seen := map[string]string{}
+	doneCh := make(chan struct{}, 3)
 	reg, err := Open(Options{DB: db, MaxConcurrent: 2, Base: t.Context(), OnFinished: func(j store.Job) {
 		mu.Lock()
-		defer mu.Unlock()
 		seen[j.ID] = j.Status
 		// The row is already terminal when the hook runs.
 		if got, err := db.GetJob(j.ID); err != nil || got.Status != j.Status || got.FinishedAt == "" {
 			t.Errorf("OnFinished for %s: row = %+v, %v; want the terminal row", j.ID, got, err)
 		}
+		mu.Unlock()
+		doneCh <- struct{}{}
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -457,15 +465,14 @@ func TestRegistry_OnFinished(t *testing.T) {
 	waitFor(t, reg, ok.ID, store.JobCompleted)
 	waitFor(t, reg, bad.ID, store.JobFailed)
 	waitFor(t, reg, q.ID, store.JobCancelled)
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		mu.Lock()
-		n := len(seen)
-		mu.Unlock()
-		if n == 3 {
-			break
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	for range 3 {
+		select {
+		case <-doneCh:
+		case <-timer.C:
+			t.Fatal("timed out waiting for OnFinished hooks")
 		}
-		time.Sleep(2 * time.Millisecond)
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -483,19 +490,27 @@ func TestRegistry_SetOnFinished(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() }) //nolint:errcheck // test teardown
 	var seen atomic.Int32
+	fired := make(chan struct{}, 1)
 	reg, err := Open(Options{DB: db, MaxConcurrent: 1, Base: t.Context()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg.SetOnFinished(func(store.Job) { seen.Add(1) })
+	reg.SetOnFinished(func(store.Job) {
+		seen.Add(1)
+		select {
+		case fired <- struct{}{}:
+		default:
+		}
+	})
 	job, err := reg.Submit(t.Context(), "crawl", nil, func(context.Context, store.Job) (any, error) { return nil, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, reg, job.ID, store.JobCompleted)
-	deadline := time.Now().Add(2 * time.Second)
-	for seen.Load() == 0 && time.Now().Before(deadline) {
-		time.Sleep(2 * time.Millisecond)
+	select {
+	case <-fired:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for SetOnFinished hook")
 	}
 	if seen.Load() != 1 {
 		t.Errorf("hook fired %d times, want 1", seen.Load())
