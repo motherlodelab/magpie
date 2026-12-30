@@ -22,10 +22,16 @@ func (r *recordingFetcher) Fetch(_ context.Context, req fetch.FetchRequest) (*fe
 	if r.status != 0 && r.status != 200 {
 		return &fetch.FetchResponse{URL: req.URL, FinalURL: req.URL, StatusCode: r.status}, nil
 	}
+	var bestSubstr string
+	var bestBody []byte
 	for substr, body := range r.bodies {
-		if strings.Contains(req.URL, substr) {
-			return &fetch.FetchResponse{URL: req.URL, FinalURL: req.URL, StatusCode: 200, HTML: body}, nil
+		if strings.Contains(req.URL, substr) && len(substr) > len(bestSubstr) {
+			bestSubstr = substr
+			bestBody = body
 		}
+	}
+	if bestSubstr != "" {
+		return &fetch.FetchResponse{URL: req.URL, FinalURL: req.URL, StatusCode: 200, HTML: bestBody}, nil
 	}
 	return &fetch.FetchResponse{URL: req.URL, FinalURL: req.URL, StatusCode: 404}, nil
 }
