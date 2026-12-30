@@ -37,6 +37,29 @@ type LookupFunc func(ctx context.Context, host string) ([]net.IP, error)
 // CLI maps it to exit 2 (usage error) via errors.Is.
 var ErrPrivateAddress = errors.New("fetch: non-public address")
 
+// ErrDNSLookup is wrapped alongside ErrPrivateAddress when ValidateURL
+// rejects a host because DNS resolution failed or returned no IP addresses.
+var ErrDNSLookup = errors.New("fetch: dns lookup failed")
+
+type dnsLookupError struct {
+	host  string
+	cause error
+}
+
+func (e *dnsLookupError) Error() string {
+	if e.cause == nil {
+		return fmt.Sprintf("fetch: host %q resolved to no IP addresses", e.host)
+	}
+	return fmt.Sprintf("fetch: host %q could not be resolved (%v)", e.host, e.cause)
+}
+
+func (e *dnsLookupError) Unwrap() []error {
+	if e.cause == nil {
+		return []error{ErrDNSLookup, ErrPrivateAddress}
+	}
+	return []error{ErrDNSLookup, ErrPrivateAddress, e.cause}
+}
+
 func ssrfErr(format string, args ...any) error {
 	return fmt.Errorf(format+": %w", append(args, ErrPrivateAddress)...)
 }
@@ -87,10 +110,10 @@ func ValidateURL(ctx context.Context, raw string, lookup LookupFunc, o SSRFOptio
 	addrs, err := lookup(ctx, host)
 	if err != nil {
 		// Fail closed: unresolvable ≠ public.
-		return ssrfErr("fetch: resolve %q: %v", host, err)
+		return &dnsLookupError{host: host, cause: err}
 	}
 	if len(addrs) == 0 {
-		return ssrfErr("fetch: %q resolved to no addresses", host)
+		return &dnsLookupError{host: host}
 	}
 	for _, ip := range addrs {
 		a, ok := netip.AddrFromSlice(ip)
