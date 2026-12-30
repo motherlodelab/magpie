@@ -7,6 +7,7 @@ import (
 	"github.com/motherlodelab/magpie/crawl"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
+	"github.com/motherlodelab/magpie/recdiff"
 	"github.com/motherlodelab/magpie/selector"
 	"github.com/motherlodelab/magpie/session"
 	"github.com/motherlodelab/magpie/store"
@@ -64,7 +65,8 @@ func ExitCode(err error) int {
 		errors.Is(err, extract.ErrListShape),
 		errors.Is(err, extract.ErrInvalidOllamaHost),
 		errors.Is(err, store.ErrEmptyArchiveQuery),
-		errors.Is(err, selector.ErrInvalidPack):
+		errors.Is(err, selector.ErrInvalidPack),
+		errors.Is(err, recdiff.ErrInvalidAlertRule):
 		code = 2
 	}
 	return code

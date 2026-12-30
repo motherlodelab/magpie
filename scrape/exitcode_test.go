@@ -9,6 +9,7 @@ import (
 	"github.com/motherlodelab/magpie/crawl"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
+	"github.com/motherlodelab/magpie/recdiff"
 	"github.com/motherlodelab/magpie/vertical"
 )
 
@@ -54,6 +55,8 @@ func TestExitCode_Table(t *testing.T) {
 		{"proxy config", fmt.Errorf("fetch: proxy pool line 3: %w", fetch.ErrProxyConfig), 2},
 		{"bad scope", fmt.Errorf("crawl: %w", crawl.ErrBadScope), 2},
 		{"list shape", fmt.Errorf("crawl: %w", extract.ErrListShape), 2},
+		{"invalid alert rule bare", recdiff.ErrInvalidAlertRule, 2},
+		{"invalid alert rule wrapped", fmt.Errorf("diff: %w", recdiff.ErrInvalidAlertRule), 2},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
