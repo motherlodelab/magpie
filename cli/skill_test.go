@@ -143,43 +143,68 @@ func TestSkills_CoverEveryMCPTool(t *testing.T) {
 }
 
 var inlineMagpieCmdRe = regexp.MustCompile("`magpie ([^`]+)`")
+var fencedBashRe = regexp.MustCompile("(?s)```(?:bash|sh)\\n(.*?)```")
+
+func checkMagpieTokens(t *testing.T, root *cobra.Command, dir, raw string, tokens []string) {
+	t.Helper()
+	if len(tokens) == 0 {
+		return
+	}
+	first := tokens[0]
+	if strings.HasPrefix(first, "<") || strings.HasPrefix(first, "[") || strings.HasPrefix(first, "-") {
+		return
+	}
+	cmd, rest := findSubcommand(root, tokens)
+	if cmd == nil || cmd == root {
+		t.Errorf("skill/%s/SKILL.md: unknown CLI command `magpie %s`", dir, raw)
+		return
+	}
+	for _, tok := range rest {
+		if tok == "|" || tok == "&&" || tok == ";" || tok == ">" {
+			break
+		}
+		if !strings.HasPrefix(tok, "--") {
+			continue
+		}
+		flagName := strings.TrimPrefix(tok, "--")
+		flagName, _, _ = strings.Cut(flagName, "=")
+		flagName = strings.TrimRight(flagName, ".,;:]")
+		if flagName == "" || strings.HasPrefix(flagName, "<") || flagName == "help" {
+			continue
+		}
+		if cmd.Flags().Lookup(flagName) == nil && cmd.InheritedFlags().Lookup(flagName) == nil && root.PersistentFlags().Lookup(flagName) == nil {
+			t.Errorf("skill/%s/SKILL.md: unknown flag --%s on `magpie %s`", dir, flagName, raw)
+		}
+	}
+}
 
 func TestSkills_VerbsExist(t *testing.T) {
 	skills := loadRepoSkills(t)
 	root := rootCmd()
 
 	for dir, content := range skills {
+		// Validate fenced bash/sh examples line-by-line (including piped `| magpie ...`).
+		for _, block := range fencedBashRe.FindAllStringSubmatch(content, -1) {
+			for _, line := range strings.Split(block[1], "\n") {
+				line = strings.TrimSpace(line)
+				if line == "" || strings.HasPrefix(line, "#") {
+					continue
+				}
+				for _, seg := range strings.Split(line, "|") {
+					seg = strings.TrimSpace(seg)
+					if !strings.HasPrefix(seg, "magpie ") {
+						continue
+					}
+					after := strings.TrimPrefix(seg, "magpie ")
+					checkMagpieTokens(t, root, dir, after, strings.Fields(after))
+				}
+			}
+		}
+
 		// Strip fenced code blocks before matching inline backticks so we don't cross fence markers.
 		noFences := regexp.MustCompile("(?s)```.*?```").ReplaceAllString(content, "")
-		matches := inlineMagpieCmdRe.FindAllStringSubmatch(noFences, -1)
-		for _, m := range matches {
-			tokens := strings.Fields(m[1])
-			if len(tokens) == 0 {
-				continue
-			}
-			first := tokens[0]
-			if strings.HasPrefix(first, "<") || strings.HasPrefix(first, "[") || strings.HasPrefix(first, "-") {
-				continue
-			}
-			cmd, rest := findSubcommand(root, tokens)
-			if cmd == nil || cmd == root {
-				t.Errorf("skill/%s/SKILL.md: unknown CLI command `magpie %s`", dir, m[1])
-				continue
-			}
-			for _, tok := range rest {
-				if !strings.HasPrefix(tok, "--") {
-					continue
-				}
-				flagName := strings.TrimPrefix(tok, "--")
-				flagName, _, _ = strings.Cut(flagName, "=")
-				flagName = strings.TrimRight(flagName, ".,;:]")
-				if flagName == "" || strings.HasPrefix(flagName, "<") || flagName == "help" {
-					continue
-				}
-				if cmd.Flags().Lookup(flagName) == nil && cmd.InheritedFlags().Lookup(flagName) == nil && root.PersistentFlags().Lookup(flagName) == nil {
-					t.Errorf("skill/%s/SKILL.md: unknown flag --%s on `magpie %s`", dir, flagName, m[1])
-				}
-			}
+		for _, m := range inlineMagpieCmdRe.FindAllStringSubmatch(noFences, -1) {
+			checkMagpieTokens(t, root, dir, m[1], strings.Fields(m[1]))
 		}
 	}
 }

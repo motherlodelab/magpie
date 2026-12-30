@@ -1224,7 +1224,10 @@ func TestMergeKey_DottedRootKey(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "a.b is string, want an object — not overwriting") {
 			t.Fatalf("err = %v, want non-object error for a.b", err)
 		}
-		raw, _ := os.ReadFile(path)
+		raw, rerr := os.ReadFile(path)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
 		if string(raw) != orig {
 			t.Errorf("file modified on error: %s", raw)
 		}

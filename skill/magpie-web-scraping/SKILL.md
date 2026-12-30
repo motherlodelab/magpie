@@ -30,11 +30,11 @@ Install the standalone CLI binary:
 curl -fsSL https://magpiescraper.com/install.sh | sh
 
 # Homebrew (macOS / Linux)
-brew install --cask motherlodelab/tap/magpie
+brew install motherlodelab/tap/magpie
 
 # Scoop (Windows)
-scoop bucket add magpie https://github.com/motherlodelab/scoop-bucket
-scoop install magpie
+scoop bucket add motherlodelab https://github.com/motherlodelab/scoop-bucket
+scoop install motherlodelab/magpie
 ```
 
 Connect all detected MCP clients (10 supported: `claude-code`, `claude-desktop`, `cursor`, `windsurf`, `vscode`, `zed`, `cline`, `opencode`, `pi`, `codex`):
@@ -64,7 +64,8 @@ Prefer zero-LLM paths in order: `probe_url` → `vertical_scrape` → `extract_s
 | `0` | Success | Consume output |
 | `1` | Runtime / network / timeout error | Retry once or inspect stderr |
 | `2` | Invalid flags, scope, or private/SSRF URL | Fix arguments before retrying |
-| `3` | Empty result (e.g. `--sitemap-only` with no URLs) | Treat as valid empty data |
+| `3` | All-failed (batch/crawl), no catalog (`magpie shopify`), or empty `--sitemap-only` result | Treat as empty/all-failed; inspect stderr or scope |
+| `4` | Partial success (some items succeeded, others failed) | Consume succeeded outputs and inspect reported failures |
 | `5` | Blocked by `robots.txt` | Respect policy; do not bypass |
 | `6` | Cost ceiling (`--max-cost`) reached | Raise cap only with operator approval |
 | `7` | Missing API key, OAuth login, or saved session | Ask operator to configure credentials |

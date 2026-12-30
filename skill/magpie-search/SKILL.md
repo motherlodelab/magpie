@@ -40,8 +40,8 @@ Use this skill when you need fresh web results via `duckduckgo` (no key), `brave
 ## Examples
 
 ```bash
-# 1. Keyless search and scrape the top 3 hits to JSON
-magpie search "go trafilatura markdown" --limit 10 --scrape-top 3 --json
+# 1. Keyless search and scrape the top 3 hits (JSON on stdout)
+magpie search "go trafilatura markdown" --limit 10 --scrape-top 3
 
 # 2. Search your local offline archive for previously scraped pricing pages
 magpie archive search "pricing tier" --kind snapshot --limit 10
