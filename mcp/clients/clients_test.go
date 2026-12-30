@@ -67,7 +67,7 @@ func TestConfigPath_AllTenClients(t *testing.T) {
 		{"vscode", filepath.Join(d.CWD, ".vscode", "mcp.json"), FormatJSON, "servers", true},
 		{"zed", filepath.Join(xdgConfigDir(d), "zed", "settings.json"), FormatJSON, "context_servers", false},
 		{"cline", filepath.Join(d.ConfigDir, "Code", "User", "globalStorage", "saoudrizwan.claude-dev", "settings", "cline_mcp_settings.json"), FormatJSON, "mcpServers", false},
-		{"opencode", filepath.Join(xdgConfigDir(d), "opencode", "opencode.json"), FormatJSON, "mcp", false},
+		{"opencode", filepath.Join(xdgConfigDir(d), "opencode", "opencode.json"), FormatJSON, "mcp.servers", false},
 		{"pi", filepath.Join(d.Home, ".pi", "agent", "mcp.json"), FormatJSON, "mcpServers", false},
 		{"codex", filepath.Join(d.Home, ".codex", "config.toml"), FormatTOML, "mcp_servers", false},
 	}
@@ -448,7 +448,7 @@ func TestMergeKey_AllJSONClients(t *testing.T) {
 		{"vscode", map[string]any{"type": "stdio", "command": exePath, "args": []any{"serve"}}},
 		{"zed", map[string]any{"command": map[string]any{"path": exePath, "args": []any{"serve"}}}},
 		{"cline", map[string]any{"command": exePath, "args": []any{"serve"}}},
-		{"opencode", map[string]any{"type": "local", "command": []any{exePath, "serve"}, "enabled": true}},
+		{"opencode", map[string]any{"type": "local", "command": []any{exePath, "serve"}}},
 		{"pi", map[string]any{"command": exePath, "args": []any{"serve"}}},
 	}
 
@@ -485,7 +485,7 @@ func TestMergeKey_AllJSONClients(t *testing.T) {
 				t.Fatalf("fresh WriteStdio: %v", err)
 			}
 			cfg := readJSON(t, freshPath)
-			root, ok := cfg[spec.RootKey].(map[string]any)
+			root, ok := lookupRoot(cfg, spec.RootKey)
 			if !ok {
 				t.Fatalf("root key %q missing or wrong type: %#v", spec.RootKey, cfg)
 			}
@@ -503,7 +503,7 @@ func TestMergeKey_AllJSONClients(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(existPath), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			original := []byte(`{"big":12345678901234567890,"url":"https://example.com","` + spec.RootKey + `":{"sibling":{"command":"other"}}}`)
+			original := []byte(buildOriginalJSON(spec.RootKey))
 			if err := os.WriteFile(existPath, original, 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -518,7 +518,11 @@ func TestMergeKey_AllJSONClients(t *testing.T) {
 				t.Errorf("large integer rewritten: %s", raw1)
 			}
 			after1 := readJSON(t, existPath)
-			if _, ok := after1[spec.RootKey].(map[string]any)["sibling"]; !ok {
+			afterRoot, ok := lookupRoot(after1, spec.RootKey)
+			if !ok {
+				t.Fatalf("root key %q missing after merge: %#v", spec.RootKey, after1)
+			}
+			if _, ok := afterRoot["sibling"]; !ok {
 				t.Errorf("sibling server dropped: %#v", after1)
 			}
 			bak1, err := os.ReadFile(existPath + ".magpie.bak")
@@ -1145,6 +1149,219 @@ command = "/usr/bin/other"
 		writeConfig(t, path, "[mcp_servers]\nother = { command = \"/usr/bin/other\" }\n")
 		if err := WriteStdio(codexSpec, path, "magpie", "/opt/magpie"); err != nil {
 			t.Fatalf("sibling inline entry should not conflict: %v", err)
+		}
+	})
+}
+
+func lookupRoot(cfg map[string]any, rootKey string) (map[string]any, bool) {
+	if a, b, ok := strings.Cut(rootKey, "."); ok {
+		parent, ok := cfg[a].(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		child, ok := parent[b].(map[string]any)
+		return child, ok
+	}
+	root, ok := cfg[rootKey].(map[string]any)
+	return root, ok
+}
+
+func buildOriginalJSON(rootKey string) string {
+	if a, b, ok := strings.Cut(rootKey, "."); ok {
+		return `{"big":12345678901234567890,"url":"https://example.com","` + a + `":{"` + b + `":{"sibling":{"command":"other"}}}}`
+	}
+	return `{"big":12345678901234567890,"url":"https://example.com","` + rootKey + `":{"sibling":{"command":"other"}}}`
+}
+
+// ---- Dotted root keys, opencode V1 fallback, RemoteURL ----
+
+func TestMergeKey_DottedRootKey(t *testing.T) {
+	t.Parallel()
+
+	t.Run("creates_nested_when_absent", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "cfg.json")
+		if err := MergeKey(path, "a.b", "magpie", map[string]any{"url": "http://127.0.0.1:8080/mcp"}); err != nil {
+			t.Fatalf("MergeKey: %v", err)
+		}
+		cfg := readJSON(t, path)
+		b, ok := lookupRoot(cfg, "a.b")
+		if !ok {
+			t.Fatalf("missing a.b in %#v", cfg)
+		}
+		if entry, ok := b["magpie"].(map[string]any); !ok || entry["url"] != "http://127.0.0.1:8080/mcp" {
+			t.Errorf("a.b.magpie = %#v", b["magpie"])
+		}
+	})
+
+	t.Run("merges_preserving_sibling_in_a", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "cfg.json")
+		writeConfig(t, path, `{"a":{"c":true,"b":{"other":{"url":"http://x"}}}}`)
+		if err := MergeKey(path, "a.b", "magpie", map[string]any{"url": "http://127.0.0.1:8080/mcp"}); err != nil {
+			t.Fatalf("MergeKey: %v", err)
+		}
+		cfg := readJSON(t, path)
+		a := cfg["a"].(map[string]any)
+		if a["c"] != true {
+			t.Errorf("sibling a.c dropped: %#v", a)
+		}
+		b := a["b"].(map[string]any)
+		if _, ok := b["other"]; !ok {
+			t.Errorf("sibling a.b.other dropped: %#v", b)
+		}
+		if _, ok := b["magpie"]; !ok {
+			t.Errorf("a.b.magpie missing: %#v", b)
+		}
+	})
+
+	t.Run("refuses_non_object_child", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "cfg.json")
+		orig := `{"a":{"b":"nope"}}`
+		writeConfig(t, path, orig)
+		err := MergeKey(path, "a.b", "magpie", map[string]any{"url": "http://127.0.0.1/mcp"})
+		if err == nil || !strings.Contains(err.Error(), "a.b is string, want an object — not overwriting") {
+			t.Fatalf("err = %v, want non-object error for a.b", err)
+		}
+		raw, _ := os.ReadFile(path)
+		if string(raw) != orig {
+			t.Errorf("file modified on error: %s", raw)
+		}
+	})
+
+	t.Run("refuses_non_object_parent", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "cfg.json")
+		orig := `{"a":"nope"}`
+		writeConfig(t, path, orig)
+		err := MergeKey(path, "a.b", "magpie", map[string]any{"url": "http://127.0.0.1/mcp"})
+		if err == nil || !strings.Contains(err.Error(), "a is string, want an object — not overwriting") {
+			t.Fatalf("err = %v, want non-object error for a", err)
+		}
+	})
+
+	t.Run("rejects_too_deep_root_key", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "cfg.json")
+		err := MergeKey(path, "a.b.c", "magpie", map[string]any{"url": "http://127.0.0.1/mcp"})
+		if err == nil || !strings.Contains(err.Error(), "too deep") {
+			t.Fatalf("err = %v, want too deep error", err)
+		}
+	})
+}
+
+func TestCheckConfig_OpencodeV1Fallback(t *testing.T) {
+	t.Parallel()
+	spec, ok := Lookup("opencode")
+	if !ok {
+		t.Fatal("opencode spec missing")
+	}
+	path := filepath.Join(t.TempDir(), "opencode.json")
+	writeConfig(t, path, `{"mcp":{"magpie":{"type":"local","command":["/opt/magpie","serve"],"enabled":true}}}`)
+	exe, configured, err := CheckConfig(spec, path, "magpie")
+	if err != nil || !configured || exe != "/opt/magpie" {
+		t.Fatalf("CheckConfig V1 fallback = (%q, %v, %v), want (/opt/magpie, true, nil)", exe, configured, err)
+	}
+}
+
+func TestRemoteURL(t *testing.T) {
+	t.Parallel()
+
+	t.Run("json_url", func(t *testing.T) {
+		t.Parallel()
+		spec, _ := Lookup("cursor")
+		path := filepath.Join(t.TempDir(), "mcp.json")
+		writeConfig(t, path, `{"mcpServers":{"magpie-desktop":{"url":"http://127.0.0.1:41234/mcp","headers":{"Authorization":"Bearer tok"}}}}`)
+		u, ok, err := RemoteURL(spec, path, "magpie-desktop")
+		if err != nil || !ok || u != "http://127.0.0.1:41234/mcp" {
+			t.Fatalf("RemoteURL = (%q, %v, %v), want (url, true, nil)", u, ok, err)
+		}
+	})
+
+	t.Run("json_serverUrl_windsurf", func(t *testing.T) {
+		t.Parallel()
+		spec, _ := Lookup("windsurf")
+		path := filepath.Join(t.TempDir(), "mcp_config.json")
+		writeConfig(t, path, `{"mcpServers":{"magpie-desktop":{"serverUrl":"http://127.0.0.1:41234/mcp"}}}`)
+		u, ok, err := RemoteURL(spec, path, "magpie-desktop")
+		if err != nil || !ok || u != "http://127.0.0.1:41234/mcp" {
+			t.Fatalf("RemoteURL windsurf = (%q, %v, %v)", u, ok, err)
+		}
+	})
+
+	t.Run("json_dotted_opencode_v2", func(t *testing.T) {
+		t.Parallel()
+		spec, _ := Lookup("opencode")
+		path := filepath.Join(t.TempDir(), "opencode.json")
+		writeConfig(t, path, `{"mcp":{"servers":{"magpie-desktop":{"type":"remote","url":"http://127.0.0.1:41234/mcp","oauth":false}}}}`)
+		u, ok, err := RemoteURL(spec, path, "magpie-desktop")
+		if err != nil || !ok || u != "http://127.0.0.1:41234/mcp" {
+			t.Fatalf("RemoteURL opencode = (%q, %v, %v)", u, ok, err)
+		}
+	})
+
+	t.Run("toml_url", func(t *testing.T) {
+		t.Parallel()
+		spec, _ := Lookup("codex")
+		path := filepath.Join(t.TempDir(), "config.toml")
+		writeConfig(t, path, "[mcp_servers.magpie-desktop]\nurl = \"http://127.0.0.1:41234/mcp\"\nhttp_headers = { Authorization = \"Bearer t\" }\n")
+		u, ok, err := RemoteURL(spec, path, "magpie-desktop")
+		if err != nil || !ok || u != "http://127.0.0.1:41234/mcp" {
+			t.Fatalf("RemoteURL codex = (%q, %v, %v)", u, ok, err)
+		}
+	})
+
+	t.Run("missing_file", func(t *testing.T) {
+		t.Parallel()
+		spec, _ := Lookup("cursor")
+		u, ok, err := RemoteURL(spec, filepath.Join(t.TempDir(), "missing.json"), "magpie-desktop")
+		if err != nil || ok || u != "" {
+			t.Fatalf("RemoteURL missing = (%q, %v, %v), want (\"\", false, nil)", u, ok, err)
+		}
+	})
+
+	t.Run("entry_without_url", func(t *testing.T) {
+		t.Parallel()
+		spec, _ := Lookup("cursor")
+		path := filepath.Join(t.TempDir(), "mcp.json")
+		writeConfig(t, path, `{"mcpServers":{"magpie-desktop":{"command":"/opt/magpie","args":["serve"]}}}`)
+		u, ok, err := RemoteURL(spec, path, "magpie-desktop")
+		if err != nil || !ok || u != "" {
+			t.Fatalf("RemoteURL stdio = (%q, %v, %v), want (\"\", true, nil)", u, ok, err)
+		}
+	})
+
+	t.Run("toml_entry_without_url", func(t *testing.T) {
+		t.Parallel()
+		spec, _ := Lookup("codex")
+		path := filepath.Join(t.TempDir(), "config.toml")
+		writeConfig(t, path, "[mcp_servers.magpie-desktop]\ncommand = \"/opt/magpie\"\nargs = [\"serve\"]\n")
+		u, ok, err := RemoteURL(spec, path, "magpie-desktop")
+		if err != nil || !ok || u != "" {
+			t.Fatalf("RemoteURL toml stdio = (%q, %v, %v), want (\"\", true, nil)", u, ok, err)
+		}
+	})
+
+	t.Run("jsonc_propagates", func(t *testing.T) {
+		t.Parallel()
+		spec, _ := Lookup("zed")
+		path := filepath.Join(t.TempDir(), "settings.json")
+		writeConfig(t, path, "{\n  // comment\n  \"theme\": \"One Dark\"\n}\n")
+		_, _, err := RemoteURL(spec, path, "magpie-desktop")
+		if !errors.Is(err, ErrJSONC) {
+			t.Fatalf("RemoteURL jsonc err = %v, want ErrJSONC", err)
+		}
+	})
+
+	t.Run("non_object_entry_errors", func(t *testing.T) {
+		t.Parallel()
+		spec, _ := Lookup("cursor")
+		path := filepath.Join(t.TempDir(), "mcp.json")
+		writeConfig(t, path, `{"mcpServers":{"magpie-desktop":"not-an-object"}}`)
+		_, configured, err := RemoteURL(spec, path, "magpie-desktop")
+		if err == nil || !configured {
+			t.Fatalf("RemoteURL non-object = (_, %v, %v), want (_, true, err)", configured, err)
 		}
 	})
 }

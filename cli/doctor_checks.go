@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -347,7 +346,7 @@ func checkMCPClients(deps doctorDeps) doctorCheck {
 				skippedJSONC = append(skippedJSONC, t.Name)
 				continue
 			}
-			if configured && spec.Format == clients.FormatJSON && hasHTTPURL(t.Path, spec.RootKey, "magpie") {
+			if configured && hasRemoteURL(spec, t.Path, "magpie") {
 				okClients = append(okClients, t.Name+" (http)")
 				continue
 			}
@@ -442,19 +441,9 @@ func nodeHasAPIKey(n *yaml.Node) bool {
 	return false
 }
 
-func hasHTTPURL(path, rootKey, name string) bool {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return false
-	}
-	var cfg map[string]any
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return false
-	}
-	servers, _ := cfg[rootKey].(map[string]any)
-	entry, _ := servers[name].(map[string]any)
-	u, _ := entry["url"].(string)
-	return strings.TrimSpace(u) != ""
+func hasRemoteURL(spec clients.Spec, path, name string) bool {
+	u, configured, err := clients.RemoteURL(spec, path, name)
+	return err == nil && configured && strings.TrimSpace(u) != ""
 }
 
 func checkExecutable(cmd string) error {

@@ -176,8 +176,11 @@ func TestInit_DryRun_ClientFormats(t *testing.T) {
 		if err := json.Unmarshal([]byte(out), &got); err != nil {
 			t.Fatalf("parse opencode dry-run: %v\n%s", err, out)
 		}
-		if got["type"] != "local" || got["enabled"] != true {
-			t.Errorf("opencode dry-run = %#v, want type=local enabled=true", got)
+		if got["type"] != "local" {
+			t.Errorf("opencode dry-run = %#v, want type=local", got)
+		}
+		if _, hasEnabled := got["enabled"]; hasEnabled {
+			t.Errorf("opencode dry-run should not include deprecated enabled key: %#v", got)
 		}
 	})
 }
