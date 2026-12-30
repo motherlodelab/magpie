@@ -64,10 +64,11 @@ func TestQueue_CrashAndResumeDeliversOnceWithSameID(t *testing.T) {
 
 	// Phase 1: Enqueue write-ahead, then cancel Run between Enqueue and Send.
 	reached := make(chan struct{})
+	var reachedOnce sync.Once
 	runCtx, cancelRun := context.WithCancel(context.Background())
 	q1 := webhook.NewQueue(db, webhook.QueueOptions{
 		Resolve: func(endpoint string) (string, string, error) {
-			close(reached)
+			reachedOnce.Do(func() { close(reached) })
 			<-runCtx.Done()
 			return "", "", runCtx.Err()
 		},

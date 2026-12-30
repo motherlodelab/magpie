@@ -188,11 +188,7 @@ type crawlCLIOptions struct {
 // run row plus frontier counts. Unknown ids fail handler-locally with
 // exit 4 (no exitFor arm — status misses are command-specific usage).
 func runCrawlStatus(runID string) error {
-	cfg, err := resolveConfig()
-	if err != nil {
-		return err
-	}
-	db, err := openCmdDB(cfg)
+	_, db, err := openConfigDB()
 	if err != nil {
 		return err
 	}

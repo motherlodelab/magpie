@@ -2,7 +2,6 @@ package cli
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -143,7 +142,7 @@ func runRecipeInstall(cmd *cobra.Command, slug, registryURL, outPath string, for
 	}
 
 	if !dryRun {
-		if err := writeRecipeAtomic(dest, raw); err != nil {
+		if err := writeFileAtomic(dest, raw, ".recipe-*.tmp"); err != nil {
 			return fmt.Errorf("recipe install: write %s: %w", dest, err)
 		}
 	}
@@ -189,22 +188,4 @@ func validRecipeSlug(s string) bool {
 		}
 	}
 	return true
-}
-
-func writeRecipeAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, ".recipe-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer func() { _ = os.Remove(tmp) }() //nolint:errcheck // no-op after rename
-	_, werr := f.Write(data)
-	if err := errors.Join(werr, f.Chmod(0o600), f.Sync(), f.Close()); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
 }

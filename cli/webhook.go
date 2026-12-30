@@ -68,11 +68,7 @@ func runWebhookDeliveries(endpoint, status string, limit int, asJSON bool) error
 	if limit < 0 {
 		return fail(2, "webhook deliveries: --limit must be >= 0")
 	}
-	cfg, err := resolveConfig()
-	if err != nil {
-		return err
-	}
-	db, err := openCmdDB(cfg)
+	_, db, err := openConfigDB()
 	if err != nil {
 		return err
 	}
@@ -118,11 +114,7 @@ func newWebhookReplayCmd() *cobra.Command {
 }
 
 func runWebhookReplay(ctx context.Context, id string) error {
-	cfg, err := resolveConfig()
-	if err != nil {
-		return err
-	}
-	db, err := openCmdDB(cfg)
+	_, db, err := openConfigDB()
 	if err != nil {
 		return err
 	}
@@ -174,11 +166,7 @@ func runWebhookFlush(ctx context.Context, wait time.Duration) error {
 	if wait < 0 {
 		return fail(2, "webhook flush: --wait must be >= 0")
 	}
-	cfg, err := resolveConfig()
-	if err != nil {
-		return err
-	}
-	db, err := openCmdDB(cfg)
+	_, db, err := openConfigDB()
 	if err != nil {
 		return err
 	}

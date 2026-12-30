@@ -40,11 +40,7 @@ func runStats(o statsOptions) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := resolveConfig()
-	if err != nil {
-		return err
-	}
-	db, err := openCmdDB(cfg)
+	_, db, err := openConfigDB()
 	if err != nil {
 		return err
 	}

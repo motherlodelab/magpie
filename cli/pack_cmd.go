@@ -138,23 +138,12 @@ func runPackInstall(cmd *cobra.Command, target, registryURL, onConflict string, 
 		return fmt.Errorf("pack install: %w", err)
 	}
 
-	rows := make([]store.SelectorEntry, 0, len(pack.Entries))
-	for _, doc := range pack.Entries {
-		raw, merr := json.Marshal(doc)
-		if merr != nil {
-			return fmt.Errorf("pack install: marshal %s/%s: %w", doc.Domain, doc.SchemaHash, merr)
-		}
-		rows = append(rows, store.SelectorEntry{
-			Domain:        doc.Domain,
-			SchemaHash:    doc.SchemaHash,
-			FieldsJSON:    string(raw),
-			SamplesUsed:   doc.SamplesUsed,
-			EngineVersion: doc.EngineVersion,
-			SynthesizedAt: doc.SynthesizedAt,
-		})
+	rows, err := selectorRowsFromPack(pack.Entries, "pack install")
+	if err != nil {
+		return err
 	}
 
-	db, err := openCacheDB()
+	_, db, err := openConfigDB()
 	if err != nil {
 		return err
 	}

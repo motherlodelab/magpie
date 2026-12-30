@@ -3,9 +3,7 @@ package cli
 import (
 	"context"
 
-	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/scrape"
-	"github.com/motherlodelab/magpie/store"
 
 	"github.com/spf13/cobra"
 )
@@ -30,25 +28,15 @@ type brandOptions struct {
 }
 
 func runBrand(ctx context.Context, rawURL string, o brandOptions) error {
-	cfg, err := resolveConfig()
+	cfg, db, err := openConfigDB()
 	if err != nil {
 		return err
 	}
-	db, err := store.Open(cfg.CacheDB)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = db.Close() }() //nolint:errcheck // end of command; close error unactionable
+	defer closeDB(db)
 
 	// Markdown-only: scrape.Options{} carries no schema, so no key is ever
 	// asked for — the hint stays wired for uniformity, with no provider to name.
-	res, err := scrape.BrandPage(ctx, scrape.Deps{
-		DB: db,
-		ExtractorFor: func(p, key, m string, s *extract.Schema, runID string) (extract.Extractor, error) {
-			return newExtractor(p, key, m, s, db, runID, cfg.OllamaHost)
-		},
-		APIKeyFor: cfg.APIKey,
-	}, rawURL)
+	res, err := scrape.BrandPage(ctx, scrapeDeps(db, cfg), rawURL)
 	if err != nil {
 		return keyHint(err, "")
 	}

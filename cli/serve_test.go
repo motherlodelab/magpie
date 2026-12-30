@@ -15,12 +15,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/motherlodelab/magpie/api"
 	"github.com/motherlodelab/magpie/jobs"
 	magpiemcp "github.com/motherlodelab/magpie/mcp"
 	"github.com/motherlodelab/magpie/scrape"
 	"github.com/motherlodelab/magpie/store"
 )
+
+func newServeHTTPHandler(srv *mcp.Server, token string, allowOrigins []string) http.Handler {
+	return buildServeHTTPHandler(serveHTTPDeps{mcp: srv, token: token, origins: allowOrigins})
+}
 
 func TestValidateServeBind(t *testing.T) {
 	t.Parallel()
