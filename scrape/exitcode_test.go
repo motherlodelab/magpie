@@ -1,8 +1,10 @@
 package scrape
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net"
 	"testing"
 
 	"github.com/motherlodelab/magpie/clean"
@@ -52,6 +54,9 @@ func TestExitCode_Table(t *testing.T) {
 		{"heal too few wrapped", fmt.Errorf("cache heal: %w", ErrHealTooFew), 3},
 		{"vertical mismatch", fmt.Errorf("scrape: vertical reddit: %w", vertical.ErrURLMismatch), 2},
 		{"private address", fmt.Errorf("fetch: %w", fetch.ErrPrivateAddress), 2},
+		{"dns lookup via ValidateURL", fetch.ValidateURL(t.Context(), "https://missing.invalid/", func(context.Context, string) ([]net.IP, error) {
+			return nil, &net.DNSError{Err: "no such host", Name: "missing.invalid"}
+		}, fetch.SSRFOptions{}), 2},
 		{"proxy config", fmt.Errorf("fetch: proxy pool line 3: %w", fetch.ErrProxyConfig), 2},
 		{"bad scope", fmt.Errorf("crawl: %w", crawl.ErrBadScope), 2},
 		{"list shape", fmt.Errorf("crawl: %w", extract.ErrListShape), 2},

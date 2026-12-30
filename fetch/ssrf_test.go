@@ -165,6 +165,75 @@ func TestValidateURL_Table(t *testing.T) {
 	}
 }
 
+// TestValidateURL_DNSLookupVsPrivateIP verifies that DNS resolution failures
+// remain fail-closed (errors.Is ErrPrivateAddress) while emitting a clear DNS
+// message without "non-public address", wrapping ErrDNSLookup and the
+// underlying *net.DNSError.
+func TestValidateURL_DNSLookupVsPrivateIP(t *testing.T) {
+	lk := &fakeLookup{
+		hosts: map[string][]net.IP{
+			"rebind.example": {net.ParseIP("93.184.216.34"), net.ParseIP("10.9.9.9")},
+		},
+		errs: map[string]error{
+			"missing.invalid": &net.DNSError{Err: "no such host", Name: "missing.invalid"},
+		},
+	}
+
+	t.Run("dns error", func(t *testing.T) {
+		err := fetch.ValidateURL(t.Context(), "https://missing.invalid/", lk.lookup, fetch.SSRFOptions{})
+		if err == nil {
+			t.Fatal("ValidateURL(missing.invalid) = nil, want error")
+		}
+		if strings.Contains(err.Error(), "non-public address") {
+			t.Errorf("DNS error %q must not contain 'non-public address'", err.Error())
+		}
+		if !strings.Contains(err.Error(), "could not be resolved") {
+			t.Errorf("DNS error %q should explain host could not be resolved", err.Error())
+		}
+		if !errors.Is(err, fetch.ErrDNSLookup) {
+			t.Errorf("errors.Is(err, ErrDNSLookup) = false for %v", err)
+		}
+		if !errors.Is(err, fetch.ErrPrivateAddress) {
+			t.Errorf("errors.Is(err, ErrPrivateAddress) = false for %v", err)
+		}
+		var dnsErr *net.DNSError
+		if !errors.As(err, &dnsErr) || dnsErr.Name != "missing.invalid" {
+			t.Errorf("errors.As(err, *net.DNSError) failed for %v", err)
+		}
+	})
+
+	t.Run("empty dns addresses", func(t *testing.T) {
+		err := fetch.ValidateURL(t.Context(), "https://empty.invalid/", lk.lookup, fetch.SSRFOptions{})
+		if err == nil {
+			t.Fatal("ValidateURL(empty.invalid) = nil, want error")
+		}
+		if strings.Contains(err.Error(), "non-public address") {
+			t.Errorf("empty DNS error %q must not contain 'non-public address'", err.Error())
+		}
+		if !strings.Contains(err.Error(), "no IP addresses") {
+			t.Errorf("empty DNS error %q should mention no IP addresses", err.Error())
+		}
+		if !errors.Is(err, fetch.ErrDNSLookup) {
+			t.Errorf("errors.Is(err, ErrDNSLookup) = false for %v", err)
+		}
+		if !errors.Is(err, fetch.ErrPrivateAddress) {
+			t.Errorf("errors.Is(err, ErrPrivateAddress) = false for %v", err)
+		}
+	})
+
+	t.Run("private ip vacuity control", func(t *testing.T) {
+		for _, raw := range []string{"http://127.0.0.1/", "http://rebind.example/"} {
+			err := fetch.ValidateURL(t.Context(), raw, lk.lookup, fetch.SSRFOptions{})
+			if !errors.Is(err, fetch.ErrPrivateAddress) {
+				t.Errorf("ValidateURL(%q) = %v, want ErrPrivateAddress", raw, err)
+			}
+			if errors.Is(err, fetch.ErrDNSLookup) {
+				t.Errorf("ValidateURL(%q) = %v, must NOT match ErrDNSLookup", raw, err)
+			}
+		}
+	})
+}
+
 // TestSSRF_StrictFetcherPreDialRejects is the transport proof: the error
 // must arrive with the origin server seeing ZERO hits — rejection before
 // dial, not a refused connection after.
