@@ -351,6 +351,15 @@ func (d *DB) DeleteResearchRun(runID string) (int64, error) {
 	if _, err := exec(`DELETE FROM facts WHERE run_id=?`, runID); err != nil {
 		return 0, err
 	}
+	if _, err := exec(`DELETE FROM archive_embeddings WHERE aid IN (
+		SELECT aid FROM archive_docs WHERE kind='snapshot' AND source_key IN (
+			SELECT rs.url_hash || ':' || rs.checked_at FROM run_snapshots rs
+			WHERE rs.run_id=?
+			AND NOT EXISTS (SELECT 1 FROM facts f WHERE f.url_hash=rs.url_hash AND f.checked_at=rs.checked_at)
+		)
+	)`, runID); err != nil {
+		return 0, err
+	}
 	if _, err := exec(`DELETE FROM archive_docs WHERE kind='snapshot' AND source_key IN (
 		SELECT rs.url_hash || ':' || rs.checked_at FROM run_snapshots rs
 		WHERE rs.run_id=?
@@ -369,6 +378,7 @@ func (d *DB) DeleteResearchRun(runID string) (int64, error) {
 		return 0, fmt.Errorf("store: forget run: %w", err)
 	}
 	for _, q := range []string{
+		`DELETE FROM archive_embeddings WHERE aid IN (SELECT aid FROM archive_docs WHERE run_id=?)`,
 		`DELETE FROM archive_docs WHERE run_id=?`,
 		`DELETE FROM records WHERE run_id=?`,
 		`DELETE FROM run_snapshots WHERE run_id=?`,

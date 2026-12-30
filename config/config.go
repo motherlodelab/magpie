@@ -39,6 +39,9 @@ type Config struct {
 	ExporterCmd     string   `yaml:"exporter_cmd" json:"exporter_cmd"`
 	OllamaHost      string   `yaml:"ollama_host,omitempty" json:"ollama_host,omitempty"`
 	WASMTransforms  []string `yaml:"wasm_transforms,omitempty" json:"wasm_transforms,omitempty"`
+	EmbedProvider   string   `yaml:"embed_provider,omitempty" json:"embed_provider,omitempty"`
+	EmbedModel      string   `yaml:"embed_model,omitempty" json:"embed_model,omitempty"`
+	EmbedBaseURL    string   `yaml:"embed_base_url,omitempty" json:"embed_base_url,omitempty"`
 
 	// flag-provided API key (never persisted, never logged)
 	APIKeyFlag string `yaml:"-" json:"-"`
@@ -204,6 +207,9 @@ var settableKeys = []string{
 	"exporter_cmd",
 	"ollama_host",
 	"wasm_transforms",
+	"embed_provider",
+	"embed_model",
+	"embed_base_url",
 }
 
 // SettableKeys returns a copy of the allowlisted config.yaml keys accepted by Set.
@@ -311,6 +317,31 @@ func applyKey(c *Config, key, value string) error {
 			}
 		}
 		c.WASMTransforms = paths
+	case "embed_provider":
+		p := strings.ToLower(strings.TrimSpace(value))
+		switch p {
+		case "", "ollama", "openai", "openrouter":
+			c.EmbedProvider = p
+		default:
+			return fmt.Errorf("%w: embed_provider %q must be ollama|openai|openrouter", ErrInvalid, value)
+		}
+	case "embed_model":
+		c.EmbedModel = strings.TrimSpace(value)
+	case "embed_base_url":
+		v := strings.TrimSpace(value)
+		if v != "" {
+			u, err := url.Parse(v)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				return fmt.Errorf("%w: embed_base_url %q must be an http:// or https:// URL with a host", ErrInvalid, value)
+			}
+			if u.User != nil {
+				return fmt.Errorf("%w: embed_base_url must not include userinfo credentials", ErrInvalid)
+			}
+			if u.RawQuery != "" || u.Fragment != "" {
+				return fmt.Errorf("%w: embed_base_url %q must not include a query or fragment", ErrInvalid, value)
+			}
+		}
+		c.EmbedBaseURL = v
 	case "api_key":
 		return fmt.Errorf("%w: api_key cannot be stored in config.yaml; use `magpie config set-key <provider>` or env vars", ErrInvalid)
 	default:
@@ -420,6 +451,15 @@ func syncMappingFields(root *yaml.Node, before, after Config, forceKey string) {
 	}
 	if !slices.Equal(after.WASMTransforms, before.WASMTransforms) || forceKey == "wasm_transforms" {
 		setMappingSequence(root, "wasm_transforms", after.WASMTransforms)
+	}
+	if after.EmbedProvider != before.EmbedProvider || forceKey == "embed_provider" {
+		setMappingScalar(root, "embed_provider", "!!str", after.EmbedProvider)
+	}
+	if after.EmbedModel != before.EmbedModel || forceKey == "embed_model" {
+		setMappingScalar(root, "embed_model", "!!str", after.EmbedModel)
+	}
+	if after.EmbedBaseURL != before.EmbedBaseURL || forceKey == "embed_base_url" {
+		setMappingScalar(root, "embed_base_url", "!!str", after.EmbedBaseURL)
 	}
 }
 
@@ -557,6 +597,15 @@ func (c *Config) overlay(o Config) {
 	if len(o.WASMTransforms) > 0 {
 		c.WASMTransforms = slices.Clone(o.WASMTransforms)
 	}
+	if o.EmbedProvider != "" {
+		c.EmbedProvider = o.EmbedProvider
+	}
+	if o.EmbedModel != "" {
+		c.EmbedModel = o.EmbedModel
+	}
+	if o.EmbedBaseURL != "" {
+		c.EmbedBaseURL = o.EmbedBaseURL
+	}
 }
 
 func (c *Config) overlayEnv() {
@@ -592,6 +641,15 @@ func (c *Config) overlayEnv() {
 	}
 	if v := os.Getenv("MAGPIE_EXPORTER_CMD"); v != "" {
 		c.ExporterCmd = v
+	}
+	if v := os.Getenv("MAGPIE_EMBED_PROVIDER"); v != "" {
+		c.EmbedProvider = v
+	}
+	if v := os.Getenv("MAGPIE_EMBED_MODEL"); v != "" {
+		c.EmbedModel = v
+	}
+	if v := os.Getenv("MAGPIE_EMBED_BASE_URL"); v != "" {
+		c.EmbedBaseURL = v
 	}
 	if v := os.Getenv("MAGPIE_MAX_COST"); v != "" {
 		var f float64
@@ -751,6 +809,9 @@ func (c Config) Redacted() map[string]any {
 		"exporter_cmd":     c.ExporterCmd,
 		"ollama_host":      c.OllamaHost,
 		"wasm_transforms":  slices.Clone(c.WASMTransforms),
+		"embed_provider":   c.EmbedProvider,
+		"embed_model":      c.EmbedModel,
+		"embed_base_url":   c.EmbedBaseURL,
 		"api_key":          key,
 		"config_file":      c.filePath,
 	}

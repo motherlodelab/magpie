@@ -871,3 +871,64 @@ func TestWASMTransforms_ConfigRoundTrip(t *testing.T) {
 		t.Errorf("after clear WASMTransforms = %v, want empty", cfg.WASMTransforms)
 	}
 }
+
+func TestEmbedConfig_SetSaveEnvRoundTrip(t *testing.T) {
+	dir := isolatedXDG(t)
+	path := writeInitial(t, dir, "# embed comment\nextract_provider: anthropic\n")
+
+	// Default config must leave embed_provider unset (never auto-enable paid embeddings).
+	def, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load default: %v", err)
+	}
+	if def.EmbedProvider != "" || def.EmbedModel != "" || def.EmbedBaseURL != "" {
+		t.Fatalf("defaults = (%q, %q, %q), want all empty", def.EmbedProvider, def.EmbedModel, def.EmbedBaseURL)
+	}
+
+	// Set valid values and verify comment-preserving round-trip.
+	if err := config.Set(path, "embed_provider", "ollama"); err != nil {
+		t.Fatalf("Set embed_provider: %v", err)
+	}
+	if err := config.Set(path, "embed_model", "nomic-embed-text"); err != nil {
+		t.Fatalf("Set embed_model: %v", err)
+	}
+	if err := config.Set(path, "embed_base_url", "http://127.0.0.1:11434/v1"); err != nil {
+		t.Fatalf("Set embed_base_url: %v", err)
+	}
+	raw := mustRead(t, path)
+	if !strings.Contains(raw, "# embed comment") {
+		t.Errorf("Set lost comment:\n%s", raw)
+	}
+
+	loaded, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load after Set: %v", err)
+	}
+	if loaded.EmbedProvider != "ollama" || loaded.EmbedModel != "nomic-embed-text" || loaded.EmbedBaseURL != "http://127.0.0.1:11434/v1" {
+		t.Fatalf("loaded = (%q, %q, %q)", loaded.EmbedProvider, loaded.EmbedModel, loaded.EmbedBaseURL)
+	}
+	red := loaded.Redacted()
+	if red["embed_provider"] != "ollama" || red["embed_model"] != "nomic-embed-text" || red["embed_base_url"] != "http://127.0.0.1:11434/v1" {
+		t.Errorf("Redacted() embed fields = %v", red)
+	}
+
+	// Invalid provider and base_url rejected with ErrInvalid.
+	if err := config.Set(path, "embed_provider", "bogus"); !errors.Is(err, config.ErrInvalid) {
+		t.Errorf("Set bad embed_provider = %v, want ErrInvalid", err)
+	}
+	if err := config.Set(path, "embed_base_url", "ftp://bad.example/v1"); !errors.Is(err, config.ErrInvalid) {
+		t.Errorf("Set bad embed_base_url = %v, want ErrInvalid", err)
+	}
+
+	// Env vars override file values.
+	t.Setenv("MAGPIE_EMBED_PROVIDER", "openai")
+	t.Setenv("MAGPIE_EMBED_MODEL", "text-embedding-3-small")
+	t.Setenv("MAGPIE_EMBED_BASE_URL", "https://custom.example/v1")
+	envCfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load with env: %v", err)
+	}
+	if envCfg.EmbedProvider != "openai" || envCfg.EmbedModel != "text-embedding-3-small" || envCfg.EmbedBaseURL != "https://custom.example/v1" {
+		t.Fatalf("env overlay = (%q, %q, %q)", envCfg.EmbedProvider, envCfg.EmbedModel, envCfg.EmbedBaseURL)
+	}
+}

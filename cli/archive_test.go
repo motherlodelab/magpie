@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/motherlodelab/magpie/store"
+	"github.com/zalando/go-keyring"
 )
 
 func runArchiveCLI(t *testing.T, args ...string) (string, string, int, error) {
@@ -181,5 +185,154 @@ func TestDoctor_ArchiveIndexLine(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "archive index: 1 of 1 documents") {
 		t.Errorf("doctor output missing archive index line:\n%s", out.String())
+	}
+}
+
+func TestArchiveCmd_IndexAndHybridSearch(t *testing.T) {
+	keyring.MockInit()
+	dbPath := testEnv(t, "cache.db")
+	db, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.PutSnapshot("https://finance.test/q3", "h1", "# Q3 Update\n\nquarterly revenue dropped 12% across retail.", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.PutSnapshot("https://weather.test/today", "h2", "# Forecast\n\nweather forecast sunny skies.", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.PutSnapshot("https://bake.test/bread", "h3", "# Baking\n\nrecipe for sourdough bread.", true); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close() //nolint:errcheck // flush before CLI opens
+
+	var embedCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/embeddings" {
+			http.NotFound(w, r)
+			return
+		}
+		embedCalls.Add(1)
+		var req struct {
+			Model string   `json:"model"`
+			Input []string `json:"input"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		data := make([]map[string]any, len(req.Input))
+		for i, text := range req.Input {
+			low := strings.ToLower(text)
+			vec := []float32{0, 0, 1}
+			switch {
+			case strings.Contains(low, "revenue") || strings.Contains(low, "earnings"):
+				vec = []float32{1, 0, 0}
+			case strings.Contains(low, "weather") || strings.Contains(low, "sunny"):
+				vec = []float32{0, 1, 0}
+			}
+			data[i] = map[string]any{"index": i, "embedding": vec}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(map[string]any{"data": data}); err != nil {
+			t.Errorf("encode embed response: %v", err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	// 1. Index embeddings via `magpie archive index --json`.
+	stdout, _, code, err := runArchiveCLI(t, "archive", "index",
+		"--provider", "ollama",
+		"--model", "nomic-embed-text",
+		"--base-url", srv.URL,
+		"--json",
+	)
+	if err != nil || code != 0 {
+		t.Fatalf("archive index --json failed: code=%d err=%v out=%q", code, err, stdout)
+	}
+	var st store.EmbedIndexStats
+	if err := json.Unmarshal([]byte(stdout), &st); err != nil {
+		t.Fatalf("parse archive index json: %v (%q)", err, stdout)
+	}
+	if st.Indexed != 3 || st.Skipped != 0 || st.Pending != 0 || st.Model != "nomic-embed-text" {
+		t.Fatalf("index stats = %+v, want Indexed=3 Skipped=0 Pending=0", st)
+	}
+
+	// 2. Re-indexing unchanged docs makes 0 HTTP calls.
+	callsBefore := embedCalls.Load()
+	reidxOut, _, code, err := runArchiveCLI(t, "archive", "index",
+		"--provider", "ollama",
+		"--model", "nomic-embed-text",
+		"--base-url", srv.URL,
+		"--json",
+	)
+	if err != nil || code != 0 {
+		t.Fatalf("re-index failed: code=%d err=%v out=%q", code, err, reidxOut)
+	}
+	var st2 store.EmbedIndexStats
+	if err := json.Unmarshal([]byte(reidxOut), &st2); err != nil {
+		t.Fatalf("parse re-index json: %v (%q)", err, reidxOut)
+	}
+	if st2.Indexed != 0 || st2.Skipped != 3 {
+		t.Errorf("re-index stats = %+v, want Indexed=0 Skipped=3", st2)
+	}
+	if embedCalls.Load() != callsBefore {
+		t.Errorf("re-index made %d HTTP calls, want 0", embedCalls.Load()-callsBefore)
+	}
+
+	// 3. Configure embed env for search.
+	t.Setenv("MAGPIE_EMBED_PROVIDER", "ollama")
+	t.Setenv("MAGPIE_EMBED_MODEL", "nomic-embed-text")
+	t.Setenv("MAGPIE_EMBED_BASE_URL", srv.URL)
+
+	// Default FTS5 returns 0 hits for paraphrase "earnings fell".
+	stdout, _, code, err = runArchiveCLI(t, "archive", "search", "earnings fell", "--json")
+	if err != nil || code != 0 {
+		t.Fatalf("fts search failed: code=%d err=%v", code, err)
+	}
+	if strings.TrimSpace(stdout) != "" {
+		t.Fatalf("default FTS5 paraphrase output = %q, want empty", stdout)
+	}
+
+	// Hybrid search ranks finance.test/q3 #1 with similarity > 0.8 and score > 0.
+	stdout, _, code, err = runArchiveCLI(t, "archive", "search", "earnings fell", "--hybrid", "--json")
+	if err != nil || code != 0 {
+		t.Fatalf("hybrid search failed: code=%d err=%v out=%q", code, err, stdout)
+	}
+	lines := strings.Split(strings.TrimSpace(stdout), "\n")
+	if len(lines) == 0 || lines[0] == "" {
+		t.Fatalf("hybrid search returned 0 lines")
+	}
+	var top map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &top); err != nil {
+		t.Fatalf("parse hybrid hit: %v", err)
+	}
+	if top["url"] != "https://finance.test/q3" {
+		t.Errorf("hybrid top url = %v, want https://finance.test/q3", top["url"])
+	}
+	if sim, _ := top["similarity"].(float64); sim <= 0.8 {
+		t.Errorf("hybrid top similarity = %v, want > 0.8", sim)
+	}
+	if score, _ := top["score"].(float64); score <= 0 {
+		t.Errorf("hybrid top score = %v, want > 0", score)
+	}
+
+	// Semantic search also ranks finance.test/q3 #1.
+	stdout, _, code, err = runArchiveCLI(t, "archive", "search", "earnings fell", "--semantic", "--json")
+	if err != nil || code != 0 {
+		t.Fatalf("semantic search failed: code=%d err=%v", code, err)
+	}
+	var semTop map[string]any
+	if err := json.Unmarshal([]byte(strings.Split(strings.TrimSpace(stdout), "\n")[0]), &semTop); err != nil {
+		t.Fatalf("parse semantic hit: %v", err)
+	}
+	if semTop["url"] != "https://finance.test/q3" {
+		t.Errorf("semantic top url = %v, want https://finance.test/q3", semTop["url"])
+	}
+
+	// Mutually exclusive --hybrid + --semantic exits 2.
+	_, _, code, err = runArchiveCLI(t, "archive", "search", "earnings fell", "--hybrid", "--semantic")
+	if err == nil || code != 2 {
+		t.Errorf("--hybrid + --semantic: code=%d err=%v, want exit 2", code, err)
 	}
 }

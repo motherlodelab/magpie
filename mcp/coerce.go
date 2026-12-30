@@ -496,11 +496,12 @@ func (in *ArchiveSearchIn) UnmarshalJSON(data []byte) error {
 		Kind  string          `json:"kind"`
 		RunID string          `json:"run_id"`
 		Limit json.RawMessage `json:"limit"`
+		Mode  string          `json:"mode"`
 	}
 	if err := json.Unmarshal(data, &sh); err != nil {
 		return err
 	}
-	in.Q, in.Kind, in.RunID = sh.Q, sh.Kind, sh.RunID
+	in.Q, in.Kind, in.RunID, in.Mode = sh.Q, sh.Kind, sh.RunID, sh.Mode
 	return decodeFlexField("limit", sh.Limit, &in.Limit)
 }
 
