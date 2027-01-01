@@ -27,7 +27,7 @@ type ScrapeIn struct {
 	Schema          FlexMap    `json:"schema,omitempty" jsonschema:"JSON Schema object; omit for cleaned markdown only"`
 	Render          string     `json:"render,omitempty" jsonschema:"auto, static, or browser"`
 	UseCache        *FlexBool  `json:"use_cache,omitempty" jsonschema:"apply cached selectors when available"`
-	PageFormat      string     `json:"page_format,omitempty" jsonschema:"page output format: markdown, llm, text, json, html, raw, screenshot, or tables"`
+	PageFormat      string     `json:"page_format,omitempty" jsonschema:"page output format: markdown, llm, text, json, html, raw, screenshot, tables, links, or highlights"`
 	Include         StringList `json:"include,omitempty" jsonschema:"CSS selectors: scrape only matching subtrees"`
 	Exclude         StringList `json:"exclude,omitempty" jsonschema:"CSS selectors: drop matching nodes"`
 	OnlyMainContent *FlexBool  `json:"only_main_content,omitempty" jsonschema:"main-content only"`
@@ -114,6 +114,7 @@ func handleScrape(d Deps) func(context.Context, *sdk.CallToolRequest, ScrapeIn) 
 			SuggestAPI: suggest, BlockAssets: flexBool(in.BlockAssets, false),
 		})
 		if err != nil {
+			tagMCPRun(d.DB, res.RunID)
 			werr := fmt.Errorf("mcp: scrape_url: %w", err)
 			// Run ranks the drain before the quality gate; an agent is
 			// owed those endpoints exactly when the gate stops the page.
@@ -123,6 +124,7 @@ func handleScrape(d Deps) func(context.Context, *sdk.CallToolRequest, ScrapeIn) 
 			}
 			return nil, ScrapeOut{}, werr
 		}
+		tagMCPRun(d.DB, res.RunID)
 		out := ScrapeOut{URL: res.URL, FinalURL: res.FinalURL, Title: res.Title, FromCache: res.FromCache,
 			Tables: res.Cleaned.Tables,
 			XHR:    res.XHR, SuggestedAPI: res.SuggestedEndpoints, Records: res.Records, Pages: res.Pages}
@@ -130,6 +132,14 @@ func handleScrape(d Deps) func(context.Context, *sdk.CallToolRequest, ScrapeIn) 
 			out.Markdown = res.Markdown
 			if in.PageFormat != "" {
 				out.Content = res.Rendered
+			}
+			if res.Usage.PromptTokens > 0 || res.Usage.CompletionTokens > 0 {
+				out.Usage = map[string]any{
+					"provider": res.Provider, "model": res.Model,
+					"prompt_tokens":     res.Usage.PromptTokens,
+					"completion_tokens": res.Usage.CompletionTokens,
+					"usd_estimate":      res.Usage.USDEstimate,
+				}
 			}
 		} else {
 			out.Extracted = res.Record
@@ -245,6 +255,7 @@ func handleExtract(d Deps) func(context.Context, *sdk.CallToolRequest, ExtractIn
 		if err := d.DB.BeginRun(runID, "mcp-extract"); err != nil {
 			return nil, ExtractOut{}, fmt.Errorf("mcp: extract_structured: %w", err)
 		}
+		tagMCPRun(d.DB, runID)
 		finish := func(ok int, status string) {
 			if err := d.DB.FinishRun(runID, ok, 0, status); err != nil {
 				fmt.Fprintf(os.Stderr, "warning: finish run: %v\n", err)
@@ -324,4 +335,11 @@ func handleSelectors(d Deps) func(context.Context, *sdk.CallToolRequest, Selecto
 		}
 		return nil, out, nil
 	}
+}
+
+func tagMCPRun(db *store.DB, runID string) {
+	if db == nil || runID == "" {
+		return
+	}
+	_ = db.SetRunSource(runID, "mcp")
 }

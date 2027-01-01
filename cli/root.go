@@ -185,10 +185,17 @@ func fail(code int, format string, args ...any) error {
 	return &cmdError{code: code, msg: fmt.Sprintf(format, args...)}
 }
 
-// tagRunProject tags a run_history row with the root --project flag when set.
-// Warn-only: the run already executed, so tagging failure never drops output.
+// tagRunProject tags a run_history row as a CLI run ("cli") and attaches the
+// root --project flag when set. Warn-only: the run already executed, so
+// tagging failure never drops output.
 func tagRunProject(db *store.DB, runID string) {
-	if projectID == "" || runID == "" || db == nil {
+	if runID == "" || db == nil {
+		return
+	}
+	if err := db.SetRunSource(runID, "cli"); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: tag run source: %v\n", err)
+	}
+	if projectID == "" {
 		return
 	}
 	if err := db.SetRunProject(runID, projectID); err != nil {

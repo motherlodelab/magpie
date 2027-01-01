@@ -181,9 +181,9 @@ func ValidateOptions(o Options) error {
 		return &OptionsError{fmt.Sprintf("scrape: render %q must be auto|static|browser", render)}
 	}
 	switch o.PageFormat {
-	case "", "markdown", "llm", "text", "json", "html", "raw", "screenshot", "tables":
+	case "", "markdown", "llm", "text", "json", "html", "raw", "screenshot", "tables", "links", "highlights":
 	default:
-		return &OptionsError{fmt.Sprintf("scrape: page format %q must be markdown|llm|text|json|html|raw|screenshot|tables", o.PageFormat)}
+		return &OptionsError{fmt.Sprintf("scrape: page format %q must be markdown|llm|text|json|html|raw|screenshot|tables|links|highlights", o.PageFormat)}
 	}
 	if o.PageFormat == "screenshot" && render == "static" {
 		return &OptionsError{"scrape: page format \"screenshot\" requires browser rendering (render auto|browser, not static)"}

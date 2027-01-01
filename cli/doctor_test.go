@@ -595,3 +595,33 @@ func TestDoctor_OllamaReportsEffectiveURL(t *testing.T) {
 		})
 	}
 }
+
+func TestDoctor_CacheDBWarn(t *testing.T) {
+	t.Setenv("MAGPIE_ANTHROPIC_API_KEY", "")
+	t.Setenv("MAGPIE_API_KEY", "")
+
+	var outOK bytes.Buffer
+	depsOK, _ := newHealthyDoctorDeps(t, &outOK)
+	depsOK.dbSizeBytes = func(*store.DB) (int64, error) { return store.CacheDBWarnBytes - 1, nil }
+	if err := runDoctor(depsOK, true); err != nil {
+		t.Fatalf("runDoctor ok: %v", err)
+	}
+	cOK := findCheck(t, decodeDoctorChecks(t, outOK.String()), "cache_db")
+	if cOK.Status != "ok" {
+		t.Errorf("below threshold status = %q, want ok (check=%+v)", cOK.Status, cOK)
+	}
+
+	var outWarn bytes.Buffer
+	depsWarn, _ := newHealthyDoctorDeps(t, &outWarn)
+	depsWarn.dbSizeBytes = func(*store.DB) (int64, error) { return store.CacheDBWarnBytes + (10 << 20), nil }
+	if err := runDoctor(depsWarn, true); err != nil {
+		t.Fatalf("runDoctor warn: %v", err)
+	}
+	cWarn := findCheck(t, decodeDoctorChecks(t, outWarn.String()), "cache_db")
+	if cWarn.Status != "warn" {
+		t.Errorf("above threshold status = %q, want warn (check=%+v)", cWarn.Status, cWarn)
+	}
+	if !strings.Contains(cWarn.Detail, "266.0 MiB") || !strings.Contains(cWarn.Fix, "A28-T06") {
+		t.Errorf("warn check = %+v, want size and A28-T06 mention", cWarn)
+	}
+}

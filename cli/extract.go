@@ -138,6 +138,7 @@ func runExtract(ctx context.Context, o extractOptions) error {
 	if err := db.BeginRun(runID, "extract"); err != nil {
 		return err
 	}
+	tagRunProject(db, runID)
 	finish := func(ok, er int, status string) {
 		if ferr := db.FinishRun(runID, ok, er, status); ferr != nil {
 			fmt.Fprintf(os.Stderr, "warning: finish run: %v\n", ferr)

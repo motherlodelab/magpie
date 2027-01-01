@@ -267,6 +267,8 @@ var (
 		{"cache_misses", "INTEGER NOT NULL DEFAULT 0"},
 		{"cache_heals", "INTEGER NOT NULL DEFAULT 0"},
 		{"challenges", "INTEGER NOT NULL DEFAULT 0"},
+		// Invocation source attribution (F-65): "" | "app" | "cli" | "mcp" | "job".
+		{"source", "TEXT NOT NULL DEFAULT ''"},
 	}
 	matrixColumn = []colDef{{"matrix", "TEXT NOT NULL DEFAULT ''"}}
 	sourceColumn = []colDef{{"source", "TEXT NOT NULL DEFAULT ''"}}

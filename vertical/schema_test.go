@@ -168,6 +168,64 @@ var schemaCases = map[string][]schemaCase{
 	"fec": {
 		{"openfec candidate", "fec://P80001571", map[string]string{"api.open.fec.gov/v1/candidate/P80001571/": "fec_candidate.json"}, nil},
 	},
+	"sec_filing": {
+		{"edgar submissions", "https://data.sec.gov/submissions/CIK0000320193.json", nil, map[string]string{
+			"data.sec.gov/submissions/CIK0000320193.json": `{"cik":"0000320193","name":"Apple Inc.","entityType":"operating","sic":"3571","sicDescription":"Electronic Computers","fiscalYearEnd":"0925","tickers":["AAPL"],"exchanges":["Nasdaq"],"filings":{"recent":{"form":["10-K"],"filingDate":["2026-11-01"],"reportDate":["2026-09-25"],"accessionNumber":["0000320193-26-000106"],"primaryDocument":["aapl-20260925.htm"]}}}`,
+		}},
+	},
+	"sec_financials": {
+		{"edgar companyfacts", "https://data.sec.gov/api/xbrl/companyfacts/CIK0000320193.json", nil, map[string]string{
+			"data.sec.gov/api/xbrl/companyfacts/CIK0000320193.json": `{"cik":320193,"entityName":"Apple Inc.","facts":{"us-gaap":{"Revenues":{"label":"Revenues","units":{"USD":[{"val":391035000000,"end":"2026-09-25","filed":"2026-11-01","form":"10-K","fy":2026,"fp":"FY"}]}},"NetIncomeLoss":{"label":"Net Income","units":{"USD":[{"val":93736000000,"end":"2026-09-25","filed":"2026-11-01","form":"10-K","fy":2026,"fp":"FY"}]}}}}}`,
+		}},
+	},
+	"real_estate": {
+		{"single family json-ld", "https://agency.example/listings/123-oak", nil, map[string]string{
+			"agency.example": `<html><head><script type="application/ld+json">{"@context":"https://schema.org","@type":"SingleFamilyResidence","name":"123 Oak St","description":"Bright 3BR home","numberOfBedrooms":3,"numberOfBathroomsTotal":2,"floorSize":{"@type":"QuantitativeValue","value":1850,"unitCode":"FTK"},"offers":{"@type":"Offer","price":750000,"priceCurrency":"USD"},"address":{"@type":"PostalAddress","streetAddress":"123 Oak St","addressLocality":"Austin","addressRegion":"TX","postalCode":"78701","addressCountry":"US"},"geo":{"@type":"GeoCoordinates","latitude":30.2672,"longitude":-97.7431},"image":["https://agency.example/1.jpg"]}</script></head><body>ok</body></html>`,
+		}},
+	},
+	"accommodation": {
+		{"hotel json-ld", "https://hotel.example/grand", nil, map[string]string{
+			"hotel.example": `<html><head><script type="application/ld+json">{"@context":"https://schema.org","@type":"Hotel","name":"Grand Harbor Hotel","description":"Waterfront hotel","priceRange":"$$$","starRating":{"@type":"Rating","ratingValue":4.5},"aggregateRating":{"@type":"AggregateRating","ratingValue":4.7,"reviewCount":412},"checkinTime":"15:00","checkoutTime":"11:00","telephone":"+1-555-0100","amenityFeature":[{"@type":"LocationFeatureSpecification","name":"Pool"},{"@type":"LocationFeatureSpecification","name":"WiFi"}],"address":{"@type":"PostalAddress","streetAddress":"1 Harbor Way","addressLocality":"Seattle","addressRegion":"WA","addressCountry":"US"},"geo":{"@type":"GeoCoordinates","latitude":47.6062,"longitude":-122.3321},"image":"https://hotel.example/lobby.jpg"}</script></head><body>ok</body></html>`,
+		}},
+	},
+	"reviews_jsonld": {
+		{"product reviews json-ld", "https://shop.example/kettle", nil, map[string]string{
+			"shop.example": `<html><head><script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","name":"Steel Kettle","aggregateRating":{"@type":"AggregateRating","ratingValue":4.8,"ratingCount":120,"reviewCount":45,"bestRating":5,"worstRating":1},"review":[{"@type":"Review","author":{"@type":"Person","name":"Ada"},"reviewRating":{"@type":"Rating","ratingValue":5},"datePublished":"2026-10-01","headline":"Fast boil","reviewBody":"Boils in two minutes."}]}</script></head><body>ok</body></html>`,
+		}},
+	},
+	"osm": {
+		{"overpass gyms", "osm://leisure=fitness_centre?bbox=37.77,-122.43,37.79,-122.40", nil, map[string]string{
+			"overpass-api.de/api/interpreter": `{"elements":[{"type":"node","id":392204795,"lat":37.7898,"lon":-122.4023,"tags":{"name":"Civic Gym","leisure":"fitness_centre","phone":"+1-415-555-0199","website":"https://civicgym.example","addr:housenumber":"100","addr:street":"Market St","addr:city":"San Francisco","opening_hours":"Mo-Su 06:00-22:00"}}]}`,
+		}},
+	},
+	"nominatim_geocode": {
+		{"forward geocode", "nominatim://Mountain+View", nil, map[string]string{
+			"nominatim.openstreetmap.org/search": `[{"place_id":322835547,"osm_type":"way","osm_id":23733659,"name":"Google Building 41","display_name":"Google Building 41, Mountain View, CA","category":"building","type":"commercial","lat":"37.4224858","lon":"-122.0855846","address":{"city":"Mountain View","state":"California","country":"United States"}}]`,
+		}},
+	},
+	"census_demographics": {
+		{"acs5 county", "census://acs5/2023?for=county:075&in=state:06", nil, map[string]string{
+			"api.census.gov/data/2023/acs/acs5": `[["NAME","B01003_001E","B19013_001E","B1002_001E","state","county"],["San Francisco County, California","851036","136689","39.8","06","075"]]`,
+		}},
+	},
+	"email_harvest": {
+		{"contact page", "https://acme.example/contact", nil, map[string]string{
+			"acme.example/contact": `<html><head><script type="application/ld+json">{"@type":"Organization","email":"hello@acme.example"}</script></head><body><a href="mailto:jane.doe@acme.example">Jane</a><p>Or john.smith@acme.example</p></body></html>`,
+		}},
+	},
+	"email_verify_lite": {
+		{"mx valid address", "email://alice@example.com", nil, nil},
+	},
+	"tech_stack": {
+		{"nextjs + stripe", "https://app.example/", nil, map[string]string{
+			"app.example": `<html><head><meta name="generator" content="Astro v4"><script src="https://js.stripe.com/v3/"></script><script src="/_next/static/chunk.js"></script></head><body>ok</body></html>`,
+		}},
+	},
+	"keyword_suggest": {
+		{"google suggest", "suggest://web+scraping", nil, map[string]string{
+			"suggestqueries.google.com/complete/search": `["web scraping",["web scraping python","web scraping tools","web scraping go"],[]]`,
+		}},
+	},
 }
 
 // registeredNames returns vertical.List() names in registry order.
@@ -177,8 +235,8 @@ func registeredNames(t *testing.T) []string {
 	for _, info := range vertical.List() {
 		names = append(names, info.Name)
 	}
-	if len(names) != 33 {
-		t.Fatalf("vertical.List() = %d extractors (%v), want the 33 this contract was written against", len(names), names)
+	if len(names) != 45 {
+		t.Fatalf("vertical.List() = %d extractors (%v), want the 45 this contract was written against", len(names), names)
 	}
 	return names
 }
@@ -237,9 +295,10 @@ func TestVerticalSchema_Contract(t *testing.T) {
 				t.Fatalf("Schema(%q) does not compile: %v\n%s", name, err, raw)
 			}
 			ex, _ := vertical.Lookup(name)
-			if name == "dns" {
+			if name == "dns" || name == "email_verify_lite" {
 				vertical.SetDNSLookupForTest(t, fakeDNS{
 					ips: map[string][]net.IPAddr{"example.com": {{IP: net.ParseIP("93.184.216.34")}}},
+					mx:  map[string][]*net.MX{"example.com": {{Host: "mx1.example.com.", Pref: 10}}},
 					txt: map[string][]string{"example.com": {"v=spf1 ~all"}},
 				})
 			}
@@ -248,6 +307,9 @@ func TestVerticalSchema_Contract(t *testing.T) {
 			}
 			if name == "fec" {
 				t.Setenv("MAGPIE_FEC_API_KEY", "test-key")
+			}
+			if name == "census_demographics" {
+				t.Setenv("MAGPIE_CENSUS_API_KEY", "test-census-key")
 			}
 			for _, tc := range cases {
 				rec := runSchemaCase(t, ex, tc)

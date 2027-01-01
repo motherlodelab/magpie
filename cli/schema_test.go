@@ -38,8 +38,8 @@ func verticalNameList() []string {
 func TestSchema_VerticalPrintsGolden(t *testing.T) {
 	libraryDir(t)
 	names := verticalNameList()
-	if len(names) != 33 {
-		t.Fatalf("vertical.List() = %d, want 33", len(names))
+	if len(names) != 45 {
+		t.Fatalf("vertical.List() = %d, want 45", len(names))
 	}
 	for _, name := range names {
 		stdout, _, err := runSchemaCmd(t, name)

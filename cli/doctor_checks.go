@@ -170,6 +170,16 @@ func checkCacheDB(deps doctorDeps, cfg config.Config) doctorCheck {
 	if st, serr := db.ArchiveStats(); serr == nil {
 		archiveNote = fmt.Sprintf("; archive index: %d of %d documents", st.Indexed, st.Indexed+st.Pending)
 	}
+	if deps.dbSizeBytes != nil {
+		if size, serr := deps.dbSizeBytes(db); serr == nil && size >= store.CacheDBWarnBytes {
+			return doctorCheck{
+				Name:   "cache_db",
+				Status: "warn",
+				Detail: fmt.Sprintf("%s (%s — above 256 MiB%s)", dbPath, fmtDoctorBytes(size), archiveNote),
+				Fix:    "cache.db exceeds 256 MiB; keep-N snapshot retention pruning (A28-T06) is recommended",
+			}
+		}
+	}
 	detail := fmt.Sprintf("%s (ok%s)", dbPath, archiveNote)
 	legacy := deps.legacyDBPath()
 	dataDB := deps.dataDBPath()
@@ -180,6 +190,24 @@ func checkCacheDB(deps doctorDeps, cfg config.Config) doctorCheck {
 		Name:   "cache_db",
 		Status: "ok",
 		Detail: detail,
+	}
+}
+
+func fmtDoctorBytes(n int64) string {
+	const (
+		kib = 1 << 10
+		mib = 1 << 20
+		gib = 1 << 30
+	)
+	switch {
+	case n >= gib:
+		return fmt.Sprintf("%.1f GiB", float64(n)/float64(gib))
+	case n >= mib:
+		return fmt.Sprintf("%.1f MiB", float64(n)/float64(mib))
+	case n >= kib:
+		return fmt.Sprintf("%.1f KiB", float64(n)/float64(kib))
+	default:
+		return fmt.Sprintf("%d B", n)
 	}
 }
 

@@ -105,6 +105,7 @@ func handleBatch(d Deps) func(context.Context, *sdk.CallToolRequest, BatchIn) (*
 		}
 		out := BatchOut{Results: make([]BatchItemOut, 0, len(items))}
 		for _, it := range items {
+			tagMCPRun(d.DB, it.RunID)
 			out.Results = append(out.Results, BatchItemOut{
 				URL: it.URL, OK: it.OK, Title: it.Title, Markdown: it.Markdown, Error: it.Error,
 				Extracted: it.Extracted, Records: it.Records,
@@ -175,6 +176,7 @@ func handleSummarize(d Deps) func(context.Context, *sdk.CallToolRequest, Summari
 		if err != nil {
 			return nil, SummarizeOut{}, fmt.Errorf("mcp: summarize: %w", err)
 		}
+		tagMCPRun(d.DB, res.RunID)
 		return nil, SummarizeOut{URL: res.URL, Title: res.Title, Summary: res.Summary, Usage: extract.UsageMap(res.Provider, res.Model, res.Usage)}, nil
 	}
 }
@@ -198,8 +200,10 @@ func handleDiff(d Deps) func(context.Context, *sdk.CallToolRequest, DiffIn) (*sd
 	return func(ctx context.Context, _ *sdk.CallToolRequest, in DiffIn) (*sdk.CallToolResult, DiffOut, error) {
 		res, err := scrape.Run(ctx, d.ScrapeDeps, in.URL, scrape.Options{})
 		if err != nil {
+			tagMCPRun(d.DB, res.RunID)
 			return nil, DiffOut{}, fmt.Errorf("mcp: diff: %w", err)
 		}
+		tagMCPRun(d.DB, res.RunID)
 		diff, err := scrape.DiffWords(in.PreviousSnapshot, res.Markdown)
 		if err != nil {
 			return nil, DiffOut{}, fmt.Errorf("mcp: diff: %w", err)
@@ -296,8 +300,10 @@ func handleVertical(d Deps) func(context.Context, *sdk.CallToolRequest, Vertical
 		// fail pre-I/O, mismatches return ErrURLMismatch wording.
 		res, err := scrape.Run(ctx, d.ScrapeDeps, in.URL, scrape.Options{Vertical: in.Vertical})
 		if err != nil {
+			tagMCPRun(d.DB, res.RunID)
 			return nil, VerticalScrapeOut{}, fmt.Errorf("mcp: vertical_scrape: %w", err)
 		}
+		tagMCPRun(d.DB, res.RunID)
 		return nil, VerticalScrapeOut{URL: res.URL, Vertical: res.Vertical, Record: res.Record}, nil
 	}
 }
@@ -369,6 +375,7 @@ func extractPrompt(ctx context.Context, d Deps, in ExtractIn) (*sdk.CallToolResu
 	if err := d.DB.BeginRun(runID, "mcp-extract"); err != nil {
 		return nil, ExtractOut{}, fmt.Errorf("mcp: extract_structured: %w", err)
 	}
+	tagMCPRun(d.DB, runID)
 	finish := func(ok int, status string) {
 		if err := d.DB.FinishRun(runID, ok, 0, status); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: finish run: %v\n", err)

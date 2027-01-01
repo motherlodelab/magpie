@@ -9,10 +9,13 @@
 package mcp
 
 import (
+	"context"
+
 	"github.com/motherlodelab/magpie/embed"
 	"github.com/motherlodelab/magpie/jobs"
 	"github.com/motherlodelab/magpie/scrape"
 	"github.com/motherlodelab/magpie/store"
+	"github.com/motherlodelab/magpie/vertical"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -56,5 +59,26 @@ func NewServer(d Deps) *sdk.Server {
 	sdk.AddTool(server, widenedTool[ProbeIn]("probe_url", "Pre-flight a URL before scrape_url: quality, bot-challenge vendor, JS score, data islands, matching verticals, robots.txt, sitemap, cached selectors + the recommended scrape strategy and command (zero LLM, zero browser)"), handleProbe(d))
 	sdk.AddTool(server, widenedTool[VerticalSchemaIn]("get_vertical_schema", "JSON Schema (draft 2020-12) of a vertical's record (zero LLM)"), handleVerticalSchema(d))
 	sdk.AddTool(server, widenedTool[ArchiveSearchIn]("archive_search", "Full-text search stored snapshots, crawl records, and research reports in the local SQLite FTS5 archive (offline, zero LLM)"), handleArchiveSearch(d))
+	server.AddResource(&sdk.Resource{
+		URI:         "magpie://catalog/verticals",
+		Name:        "verticals-catalog",
+		Title:       "Magpie Vertical Extractors Catalog",
+		Description: "Agent-readable Markdown catalog of all built-in zero-LLM vertical extractors, URL patterns, and schema fields.",
+		MIMEType:    "text/markdown",
+	}, handleVerticalsCatalog)
 	return server
+}
+
+func handleVerticalsCatalog(_ context.Context, req *sdk.ReadResourceRequest) (*sdk.ReadResourceResult, error) {
+	uri := "magpie://catalog/verticals"
+	if req != nil && req.Params != nil && req.Params.URI != "" {
+		uri = req.Params.URI
+	}
+	return &sdk.ReadResourceResult{
+		Contents: []*sdk.ResourceContents{{
+			URI:      uri,
+			MIMEType: "text/markdown",
+			Text:     vertical.CatalogMarkdown(),
+		}},
+	}, nil
 }

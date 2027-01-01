@@ -278,4 +278,104 @@ var schemas = map[string]map[string]any{
 		"cash_on_hand":        tNumber(),
 		"source_url":          tString(),
 	}),
+	"sec_filing": verticalSchema("SEC filing", map[string]any{
+		"cik": tString(), "name": tString(), "entity_type": tString(),
+		"sic": tString(), "sic_description": tString(), "fiscal_year_end": tString(),
+		"tickers": tStrings(), "exchanges": tStrings(),
+		"filings": tArrayOf(tObject(map[string]any{
+			"form": tString(), "filing_date": tString(), "report_date": tString(),
+			"accession_number": tString(), "primary_document": tString(), "document_url": tString(),
+		}, "form")),
+		"source_url": tString(),
+	}),
+	"sec_financials": verticalSchema("SEC financials", map[string]any{
+		"cik": tString(), "entity_name": tString(),
+		"metrics": tArrayOf(tObject(map[string]any{
+			"metric": tString(), "concept": tString(), "label": tString(),
+			"unit": tString(), "value": tNumber(), "end": tString(),
+			"filed": tString(), "form": tString(), "fy": tNumber(), "fp": tString(),
+		}, "metric", "concept", "unit", "value")),
+		"source_url": tString(),
+	}),
+	"real_estate": verticalSchema("Real estate", map[string]any{
+		"url": tString(), "name": tString(), "description": tString(),
+		"property_type": tString(), "price": money,
+		"bedrooms": tNumber(), "bathrooms": tNumber(),
+		"floor_size": tObject(map[string]any{"value": tNumber(), "unit": tString()}, "value"),
+		"address":    flatAddressSchema,
+		"geo":        tObject(map[string]any{"lat": tNumber(), "lng": tNumber()}, "lat", "lng"),
+		"images":     tStrings(),
+	}),
+	"accommodation": verticalSchema("Accommodation", map[string]any{
+		"url": tString(), "name": tString(), "description": tString(),
+		"accommodation_type": tString(), "price_range": tString(),
+		"star_rating":  tNumber(),
+		"rating":       tObject(map[string]any{"value": tNumber(), "count": tNumber()}),
+		"checkin_time": tString(), "checkout_time": tString(),
+		"telephone": tString(), "amenities": tStrings(),
+		"address": flatAddressSchema,
+		"geo":     tObject(map[string]any{"lat": tNumber(), "lng": tNumber()}, "lat", "lng"),
+		"images":  tStrings(),
+	}),
+	"reviews_jsonld": verticalSchema("Reviews (JSON-LD)", map[string]any{
+		"url": tString(), "item_name": tString(), "item_type": tString(),
+		"rating_value": tNumber(), "rating_count": tNumber(), "review_count": tNumber(),
+		"best_rating": tNumber(), "worst_rating": tNumber(),
+		"reviews": tArrayOf(tObject(map[string]any{
+			"author": tString(), "rating": tNumber(), "date_published": tString(),
+			"title": tString(), "body": tString(),
+		})),
+	}),
+	"osm": verticalSchema("OpenStreetMap (Overpass)", map[string]any{
+		"query": tString(), "count": tNumber(),
+		"elements": tArrayOf(tObject(map[string]any{
+			"id": tNumber(), "type": tString(), "lat": tNumber(), "lon": tNumber(),
+			"name": tString(), "phone": tString(), "website": tString(),
+			"address": tString(), "opening_hours": tString(),
+			"tags": map[string]any{"type": "object", "additionalProperties": tString()},
+		}, "id", "type")),
+		"source_url": tString(),
+	}),
+	"nominatim_geocode": verticalSchema("Nominatim geocode", map[string]any{
+		"query": tString(),
+		"results": tArrayOf(tObject(map[string]any{
+			"place_id": tNumber(), "osm_type": tString(), "osm_id": tNumber(),
+			"name": tString(), "display_name": tString(), "category": tString(),
+			"type": tString(), "lat": tNumber(), "lon": tNumber(),
+			"address": map[string]any{"type": "object", "additionalProperties": tString()},
+		})),
+		"source_url": tString(),
+	}),
+	"census_demographics": verticalSchema("US Census demographics", map[string]any{
+		"count": tNumber(),
+		"records": tArrayOf(tObject(map[string]any{
+			"name": tString(), "population": tNumber(), "median_income": tNumber(),
+			"median_age": tNumber(), "state": tString(), "county": tString(), "tract": tString(),
+		})),
+		"source_url": tString(),
+	}),
+	"email_harvest": verticalSchema("Email harvest", map[string]any{
+		"url": tString(), "domain": tString(), "emails": tStrings(),
+		"domain_emails": tStrings(), "inferred_pattern": tString(),
+		"sources": tArrayOf(tObject(map[string]any{
+			"email": tString(), "source": tString(),
+		}, "email", "source")),
+	}),
+	"email_verify_lite": verticalSchema("Email verify (lite)", map[string]any{
+		"email": tString(), "local_part": tString(), "domain": tString(),
+		"syntax_valid": tBool(), "has_mx": tBool(), "mx_hosts": tStrings(),
+		"disposable": tBool(), "role_based": tBool(), "verdict": tString(),
+	}),
+	"tech_stack": verticalSchema("Tech stack", map[string]any{
+		"url": tString(),
+		"technologies": tArrayOf(tObject(map[string]any{
+			"name": tString(), "category": tString(), "evidence": tString(),
+		}, "name", "category", "evidence")),
+		"categories": tStrings(), "server": tString(),
+		"powered_by": tString(), "generator": tString(),
+	}),
+	"keyword_suggest": verticalSchema("Keyword suggest", map[string]any{
+		"query": tString(), "provider": tString(), "suggestions": tStrings(),
+		"count": tNumber(), "source_url": tString(),
+	}),
 }

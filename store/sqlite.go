@@ -211,11 +211,12 @@ type RunInfo struct {
 	CacheMisses      int
 	CacheHeals       int
 	Challenges       int
+	Source           string `json:"source,omitempty"`
 }
 
 // runCols is the run_history column list scanned into RunInfo — one home
 // so GetRun and ListRuns cannot drift apart.
-const runCols = "run_id, command, started_at, finished_at, status, pages_ok, pages_err, prompt_tokens, completion_tokens, usd_estimate, fetch_pages, fetch_bytes, fetch_ms, proxy, error_kind, error_msg, project_id, cache_hits, cache_misses, cache_heals, challenges"
+const runCols = "run_id, command, started_at, finished_at, status, pages_ok, pages_err, prompt_tokens, completion_tokens, usd_estimate, fetch_pages, fetch_bytes, fetch_ms, proxy, error_kind, error_msg, project_id, cache_hits, cache_misses, cache_heals, challenges, source"
 
 // GetRun reads a run_history status row; unknown ids error loudly.
 func (d *DB) GetRun(runID string) (RunInfo, error) {
@@ -223,7 +224,7 @@ func (d *DB) GetRun(runID string) (RunInfo, error) {
 	var finished sql.NullString
 	err := d.db.QueryRow(`SELECT `+runCols+` FROM run_history WHERE run_id=?`, runID).Scan(
 		&r.RunID, &r.Command, &r.StartedAt, &finished, &r.Status, &r.PagesOK, &r.PagesErr, &r.PromptTokens, &r.CompletionTokens, &r.USDEstimate,
-		&r.FetchPages, &r.FetchBytes, &r.FetchMs, &r.Proxy, &r.ErrorKind, &r.ErrorMsg, &r.ProjectID, &r.CacheHits, &r.CacheMisses, &r.CacheHeals, &r.Challenges)
+		&r.FetchPages, &r.FetchBytes, &r.FetchMs, &r.Proxy, &r.ErrorKind, &r.ErrorMsg, &r.ProjectID, &r.CacheHits, &r.CacheMisses, &r.CacheHeals, &r.Challenges, &r.Source)
 	if err == sql.ErrNoRows {
 		return RunInfo{}, fmt.Errorf("store: unknown run_id %q", runID)
 	}
@@ -266,6 +267,13 @@ func (d *DB) SetRunProxy(runID, proxy string) error {
 		return fmt.Errorf("store: set run proxy: %w", err)
 	}
 	return nil
+}
+
+// SetRunSource tags an existing run_history row with its invocation source
+// ("app", "cli", "mcp", "job", or "" for legacy). Unknown run IDs fail loudly.
+func (d *DB) SetRunSource(runID, source string) error {
+	return d.execOne("set run source", fmt.Sprintf("unknown run_id %q", runID),
+		`UPDATE run_history SET source=? WHERE run_id=?`, source, runID)
 }
 
 // maxErrorMsg caps run_history.error_msg (runes) so an unbounded error

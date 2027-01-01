@@ -118,6 +118,11 @@ func TestList_ExactNameSet(t *testing.T) {
 		"wikipedia": true, "pubmed": true,
 		// Phase O (recon) additions.
 		"dns": true, "rdap": true, "ct_log": true, "fec": true,
+		// Horizon 9 (v0.8.0) additions: Phase L, JSON-LD trio, Phase M, Phase N.
+		"sec_filing": true, "sec_financials": true,
+		"real_estate": true, "accommodation": true, "reviews_jsonld": true,
+		"osm": true, "nominatim_geocode": true, "census_demographics": true,
+		"email_harvest": true, "email_verify_lite": true, "tech_stack": true, "keyword_suggest": true,
 	}
 	got := map[string]bool{}
 	for _, info := range vertical.List() {

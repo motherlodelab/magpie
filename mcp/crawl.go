@@ -192,6 +192,7 @@ func runCrawlSite(ctx context.Context, d Deps, in CrawlIn, req *sdk.CallToolRequ
 			o := opts(j.RunID, "sqlite", "")
 			o.Extractor = ex
 			res, err := crawl.Run(jctx, o)
+			tagMCPRun(d.DB, j.RunID)
 			if err != nil {
 				if jctx.Err() != nil {
 					return nil, jctx.Err()
@@ -215,6 +216,7 @@ func runCrawlSite(ctx context.Context, d Deps, in CrawlIn, req *sdk.CallToolRequ
 	o := opts(runID, "jsonl", os.DevNull)
 	o.Extractor = ex
 	res, err := crawl.Run(ctx, o)
+	tagMCPRun(d.DB, runID)
 	if err != nil {
 		return nil, CrawlOut{}, fmt.Errorf("mcp: crawl_site: %w", err)
 	}

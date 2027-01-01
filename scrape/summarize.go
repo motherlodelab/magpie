@@ -6,12 +6,93 @@ import (
 	"os"
 	"strings"
 
+	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/store"
 )
 
 // MaxSummarizeInputWords caps the markdown fed to the prompt (cost bound).
 const MaxSummarizeInputWords = 4000
+
+// HighlightsSystemPrompt instructs the LLM to emit 3–7 concise bullet-point
+// takeaways grounded strictly in the supplied page markdown.
+const HighlightsSystemPrompt = "Extract 3 to 7 concise bullet-point highlights grounded strictly in the page content. Reply with a plain Markdown bullet list (- ...) only, no preamble, no JSON."
+
+// HighlightsOut is one highlights extraction over page markdown.
+type HighlightsOut struct {
+	RunID      string             `json:"run_id,omitempty"`
+	Highlights string             `json:"highlights"`
+	Provider   string             `json:"provider"`
+	Model      string             `json:"model"`
+	Usage      extract.TokenUsage `json:"usage"`
+}
+
+// HighlightsText extracts 3–7 concise bullet-point takeaways from caller-supplied
+// markdown without fetching. It owns its own run row (command "highlights") and
+// logs to llm_calls via Prompt.
+func HighlightsText(ctx context.Context, d Deps, markdown string, o SummarizeOptions) (HighlightsOut, error) {
+	runID := store.NewRunID()
+	if err := d.DB.BeginRun(runID, "highlights"); err != nil {
+		return HighlightsOut{}, err
+	}
+	finish := func(ok int, status string) {
+		if ferr := d.DB.FinishRun(runID, ok, 0, status); ferr != nil {
+			fmt.Fprintf(os.Stderr, "warning: finish run: %v\n", ferr)
+		}
+	}
+	pr, err := highlightsForRun(ctx, d, runID, markdown, o.Provider, o.Model, o.MaxCost)
+	if err != nil {
+		finish(0, "error")
+		return HighlightsOut{}, err
+	}
+	finish(1, "finished")
+	return HighlightsOut{
+		RunID:      runID,
+		Highlights: strings.TrimSpace(pr.Text),
+		Provider:   pr.Provider,
+		Model:      o.Model,
+		Usage:      pr.Usage,
+	}, nil
+}
+
+func highlightsForRun(ctx context.Context, d Deps, runID, markdown, provider, model string, maxCost float64) (PromptResult, error) {
+	if strings.TrimSpace(provider) == "" {
+		provider = "anthropic"
+	}
+	return Prompt(ctx, d, runID, PromptOptions{
+		Provider: provider,
+		Model:    model,
+		MaxCost:  maxCost,
+		System:   HighlightsSystemPrompt,
+		User:     CapWords(markdown, MaxSummarizeInputWords),
+		Purpose:  "highlights",
+	})
+}
+
+func renderPageFormat(ctx context.Context, d Deps, runID string, rawHTML []byte, cleaned clean.CleanedPage, o Options, base *Result) error {
+	switch o.PageFormat {
+	case "raw":
+		base.Rendered = string(rawHTML)
+		return nil
+	case "highlights":
+		pr, err := highlightsForRun(ctx, d, runID, cleaned.Markdown, o.Provider, o.Model, o.MaxCost)
+		if err != nil {
+			return err
+		}
+		base.Rendered = strings.TrimSpace(pr.Text)
+		base.Provider = pr.Provider
+		base.Model = o.Model
+		base.Usage = pr.Usage
+		return nil
+	default:
+		rendered, err := clean.Render(cleaned, o.PageFormat)
+		if err != nil {
+			return err
+		}
+		base.Rendered = rendered
+		return nil
+	}
+}
 
 // SummarizeOptions configures one summarization. MaxSentences clamps to
 // 1–20 (≤0 means the default 3). Provider "auto" tries AutoProviderOrder.

@@ -205,6 +205,7 @@ func runCacheHeal(cmd *cobra.Command, _ []string) error {
 	if err := db.BeginRun(runID, "cache-heal"); err != nil {
 		return err
 	}
+	tagRunProject(db, runID)
 	finished := false
 	finishHeal := func(ok, er int, status string) {
 		if finished {

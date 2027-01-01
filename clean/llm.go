@@ -374,7 +374,7 @@ func ToText(md string) string {
 // llm = ToLLMText, text = ToText, json = page envelope, html = the cleaned
 // (scope-applied) document — non-HTML documents have none, so their markdown
 // rides in a minimal <article> wrapper instead, tables = JSON array of
-// extracted tables ([] when none).
+// extracted tables ([] when none), links = deduped anchor list in Markdown.
 func Render(p CleanedPage, format string) (string, error) {
 	switch format {
 	case "", "markdown":
@@ -392,9 +392,36 @@ func Render(p CleanedPage, format string) (string, error) {
 		return "<article>\n" + p.Markdown + "\n</article>\n", nil
 	case "tables":
 		return renderTables(p.Tables), nil
+	case "links":
+		return renderLinks(p.Markdown), nil
 	default:
-		return "", fmt.Errorf("clean: page format %q must be markdown|llm|text|json|html|tables", format)
+		return "", fmt.Errorf("clean: page format %q must be markdown|llm|text|json|html|tables|links", format)
 	}
+}
+
+func renderLinks(md string) string {
+	anchors, _ := extractLinks(md)
+	if len(anchors) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for i, l := range anchors {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		if l.text == "" || l.text == l.url {
+			b.WriteString("- <")
+			b.WriteString(l.url)
+			b.WriteByte('>')
+		} else {
+			b.WriteString("- [")
+			b.WriteString(l.text)
+			b.WriteString("](")
+			b.WriteString(l.url)
+			b.WriteByte(')')
+		}
+	}
+	return b.String()
 }
 
 func renderTables(tables []Table) string {

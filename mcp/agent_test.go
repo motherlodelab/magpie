@@ -737,8 +737,8 @@ func TestVertical_MCP(t *testing.T) {
 
 	list := decodeOut(t, callTool(t, cs, "list_extractors", map[string]any{}, ""))
 	exs, ok := list["extractors"].([]any)
-	if !ok || len(exs) != 33 {
-		t.Fatalf("extractors = %#v, want exactly 33 (10 pre-H + 5 Phase H + upwork_job + 5 Phase V + 6 Phase W + 2 H2 F-14 + 4 Phase O)", list["extractors"])
+	if !ok || len(exs) != 45 {
+		t.Fatalf("extractors = %#v, want exactly 45 (33 pre-H9 + 12 H9 Phase L/JSON-LD/M/N)", list["extractors"])
 	}
 	names := map[string]bool{}
 	for _, e := range exs {
@@ -1208,7 +1208,7 @@ func TestMCP_PageFormatUnion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"html", "raw", "screenshot", "tables"} {
+	for _, want := range []string{"html", "raw", "screenshot", "tables", "links", "highlights"} {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("content %s missing %q", raw, want)
 		}
@@ -1796,5 +1796,44 @@ func TestMCPArchiveSearch_HybridAndFTSMode(t *testing.T) {
 	}, "")
 	if !badRes.IsError {
 		t.Errorf("invalid mode expected IsError=true, got %+v", badRes)
+	}
+}
+
+func TestMCPResource_VerticalsCatalog(t *testing.T) {
+	db := openMCPDB(t)
+	cs := dialInMemory(t, magpiemcp.NewServer(agentDeps(db, &fakeExtractor{}, nil, &fakeAgentFetcher{})), nil)
+
+	listRes, err := cs.ListResources(context.Background(), &sdk.ListResourcesParams{})
+	if err != nil {
+		t.Fatalf("ListResources: %v", err)
+	}
+	found := false
+	for _, r := range listRes.Resources {
+		if r.URI == "magpie://catalog/verticals" {
+			found = true
+			if r.MIMEType != "text/markdown" {
+				t.Errorf("MIMEType = %q, want text/markdown", r.MIMEType)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("resource magpie://catalog/verticals not found in %+v", listRes.Resources)
+	}
+
+	readRes, err := cs.ReadResource(context.Background(), &sdk.ReadResourceParams{URI: "magpie://catalog/verticals"})
+	if err != nil {
+		t.Fatalf("ReadResource: %v", err)
+	}
+	if len(readRes.Contents) != 1 {
+		t.Fatalf("contents len = %d, want 1", len(readRes.Contents))
+	}
+	body := readRes.Contents[0].Text
+	if body != vertical.CatalogMarkdown() {
+		t.Errorf("resource body differs from vertical.CatalogMarkdown()")
+	}
+	for _, info := range vertical.List() {
+		if !strings.Contains(body, info.Name) {
+			t.Errorf("catalog missing vertical %q", info.Name)
+		}
 	}
 }

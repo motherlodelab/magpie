@@ -274,16 +274,12 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 	base := Result{RunID: runID, URL: page.URL, FinalURL: cleaned.FinalURL, Title: cleaned.Title,
 		Markdown: cleaned.Markdown, StructuredData: cleaned.StructuredData, XHR: xhr,
 		SuggestedEndpoints: suggested, Cleaned: cleaned}
-	if o.PageFormat == "raw" {
-		// The decoded response body, untouched (quality gate above still
-		// classified it — challenge raw is a typed error, never bytes).
-		base.Rendered = string(page.HTML)
-	} else {
-		rendered, rerr := clean.Render(cleaned, o.PageFormat)
-		if rerr != nil {
-			return Result{}, rerr
+	if herr := renderPageFormat(ctx, d, runID, page.HTML, cleaned, o, &base); herr != nil {
+		if o.PageFormat == "highlights" {
+			er = 0 // config/LLM failure; keep cleaned page in base (QA S9)
+			return base, herr
 		}
-		base.Rendered = rendered
+		return Result{}, herr
 	}
 
 	if dispatch != nil {
