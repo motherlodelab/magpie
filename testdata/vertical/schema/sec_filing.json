@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "cik": {
+      "type": "string"
+    },
+    "entity_type": {
+      "type": "string"
+    },
+    "exchanges": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "filings": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "accession_number": {
+            "type": "string"
+          },
+          "document_url": {
+            "type": "string"
+          },
+          "filing_date": {
+            "type": "string"
+          },
+          "form": {
+            "type": "string"
+          },
+          "primary_document": {
+            "type": "string"
+          },
+          "report_date": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "form"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "fiscal_year_end": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "sic": {
+      "type": "string"
+    },
+    "sic_description": {
+      "type": "string"
+    },
+    "source_url": {
+      "type": "string"
+    },
+    "tickers": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [],
+  "title": "SEC filing",
+  "type": "object"
+}

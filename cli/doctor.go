@@ -10,6 +10,7 @@ import (
 	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/mcp/clients"
+	"github.com/motherlodelab/magpie/store"
 
 	"github.com/spf13/cobra"
 )
@@ -42,6 +43,7 @@ type doctorDeps struct {
 	proxyEnv      func() (file, single, strategy string)
 	mcpDirs       func() (clients.Dirs, error)
 	mcpTargets    func(d clients.Dirs) []mcpClientTarget
+	dbSizeBytes   func(db *store.DB) (int64, error)
 	stdout        io.Writer
 }
 
@@ -111,6 +113,9 @@ func fillDoctorDefaults(d doctorDeps) doctorDeps {
 	}
 	if d.mcpTargets == nil {
 		d.mcpTargets = defaultMCPTargets
+	}
+	if d.dbSizeBytes == nil {
+		d.dbSizeBytes = func(db *store.DB) (int64, error) { return db.SizeBytes() }
 	}
 	if d.stdout == nil {
 		d.stdout = os.Stdout

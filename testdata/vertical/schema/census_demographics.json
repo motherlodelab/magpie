@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "count": {
+      "type": "number"
+    },
+    "records": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "county": {
+            "type": "string"
+          },
+          "median_age": {
+            "type": "number"
+          },
+          "median_income": {
+            "type": "number"
+          },
+          "name": {
+            "type": "string"
+          },
+          "population": {
+            "type": "number"
+          },
+          "state": {
+            "type": "string"
+          },
+          "tract": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "source_url": {
+      "type": "string"
+    }
+  },
+  "required": [],
+  "title": "US Census demographics",
+  "type": "object"
+}

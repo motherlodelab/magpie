@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "cik": {
+      "type": "string"
+    },
+    "entity_name": {
+      "type": "string"
+    },
+    "metrics": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "concept": {
+            "type": "string"
+          },
+          "end": {
+            "type": "string"
+          },
+          "filed": {
+            "type": "string"
+          },
+          "form": {
+            "type": "string"
+          },
+          "fp": {
+            "type": "string"
+          },
+          "fy": {
+            "type": "number"
+          },
+          "label": {
+            "type": "string"
+          },
+          "metric": {
+            "type": "string"
+          },
+          "start": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "value": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "metric",
+          "concept",
+          "unit",
+          "value"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "source_url": {
+      "type": "string"
+    }
+  },
+  "required": [],
+  "title": "SEC financials",
+  "type": "object"
+}

@@ -106,6 +106,7 @@ func handleResearch(d Deps) func(context.Context, *sdk.CallToolRequest, Research
 				Options: research.Options{MaxCostUSD: capUSD},
 				OnEvent: onEvent,
 			})
+			tagMCPRun(d.DB, rep.RunID)
 			if err != nil {
 				if rep.RunID != "" {
 					return nil, ResearchOut{}, fmt.Errorf("mcp: research: run %s (%s): %w", rep.RunID, rep.Status, err)
@@ -148,6 +149,7 @@ func handleResearch(d Deps) func(context.Context, *sdk.CallToolRequest, Research
 					Prefer: []string(in.PreferDomains), From: from, To: to},
 			},
 		})
+		tagMCPRun(d.DB, rep.RunID)
 		if err != nil {
 			if rep.RunID != "" {
 				return nil, ResearchOut{}, fmt.Errorf("mcp: research: run %s (%s): %w", rep.RunID, rep.Status, err)

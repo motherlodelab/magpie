@@ -196,3 +196,42 @@ func TestRender_Matrix(t *testing.T) {
 		}
 	}
 }
+
+func TestRender_Links(t *testing.T) {
+	t.Parallel()
+	md := strings.Join([]string{
+		"See [Docs](https://example.com/docs) and [Docs Again](https://example.com/docs).",
+		"Skip [section](#intro) and ![logo](https://example.com/logo.png).",
+		"Empty label [](https://example.com/bare) and [Pricing](https://example.com/pricing).",
+	}, "\n")
+	out, err := clean.Render(clean.CleanedPage{Markdown: md}, "links")
+	if err != nil {
+		t.Fatalf("Render(links): %v", err)
+	}
+	want := strings.Join([]string{
+		"- [Docs](https://example.com/docs)",
+		"- <https://example.com/bare>",
+		"- [Pricing](https://example.com/pricing)",
+	}, "\n")
+	if out != want {
+		t.Errorf("Render(links) =\n%q\nwant:\n%q", out, want)
+	}
+	empty, err := clean.Render(clean.CleanedPage{Markdown: "No links here."}, "links")
+	if err != nil {
+		t.Fatalf("Render(links) empty: %v", err)
+	}
+	if empty != "" {
+		t.Errorf("Render(links) empty = %q, want empty string", empty)
+	}
+}
+
+func TestRender_InvalidFormat(t *testing.T) {
+	t.Parallel()
+	_, err := clean.Render(clean.CleanedPage{Markdown: "hi"}, "bogus")
+	if err == nil {
+		t.Fatal("want error for invalid format")
+	}
+	if !strings.Contains(err.Error(), "links") {
+		t.Errorf("error %q should list links", err.Error())
+	}
+}

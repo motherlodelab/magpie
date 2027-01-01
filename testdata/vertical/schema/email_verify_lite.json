@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "disposable": {
+      "type": "boolean"
+    },
+    "domain": {
+      "type": "string"
+    },
+    "email": {
+      "type": "string"
+    },
+    "has_mx": {
+      "type": "boolean"
+    },
+    "local_part": {
+      "type": "string"
+    },
+    "mx_hosts": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "role_based": {
+      "type": "boolean"
+    },
+    "syntax_valid": {
+      "type": "boolean"
+    },
+    "verdict": {
+      "type": "string"
+    }
+  },
+  "required": [],
+  "title": "Email verify (lite)",
+  "type": "object"
+}

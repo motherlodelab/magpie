@@ -1,17 +1,63 @@
 package scrape
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
 	"strings"
 
+	"github.com/motherlodelab/magpie/clean"
+	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/store"
 )
 
 // MaxSummarizeInputWords caps the markdown fed to the prompt (cost bound).
 const MaxSummarizeInputWords = 4000
+
+// HighlightsSystemPrompt instructs the LLM to emit 3–7 concise bullet-point
+// takeaways grounded strictly in the supplied page markdown.
+const HighlightsSystemPrompt = "Extract 3 to 7 concise bullet-point highlights grounded strictly in the page content. Reply with a plain Markdown bullet list (- ...) only, no preamble, no JSON."
+
+func highlightsForRun(ctx context.Context, d Deps, runID, markdown, provider, model string, maxCost float64) (PromptResult, error) {
+	if strings.TrimSpace(provider) == "" {
+		provider = "auto"
+	}
+	return Prompt(ctx, d, runID, PromptOptions{
+		Provider: provider,
+		Model:    model,
+		MaxCost:  maxCost,
+		System:   HighlightsSystemPrompt,
+		User:     CapWords(markdown, MaxSummarizeInputWords),
+		Purpose:  "highlights",
+	})
+}
+
+func renderPageFormat(ctx context.Context, d Deps, runID string, rawHTML []byte, cleaned clean.CleanedPage, o Options, base *Result) error {
+	switch o.PageFormat {
+	case "raw":
+		base.Rendered = string(rawHTML)
+		return nil
+	case "highlights":
+		pr, err := highlightsForRun(ctx, d, runID, cleaned.Markdown, o.Provider, o.Model, o.MaxCost)
+		if err != nil {
+			return err
+		}
+		base.Rendered = strings.TrimSpace(pr.Text)
+		base.Provider = pr.Provider
+		base.Model = cmp.Or(o.Model, config.DefaultModel(pr.Provider))
+		base.Usage = pr.Usage
+		return nil
+	default:
+		rendered, err := clean.Render(cleaned, o.PageFormat)
+		if err != nil {
+			return err
+		}
+		base.Rendered = rendered
+		return nil
+	}
+}
 
 // SummarizeOptions configures one summarization. MaxSentences clamps to
 // 1–20 (≤0 means the default 3). Provider "auto" tries AutoProviderOrder.

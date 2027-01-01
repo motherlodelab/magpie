@@ -534,6 +534,19 @@ func (d *DB) ArchiveStats() (ArchiveStats, error) {
 	return st, nil
 }
 
+// CacheDBWarnBytes is the cache.db (+ -wal) size threshold (256 MiB) above
+// which doctor and Desktop Diagnostics warn and point to A28-T06 retention.
+const CacheDBWarnBytes int64 = 256 << 20
+
+// SizeBytes returns the combined on-disk byte size of the SQLite database
+// file and its WAL sidecar (if present).
+func (d *DB) SizeBytes() (int64, error) {
+	if d == nil || d.path == "" {
+		return 0, fmt.Errorf("store: size bytes: database path unavailable")
+	}
+	return d.dbFileBytes(), nil
+}
+
 func (d *DB) dbFileBytes() int64 {
 	var total int64
 	if fi, err := os.Stat(d.path); err == nil {

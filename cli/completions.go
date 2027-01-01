@@ -13,7 +13,7 @@ import (
 // registerCompletions attaches dynamic shell completions to known enum flags
 // by walking root's subcommands centrally so command files stay untouched.
 func registerCompletions(root *cobra.Command) {
-	pageFormats := completeValues("markdown", "llm", "text", "json", "html", "raw", "screenshot", "tables")
+	pageFormats := completeValues("markdown", "llm", "text", "json", "html", "raw", "screenshot", "tables", "links", "highlights")
 	renders := completeValues("auto", "static", "browser")
 	llmProviders := completeDynamic(extract.ProviderNames)
 	llmProvidersWithAuto := completeDynamic(func() []string {

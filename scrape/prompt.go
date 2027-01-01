@@ -79,6 +79,9 @@ func Prompt(ctx context.Context, d Deps, runID string, o PromptOptions) (PromptR
 		if err := CheckCostCeiling(d.DB, runID, p, o.Model, o.User, o.MaxCost); err != nil {
 			return PromptResult{}, fmt.Errorf("scrape: %w", err)
 		}
+		if d.ExtractorFor == nil {
+			return PromptResult{}, fmt.Errorf("scrape: prompt: nil ExtractorFor")
+		}
 		attempted = append(attempted, p)
 		ex, err := d.ExtractorFor(p, key, o.Model, nil, runID)
 		if err != nil {

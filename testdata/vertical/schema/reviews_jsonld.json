@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "best_rating": {
+      "type": "number"
+    },
+    "item_name": {
+      "type": "string"
+    },
+    "item_type": {
+      "type": "string"
+    },
+    "rating_count": {
+      "type": "number"
+    },
+    "rating_value": {
+      "type": "number"
+    },
+    "review_count": {
+      "type": "number"
+    },
+    "reviews": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "author": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "date_published": {
+            "type": "string"
+          },
+          "rating": {
+            "type": "number"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "url": {
+      "type": "string"
+    },
+    "worst_rating": {
+      "type": "number"
+    }
+  },
+  "required": [],
+  "title": "Reviews (JSON-LD)",
+  "type": "object"
+}
