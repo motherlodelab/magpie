@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"strconv"
@@ -87,11 +88,22 @@ func extractOSM(ctx context.Context, f Fetcher, u *url.URL) (map[string]any, err
 		if len(parts) != 4 {
 			return nil, fmt.Errorf("vertical: osm: bbox must be south,west,north,east")
 		}
-		for _, p := range parts {
-			if _, err := strconv.ParseFloat(strings.TrimSpace(p), 64); err != nil {
+		coords := make([]float64, 4)
+		for i, p := range parts {
+			v, err := strconv.ParseFloat(strings.TrimSpace(p), 64)
+			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 				return nil, fmt.Errorf("vertical: osm: invalid bbox coordinate %q", p)
 			}
+			coords[i] = v
 		}
+		south, west, north, east := coords[0], coords[1], coords[2], coords[3]
+		if south < -90 || south > 90 || north < -90 || north > 90 || south >= north {
+			return nil, fmt.Errorf("vertical: osm: bbox latitude out of range (south < north within -90..90)")
+		}
+		if west < -180 || west > 180 || east < -180 || east > 180 || west >= east {
+			return nil, fmt.Errorf("vertical: osm: bbox longitude out of range (west < east within -180..180)")
+		}
+		bbox = fmt.Sprintf("%g,%g,%g,%g", south, west, north, east)
 		limit := 50
 		if rawLim := u.Query().Get("limit"); rawLim != "" {
 			if n, err := strconv.Atoi(rawLim); err == nil && n > 0 && n <= 500 {
@@ -180,7 +192,7 @@ func normalizeNominatimInput(raw string) (string, bool) {
 	if s == "" || strings.Contains(s, "://") {
 		return s, s != ""
 	}
-	return "nominatim://" + url.PathEscape(s), true
+	return "nominatim://search?q=" + url.QueryEscape(s), true
 }
 
 func matchNominatim(u *url.URL) bool {
@@ -188,7 +200,9 @@ func matchNominatim(u *url.URL) bool {
 		return false
 	}
 	if u.Scheme == "nominatim" {
-		return strings.TrimSpace(u.Host) != "" || strings.Trim(u.Path, "/") != ""
+		return strings.TrimSpace(u.Query().Get("q")) != "" ||
+			strings.TrimSpace(u.Host) != "" ||
+			strings.Trim(u.Path, "/") != ""
 	}
 	return matchHTTP(u) && hostIs(u, "nominatim.openstreetmap.org") &&
 		(strings.HasPrefix(u.Path, "/search") || strings.HasPrefix(u.Path, "/reverse"))
@@ -198,18 +212,22 @@ func extractNominatim(ctx context.Context, f Fetcher, u *url.URL) (map[string]an
 	var query string
 	var endpoint string
 	if u.Scheme == "nominatim" {
-		raw := strings.TrimSpace(u.Host)
-		if p := strings.Trim(u.Path, "/"); p != "" {
-			if raw != "" {
-				raw += " " + p
-			} else {
-				raw = p
+		if q := strings.TrimSpace(u.Query().Get("q")); q != "" {
+			query = q
+		} else {
+			raw := strings.TrimSpace(u.Host)
+			if p := strings.Trim(u.Path, "/"); p != "" {
+				if raw != "" {
+					raw += " " + p
+				} else {
+					raw = p
+				}
 			}
+			if unesc, err := url.PathUnescape(raw); err == nil {
+				raw = unesc
+			}
+			query = strings.ReplaceAll(raw, "+", " ")
 		}
-		if unesc, err := url.PathUnescape(raw); err == nil {
-			raw = unesc
-		}
-		query = strings.ReplaceAll(raw, "+", " ")
 		params := url.Values{
 			"q":              {query},
 			"format":         {"jsonv2"},

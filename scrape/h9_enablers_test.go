@@ -57,7 +57,9 @@ func TestValidateOptions_PageFormats(t *testing.T) {
 func TestScrape_LinksZeroLLM(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte(`<html><head><title>Links Page</title></head><body><article><h1>Magpie Documentation Overview</h1><p>Magpie is a local-first web scraping toolkit designed to extract structured information cleanly and predictably without requiring cloud credits or hosted proxies. To get started with local extraction workflows, read the <a href="https://example.com/guide">Guide</a> which explains installation, configuration, and selector caching in detail.</p><p>Developers building agent integrations over Model Context Protocol can check the <a href="https://example.com/api">API Docs</a> for full endpoint schemas, error contracts, and typed vertical extractors, or jump back to <a href="#top">Top</a> at any time.</p></article></body></html>`))
+		if _, err := w.Write([]byte(`<html><head><title>Links Page</title></head><body><article><h1>Magpie Documentation Overview</h1><p>Magpie is a local-first web scraping toolkit designed to extract structured information cleanly and predictably without requiring cloud credits or hosted proxies. To get started with local extraction workflows, read the <a href="https://example.com/guide">Guide</a> which explains installation, configuration, and selector caching in detail.</p><p>Developers building agent integrations over Model Context Protocol can check the <a href="https://example.com/api">API Docs</a> for full endpoint schemas, error contracts, and typed vertical extractors, or jump back to <a href="#top">Top</a> at any time.</p></article></body></html>`)); err != nil {
+			t.Errorf("write links fixture: %v", err)
+		}
 	}))
 	defer srv.Close()
 
@@ -65,7 +67,11 @@ func TestScrape_LinksZeroLLM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = db.Close() }()
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("close db: %v", err)
+		}
+	})
 
 	sf, err := fetch.NewStaticFetcher()
 	if err != nil {
@@ -98,7 +104,9 @@ func TestScrape_LinksZeroLLM(t *testing.T) {
 func TestScrape_HighlightsLLM(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte(`<html><head><title>Release Notes</title></head><body><main><h1>Magpie v0.8</h1><p>Magpie v0.8 ships zero-LLM verticals, links extraction, and bullet highlights. All local data stays in SQLite with full cost transparency.</p></main></body></html>`))
+		if _, err := w.Write([]byte(`<html><head><title>Release Notes</title></head><body><main><h1>Magpie v0.8</h1><p>Magpie v0.8 ships zero-LLM verticals, links extraction, and bullet highlights. All local data stays in SQLite with full cost transparency.</p></main></body></html>`)); err != nil {
+			t.Errorf("write highlights fixture: %v", err)
+		}
 	}))
 	defer srv.Close()
 
@@ -106,7 +114,11 @@ func TestScrape_HighlightsLLM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = db.Close() }()
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("close db: %v", err)
+		}
+	})
 
 	sf, err := fetch.NewStaticFetcher()
 	if err != nil {

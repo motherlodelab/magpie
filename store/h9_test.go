@@ -37,7 +37,9 @@ func TestRunHistory_SourceColumn(t *testing.T) {
 		INSERT INTO run_history(run_id, command, started_at, status)
 		VALUES ('legacy-1', 'scrape', '2026-01-01T00:00:00Z', 'finished');
 	`); err != nil {
-		_ = raw.Close()
+		if closeErr := raw.Close(); closeErr != nil {
+			t.Errorf("close raw db: %v", closeErr)
+		}
 		t.Fatal(err)
 	}
 	if err := raw.Close(); err != nil {
@@ -48,7 +50,11 @@ func TestRunHistory_SourceColumn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open legacy db: %v", err)
 	}
-	defer func() { _ = db.Close() }()
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("close db: %v", err)
+		}
+	})
 
 	legacy, err := db.GetRun("legacy-1")
 	if err != nil {
@@ -92,7 +98,11 @@ func TestDB_SizeBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = db.Close() }()
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("close db: %v", err)
+		}
+	})
 
 	if err := db.BeginRun("sz-1", "scrape"); err != nil {
 		t.Fatal(err)

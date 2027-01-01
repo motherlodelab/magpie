@@ -42,7 +42,7 @@ func CatalogMarkdown() string {
 			}
 			b.WriteString("\n\n")
 		}
-		if fields := schemaFieldNames(info.Name); len(fields) > 0 {
+		if fields := SchemaFields(info.Name); len(fields) > 0 {
 			b.WriteString("**Schema fields:** ")
 			for i, f := range fields {
 				if i > 0 {
@@ -60,14 +60,17 @@ func escapeMDCell(s string) string {
 	return strings.ReplaceAll(strings.TrimSpace(s), "|", "\\|")
 }
 
-func schemaFieldNames(name string) []string {
+// SchemaFields returns the sorted top-level JSON Schema property names for
+// vertical name, or an empty slice if unknown. Shared by CatalogMarkdown and
+// Desktop's Library catalog.
+func SchemaFields(name string) []string {
 	sch, ok := Schema(name)
 	if !ok {
-		return nil
+		return []string{}
 	}
 	props, ok := sch["properties"].(map[string]any)
 	if !ok || len(props) == 0 {
-		return nil
+		return []string{}
 	}
 	names := make([]string, 0, len(props))
 	for k := range props {

@@ -285,7 +285,7 @@ func extractEmailVerifyLite(ctx context.Context, f Fetcher, u *url.URL) (map[str
 	sort.Strings(mxHosts)
 	hasMX := len(mxHosts) > 0
 
-	verdict := "invalid"
+	var verdict string
 	switch {
 	case !syntaxValid || !hasMX:
 		verdict = "invalid"
@@ -423,7 +423,7 @@ func normalizeSuggestInput(raw string) (string, bool) {
 	if s == "" || strings.Contains(s, "://") {
 		return s, s != ""
 	}
-	return "suggest://" + url.PathEscape(s), true
+	return "suggest://q?q=" + url.QueryEscape(s), true
 }
 
 func matchKeywordSuggest(u *url.URL) bool {
@@ -431,7 +431,9 @@ func matchKeywordSuggest(u *url.URL) bool {
 		return false
 	}
 	if u.Scheme == "suggest" {
-		return strings.TrimSpace(u.Host) != "" || strings.Trim(u.Path, "/") != ""
+		return strings.TrimSpace(u.Query().Get("q")) != "" ||
+			strings.TrimSpace(u.Host) != "" ||
+			strings.Trim(u.Path, "/") != ""
 	}
 	return matchHTTP(u) && hostIs(u, "suggestqueries.google.com") && strings.HasPrefix(u.Path, "/complete/search")
 }
@@ -440,18 +442,22 @@ func extractKeywordSuggest(ctx context.Context, f Fetcher, u *url.URL) (map[stri
 	var query string
 	var endpoint string
 	if u.Scheme == "suggest" {
-		raw := strings.TrimSpace(u.Host)
-		if p := strings.Trim(u.Path, "/"); p != "" {
-			if raw != "" {
-				raw += " " + p
-			} else {
-				raw = p
+		if q := strings.TrimSpace(u.Query().Get("q")); q != "" {
+			query = q
+		} else {
+			raw := strings.TrimSpace(u.Host)
+			if p := strings.Trim(u.Path, "/"); p != "" {
+				if raw != "" {
+					raw += " " + p
+				} else {
+					raw = p
+				}
 			}
+			if unesc, err := url.PathUnescape(raw); err == nil {
+				raw = unesc
+			}
+			query = strings.ReplaceAll(raw, "+", " ")
 		}
-		if unesc, err := url.PathUnescape(raw); err == nil {
-			raw = unesc
-		}
-		query = strings.ReplaceAll(raw, "+", " ")
 		params := url.Values{
 			"client": {"firefox"},
 			"q":      {query},

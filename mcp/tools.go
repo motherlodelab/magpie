@@ -341,5 +341,7 @@ func tagMCPRun(db *store.DB, runID string) {
 	if db == nil || runID == "" {
 		return
 	}
-	_ = db.SetRunSource(runID, "mcp")
+	if err := db.SetRunSource(runID, "mcp"); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: mcp: tag run source: %v\n", err)
+	}
 }

@@ -36,6 +36,9 @@
           "metric": {
             "type": "string"
           },
+          "start": {
+            "type": "string"
+          },
           "unit": {
             "type": "string"
           },

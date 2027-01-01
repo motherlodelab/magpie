@@ -160,7 +160,7 @@ func TestH9Verticals_UAHeadersAndErrors(t *testing.T) {
 				HTML:       []byte(`<html><head><script src="https://cdn.shopify.com/app.js"></script></head><body>ok</body></html>`),
 			},
 		}
-		u, _ := url.Parse("https://store.example/")
+		u := mustURL(t, "https://store.example/")
 		rec, err := ex.Extract(context.Background(), rf, u)
 		if err != nil {
 			t.Fatalf("Extract: %v", err)
@@ -183,6 +183,111 @@ func TestH9Verticals_UAHeadersAndErrors(t *testing.T) {
 		} {
 			if !strings.Contains(md, "`"+name+"`") {
 				t.Errorf("CatalogMarkdown missing %q", name)
+			}
+		}
+	})
+
+	t.Run("multi-word bare inputs normalize, match, and extract", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			input  string
+			resp   string
+			wantIn string
+		}{
+			{
+				name:   "keyword_suggest",
+				input:  "web scraping tools",
+				resp:   `["web scraping tools",["web scraping tools free","web scraping tools python"]]`,
+				wantIn: "web scraping tools",
+			},
+			{
+				name:   "nominatim_geocode",
+				input:  "1600 Amphitheatre Parkway Mountain View",
+				resp:   `[{"display_name":"1600 Amphitheatre Parkway, Mountain View, CA","lat":"37.422","lon":"-122.084","class":"building","type":"yes","importance":0.7,"address":{"city":"Mountain View","country":"United States"}}]`,
+				wantIn: "1600 Amphitheatre Parkway Mountain View",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ex, ok := vertical.Lookup(tc.name)
+				if !ok {
+					t.Fatalf("%s not registered", tc.name)
+				}
+				if ex.NormalizeInput == nil {
+					t.Fatalf("%s has nil NormalizeInput", tc.name)
+				}
+				norm, ok := ex.NormalizeInput(tc.input)
+				if !ok {
+					t.Fatalf("%s.NormalizeInput(%q) returned false", tc.name, tc.input)
+				}
+				u, err := url.Parse(norm)
+				if err != nil {
+					t.Fatalf("url.Parse(%q): %v", norm, err)
+				}
+				if !ex.Match(u) {
+					t.Fatalf("%s did not match normalized URL %q", tc.name, norm)
+				}
+				rf := &headerRecordingFetcher{
+					resp: &fetch.FetchResponse{StatusCode: 200, HTML: []byte(tc.resp)},
+				}
+				rec, err := ex.Extract(context.Background(), rf, u)
+				if err != nil {
+					t.Fatalf("Extract(%q): %v", norm, err)
+				}
+				if rec["query"] != tc.wantIn {
+					t.Errorf("query = %v, want %q", rec["query"], tc.wantIn)
+				}
+			})
+		}
+	})
+
+	t.Run("sec_financials prefers FY 10-K over 10-Q on same end date and emits start", func(t *testing.T) {
+		ex, _ := vertical.Lookup("sec_financials")
+		rf := &headerRecordingFetcher{
+			resp: &fetch.FetchResponse{
+				StatusCode: 200,
+				HTML: []byte(`{
+					"cik": 320193,
+					"entityName": "Apple Inc.",
+					"facts": {
+						"us-gaap": {
+							"Revenues": {
+								"units": {
+									"USD": [
+										{"val": 95000000000, "start": "2026-07-01", "end": "2026-09-30", "fy": 2026, "fp": "Q4", "form": "10-Q", "filed": "2026-11-02"},
+										{"val": 391000000000, "start": "2025-10-01", "end": "2026-09-30", "fy": 2026, "fp": "FY", "form": "10-K", "filed": "2026-11-01"}
+									]
+								}
+							}
+						}
+					}
+				}`),
+			},
+		}
+		rec, err := ex.Extract(context.Background(), rf, mustURL(t, "sec-financials://320193"))
+		if err != nil {
+			t.Fatalf("Extract: %v", err)
+		}
+		metrics, ok := rec["metrics"].([]map[string]any)
+		if !ok || len(metrics) != 1 {
+			t.Fatalf("metrics = %+v, want 1 revenue metric", rec["metrics"])
+		}
+		rev := metrics[0]
+		if rev["metric"] != "revenue" || rev["form"] != "10-K" || rev["start"] != "2025-10-01" || rev["end"] != "2026-09-30" {
+			t.Errorf("revenue = %+v, want FY 10-K with start 2025-10-01", rev)
+		}
+	})
+
+	t.Run("osm rejects NaN, Inf, and out-of-range bbox coordinates", func(t *testing.T) {
+		ex, _ := vertical.Lookup("osm")
+		for _, bad := range []string{
+			"osm://amenity=cafe?bbox=NaN,-122.4,37.8,-122.3",
+			"osm://amenity=cafe?bbox=Inf,-122.4,37.8,-122.3",
+			"osm://amenity=cafe?bbox=-95,-122.4,37.8,-122.3",
+			"osm://amenity=cafe?bbox=37.8,-122.4,37.7,-122.3",
+			"osm://amenity=cafe?bbox=37.7,-122.3,37.8,-122.4",
+		} {
+			if _, err := ex.Extract(context.Background(), &headerRecordingFetcher{}, mustURL(t, bad)); err == nil {
+				t.Errorf("osm(%q): want bbox validation error, got nil", bad)
 			}
 		}
 	})

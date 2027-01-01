@@ -292,7 +292,7 @@ var schemas = map[string]map[string]any{
 		"cik": tString(), "entity_name": tString(),
 		"metrics": tArrayOf(tObject(map[string]any{
 			"metric": tString(), "concept": tString(), "label": tString(),
-			"unit": tString(), "value": tNumber(), "end": tString(),
+			"unit": tString(), "value": tNumber(), "start": tString(), "end": tString(),
 			"filed": tString(), "form": tString(), "fy": tNumber(), "fp": tString(),
 		}, "metric", "concept", "unit", "value")),
 		"source_url": tString(),

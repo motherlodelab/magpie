@@ -277,6 +277,10 @@ func extractSECFinancials(ctx context.Context, f Fetcher, u *url.URL) (map[strin
 	return out, nil
 }
 
+func isAnnualForm(form, fp string) bool {
+	return fp == "FY" || form == "10-K" || form == "20-F" || form == "40-F"
+}
+
 func latestXBRLFact(concept map[string]any, metric, conceptName string) (map[string]any, bool) {
 	units := child(concept, "units")
 	if units == nil {
@@ -285,7 +289,9 @@ func latestXBRLFact(concept map[string]any, metric, conceptName string) (map[str
 	var best map[string]any
 	bestUnit := ""
 	bestEnd := ""
+	bestStart := ""
 	bestFiled := ""
+	bestAnnual := false
 	for unitName, rawList := range units {
 		arr, ok := rawList.([]any)
 		if !ok {
@@ -301,12 +307,24 @@ func latestXBRLFact(concept map[string]any, metric, conceptName string) (map[str
 				continue
 			}
 			end := str(m, "end")
+			start := str(m, "start")
 			filed := str(m, "filed")
-			if best == nil || end > bestEnd || (end == bestEnd && filed > bestFiled) {
+			annual := isAnnualForm(form, str(m, "fp"))
+			// Deterministic selection: newest end date wins; on ties prefer
+			// full-year (10-K/FY) over interim (10-Q), then earlier start
+			// (longer duration period, e.g. YTD over 3-month), then latest filed.
+			better := best == nil ||
+				end > bestEnd ||
+				(end == bestEnd && annual && !bestAnnual) ||
+				(end == bestEnd && annual == bestAnnual && start != "" && (bestStart == "" || start < bestStart)) ||
+				(end == bestEnd && annual == bestAnnual && start == bestStart && filed > bestFiled)
+			if better {
 				best = m
 				bestUnit = unitName
 				bestEnd = end
+				bestStart = start
 				bestFiled = filed
+				bestAnnual = annual
 			}
 		}
 	}
@@ -321,6 +339,9 @@ func latestXBRLFact(concept map[string]any, metric, conceptName string) (map[str
 	}
 	if lbl := str(concept, "label"); lbl != "" {
 		row["label"] = lbl
+	}
+	if bestStart != "" {
+		row["start"] = bestStart
 	}
 	if bestEnd != "" {
 		row["end"] = bestEnd
