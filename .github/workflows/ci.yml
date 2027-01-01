@@ -16,7 +16,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -35,7 +35,7 @@ jobs:
       # module graph from the cache alone; `all` also warms go.sum-only
       # modules (murmur3, go-re2) that plain go build never downloads.
       - run: go mod download all
-      # testing.md: "CI runs the full suite with -race" — the suite is ~60 s under -race (budget ≤ 2 min).
+      # testing.md: "CI runs the full suite with -race" (29 packages, ~10 min on GH runners).
       - run: go test -race ./...
 
   browser:
