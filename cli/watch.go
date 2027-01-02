@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/motherlodelab/magpie/clean"
@@ -136,10 +137,10 @@ func runWatch(ctx context.Context, rawURL string, o watchOptions) error {
 	if o.Once {
 		return check()
 	}
-	// Immediate first check, then ticker; Ctrl-C exits 0. Loop mode also
-	// drains due webhook rows between checks so transient sink failures
-	// retry without a separate daemon.
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	// Immediate first check, then ticker; Ctrl-C or SIGTERM exits 0 cleanly.
+	// Loop mode also drains due webhook rows between checks so transient sink
+	// failures retry without a separate daemon.
+	ctx, stop := watchSignalContext(ctx)
 	defer stop()
 	var q *webhook.Queue
 	if o.Webhook != "" {
@@ -166,4 +167,8 @@ func runWatch(ctx context.Context, rawURL string, o watchOptions) error {
 			}
 		}
 	}
+}
+
+func watchSignalContext(parent context.Context) (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 }

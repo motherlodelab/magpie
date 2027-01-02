@@ -1,0 +1,277 @@
+openapi: 3.0.3
+info:
+  title: Magpie Web Scraper API (Dify Custom Tool Subset)
+  version: "0.9.2"
+  description: >-
+    Curated OpenAPI 3.0.3 subset of Magpie's REST API for Dify Custom Tools.
+    All request objects set additionalProperties: false to match Magpie's strict
+    JSON decoder.
+servers:
+  - url: http://127.0.0.1:8080
+    description: Local Magpie server (replace with your HTTPS reverse-proxy URL)
+security:
+  - BearerAuth: []
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    ScrapeRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - url
+      properties:
+        url:
+          type: string
+          description: Absolute http(s) URL to scrape.
+        render:
+          type: string
+          enum: [auto, static, browser]
+          description: Rendering mode (default auto).
+        page_format:
+          type: string
+          enum: [markdown, llm, text, json, html, raw, tables, links, highlights]
+          description: Output format (default markdown).
+        vertical:
+          type: string
+          description: Optional zero-LLM vertical extractor name or "auto".
+        include:
+          type: array
+          items:
+            type: string
+          description: Optional CSS selectors to include.
+        exclude:
+          type: array
+          items:
+            type: string
+          description: Optional CSS selectors to exclude.
+    ScrapeResponse:
+      type: object
+      properties:
+        url:
+          type: string
+        final_url:
+          type: string
+        title:
+          type: string
+        markdown:
+          type: string
+        content:
+          type: string
+        from_cache:
+          type: boolean
+    SearchRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - query
+      properties:
+        query:
+          type: string
+          description: Search query string.
+        provider:
+          type: string
+          enum: [duckduckgo, brave, serper, serpapi, searxng, exa]
+          description: Search backend (default duckduckgo).
+        profile:
+          type: string
+          enum: [general, developer, academic]
+          description: Search profile (default general).
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+          description: Maximum hits to return (default 10).
+        scrape_top:
+          type: integer
+          minimum: 0
+          maximum: 20
+          description: Optionally scrape the top N search hits.
+    SearchResponse:
+      type: object
+      properties:
+        query:
+          type: string
+        hits:
+          type: array
+          items:
+            type: object
+    MapRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - site
+      properties:
+        site:
+          type: string
+          description: Site origin URL whose sitemap URLs to list.
+    MapResponse:
+      type: object
+      properties:
+        site:
+          type: string
+        urls:
+          type: array
+          items:
+            type: string
+        truncated:
+          type: boolean
+    ProbeRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - url
+      properties:
+        url:
+          type: string
+          description: Absolute http(s) URL to pre-flight without LLM or browser.
+    ProbeResponse:
+      type: object
+      properties:
+        url:
+          type: string
+        final_url:
+          type: string
+        status_code:
+          type: integer
+        quality:
+          type: string
+        recommendation:
+          type: object
+          properties:
+            strategy:
+              type: string
+            reason:
+              type: string
+            command:
+              type: string
+            alternatives:
+              type: array
+              items:
+                type: string
+    BrandRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - url
+      properties:
+        url:
+          type: string
+          description: Absolute http(s) URL to inspect brand colors, fonts, and logo.
+    BrandResponse:
+      type: object
+      properties:
+        url:
+          type: string
+        title:
+          type: string
+        colors:
+          type: array
+          items:
+            type: string
+        fonts:
+          type: array
+          items:
+            type: string
+        logo:
+          type: string
+        favicon:
+          type: string
+paths:
+  /api/v1/scrape:
+    post:
+      operationId: magpieScrapeUrl
+      summary: Scrape a URL into clean Markdown
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScrapeRequest"
+      responses:
+        "200":
+          description: Cleaned page content
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScrapeResponse"
+  /api/v1/search:
+    post:
+      operationId: magpieWebSearch
+      summary: Search the web and optionally scrape top results
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SearchRequest"
+      responses:
+        "200":
+          description: Ranked search results
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SearchResponse"
+  /api/v1/map:
+    post:
+      operationId: magpieMapSite
+      summary: Discover URLs from a site's sitemaps
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MapRequest"
+      responses:
+        "200":
+          description: Discovered URL list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MapResponse"
+  /api/v1/probe:
+    post:
+      operationId: magpieProbeUrl
+      summary: Pre-flight a URL for JS, bot challenges, robots.txt, and verticals
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProbeRequest"
+      responses:
+        "200":
+          description: Probe report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProbeResponse"
+  /api/v1/brand:
+    post:
+      operationId: magpieExtractBrand
+      summary: Extract brand colors, typography, logo, and favicon
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BrandRequest"
+      responses:
+        "200":
+          description: Brand surface metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BrandResponse"

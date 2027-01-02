@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -253,6 +254,13 @@ func (c *crawlContext) begin() error {
 	if !c.opts.Resume {
 		if err := c.db.BeginRun(c.runID, "crawl"); err != nil {
 			return err
+		}
+		if seeds := c.seedList(); len(seeds) > 0 {
+			if u, perr := url.Parse(seeds[0]); perr == nil && u.Host != "" {
+				if derr := c.db.SetRunDomain(c.runID, strings.ToLower(u.Host)); derr != nil {
+					fmt.Fprintf(os.Stderr, "warning: record domain: %v\n", derr)
+				}
+			}
 		}
 	} else {
 		if err := c.db.ResumeRun(c.runID); err != nil {

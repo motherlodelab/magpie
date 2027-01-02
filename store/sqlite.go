@@ -213,11 +213,12 @@ type RunInfo struct {
 	CacheHeals       int
 	Challenges       int
 	Source           string `json:"source,omitempty"`
+	Domain           string `json:"domain,omitempty"`
 }
 
 // runCols is the run_history column list scanned into RunInfo — one home
 // so GetRun and ListRuns cannot drift apart.
-const runCols = "run_id, command, started_at, finished_at, status, pages_ok, pages_err, prompt_tokens, completion_tokens, usd_estimate, fetch_pages, fetch_bytes, fetch_ms, proxy, error_kind, error_msg, project_id, cache_hits, cache_misses, cache_heals, challenges, source"
+const runCols = "run_id, command, started_at, finished_at, status, pages_ok, pages_err, prompt_tokens, completion_tokens, usd_estimate, fetch_pages, fetch_bytes, fetch_ms, proxy, error_kind, error_msg, project_id, cache_hits, cache_misses, cache_heals, challenges, source, domain"
 
 // GetRun reads a run_history status row; unknown ids error loudly.
 func (d *DB) GetRun(runID string) (RunInfo, error) {
@@ -225,7 +226,7 @@ func (d *DB) GetRun(runID string) (RunInfo, error) {
 	var finished sql.NullString
 	err := d.db.QueryRow(`SELECT `+runCols+` FROM run_history WHERE run_id=?`, runID).Scan(
 		&r.RunID, &r.Command, &r.StartedAt, &finished, &r.Status, &r.PagesOK, &r.PagesErr, &r.PromptTokens, &r.CompletionTokens, &r.USDEstimate,
-		&r.FetchPages, &r.FetchBytes, &r.FetchMs, &r.Proxy, &r.ErrorKind, &r.ErrorMsg, &r.ProjectID, &r.CacheHits, &r.CacheMisses, &r.CacheHeals, &r.Challenges, &r.Source)
+		&r.FetchPages, &r.FetchBytes, &r.FetchMs, &r.Proxy, &r.ErrorKind, &r.ErrorMsg, &r.ProjectID, &r.CacheHits, &r.CacheMisses, &r.CacheHeals, &r.Challenges, &r.Source, &r.Domain)
 	if err == sql.ErrNoRows {
 		return RunInfo{}, fmt.Errorf("store: unknown run_id %q", runID)
 	}
@@ -286,6 +287,24 @@ func (d *DB) SetRunSource(runID, source string) error {
 	}
 	if n == 0 {
 		return fmt.Errorf("store: set run source: %w %q", ErrUnknownRun, runID)
+	}
+	return nil
+}
+
+// SetRunDomain tags an existing run_history row with its normalized target
+// domain (lowercased, trimmed). Unknown run IDs fail loudly with ErrUnknownRun.
+func (d *DB) SetRunDomain(runID, domain string) error {
+	domain = strings.ToLower(strings.TrimSpace(domain))
+	res, err := d.db.Exec(`UPDATE run_history SET domain=? WHERE run_id=?`, domain, runID)
+	if err != nil {
+		return fmt.Errorf("store: set run domain: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: set run domain: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("store: set run domain: %w %q", ErrUnknownRun, runID)
 	}
 	return nil
 }

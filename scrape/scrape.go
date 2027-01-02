@@ -122,6 +122,11 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 	runStart := time.Now()
 	domain := domainOfURL(rawURL)
 	if !joined {
+		if domain != "" && domain != "file" {
+			if derr := d.DB.SetRunDomain(runID, domain); derr != nil {
+				fmt.Fprintf(os.Stderr, "warning: record domain: %v\n", derr)
+			}
+		}
 		logScrapeStart(runID, rawURL, domain)
 	}
 	finish := func(ok, er int, status string) {
@@ -235,6 +240,14 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 		Scope: o.Scope, StatusCode: page.StatusCode,
 		ContentType: page.Headers.Get("Content-Type"),
 	})
+	if err == nil && !joined {
+		if finalDomain := domainOfURL(cleaned.FinalURL); finalDomain != "" && finalDomain != "file" && finalDomain != domain {
+			domain = finalDomain
+			if derr := d.DB.SetRunDomain(runID, domain); derr != nil {
+				fmt.Fprintf(os.Stderr, "warning: record domain: %v\n", derr)
+			}
+		}
+	}
 	if err == nil {
 		err = maybeApplyPDFOCR(ctx, &cleaned, page.HTML, page.StatusCode, o)
 	}

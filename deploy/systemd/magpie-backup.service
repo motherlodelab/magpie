@@ -1,0 +1,27 @@
+[Unit]
+Description=Magpie SQLite cache.db online backup
+Documentation=https://magpiescraper.com/docs/server/
+
+[Service]
+Type=oneshot
+User=magpie
+Group=magpie
+EnvironmentFile=-/etc/magpie/magpie.env
+StateDirectory=magpie
+ReadWritePaths=/var/backups/magpie
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+# Leading ':' disables systemd env-var substitution so sh expands all variables safely.
+# Date format uses '%%' to escape systemd unit specifiers (systemd.unit(5)).
+ExecStart=:/usr/bin/env sh -eu -c '\
+  db="${MAGPIE_CACHE_DB:-/var/lib/magpie/cache.db}"; \
+  out_dir="/var/backups/magpie"; \
+  mkdir -p "$out_dir"; \
+  if [ ! -f "$db" ]; then echo "magpie-backup: $db not found; skipping"; exit 0; fi; \
+  ts="$(date -u +%%Y%%m%%dT%%H%%M%%SZ)"; \
+  dest="$out_dir/cache-$ts.db"; \
+  sqlite3 "$db" ".timeout 5000" ".backup \"$dest\""; \
+  chmod 0600 "$dest"; \
+  find "$out_dir" -maxdepth 1 -type f -name "cache-*.db" -mtime +14 -delete \
+'

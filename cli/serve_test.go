@@ -655,9 +655,136 @@ func TestServe_NoAPIFlag_Unmounted(t *testing.T) {
 	})
 	// The flags exist and --compat completes.
 	cmd := newServeCmd()
-	for _, f := range []string{"api", "compat", "max-jobs"} {
+	for _, f := range []string{"api", "compat", "max-jobs", "healthcheck"} {
 		if cmd.Flags().Lookup(f) == nil {
 			t.Errorf("serve missing --%s", f)
 		}
+	}
+}
+
+func TestServe_Healthcheck(t *testing.T) {
+	t.Run("healthy_ignores_proxy_and_stdio_config_and_zero_db", func(t *testing.T) {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/healthz" {
+				http.NotFound(w, r)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok")) //nolint:errcheck // test server response
+		}))
+		t.Cleanup(ts.Close)
+
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "never-created.db")
+		cfgPath := filepath.Join(dir, "config.yaml")
+		if err := os.WriteFile(cfgPath, []byte("serve_transport: stdio\ncache_db: "+dbPath+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("MAGPIE_CONFIG", cfgPath)
+		t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+		t.Setenv("http_proxy", "http://127.0.0.1:1")
+		t.Cleanup(resetGlobals)
+		resetGlobals()
+
+		addr := strings.TrimPrefix(ts.URL, "http://")
+		if err := runServe(t.Context(), serveOptions{Healthcheck: true, Addr: addr}); err != nil {
+			t.Fatalf("healthcheck healthy server failed: %v", err)
+		}
+		if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+			t.Errorf("healthcheck must not create DB at %s (stat err=%v)", dbPath, err)
+		}
+	})
+
+	t.Run("normalizes_wildcards", func(t *testing.T) {
+		cases := map[string]string{
+			"0.0.0.0:8080": "127.0.0.1:8080",
+			":8080":        "127.0.0.1:8080",
+			"[::]:8080":    "[::1]:8080",
+			"127.0.0.1:90": "127.0.0.1:90",
+		}
+		for in, want := range cases {
+			got, err := normalizeHealthcheckAddr(in)
+			if err != nil || got != want {
+				t.Errorf("normalizeHealthcheckAddr(%q) = (%q, %v), want (%q, nil)", in, got, err, want)
+			}
+		}
+	})
+
+	t.Run("unhealthy_503_and_closed_port_exit_1", func(t *testing.T) {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		t.Cleanup(ts.Close)
+		addr := strings.TrimPrefix(ts.URL, "http://")
+		if err := runServe(t.Context(), serveOptions{Healthcheck: true, Addr: addr}); codeOf(err) != 1 {
+			t.Errorf("503 healthcheck code = %d (err=%v), want 1", codeOf(err), err)
+		}
+		ts.Close()
+		if err := runServe(t.Context(), serveOptions{Healthcheck: true, Addr: addr}); codeOf(err) != 1 {
+			t.Errorf("closed port healthcheck code = %d (err=%v), want 1", codeOf(err), err)
+		}
+	})
+
+	t.Run("flag_conflicts_exit_2", func(t *testing.T) {
+		bad := []serveOptions{
+			{Healthcheck: true, API: true},
+			{Healthcheck: true, Metrics: true},
+			{Healthcheck: true, Compat: "firecrawl"},
+			{Healthcheck: true, Transport: "stdio"},
+		}
+		for _, o := range bad {
+			if err := runServe(t.Context(), o); codeOf(err) != 2 {
+				t.Errorf("opts %+v: code = %d (err=%v), want 2", o, codeOf(err), err)
+			}
+		}
+	})
+}
+
+func TestServe_TokenFileSecretsWarningException(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("posix file mode warning only")
+	}
+	if !isContainerSecretPath("/run/secrets/magpie_token") {
+		t.Errorf("expected /run/secrets/magpie_token to be recognized as container secret path")
+	}
+	if isContainerSecretPath("/run/secrets/../etc/passwd") {
+		t.Errorf("path traversal must not match /run/secrets/")
+	}
+	if isContainerSecretPath("/tmp/magpie.token") {
+		t.Errorf("regular temp path must not match /run/secrets/")
+	}
+
+	tmp := filepath.Join(t.TempDir(), "magpie.token")
+	if err := os.WriteFile(tmp, []byte("super-secret-token\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(tmp, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	tok, err := resolveServeToken(tmp, &stderr)
+	if err != nil {
+		t.Fatalf("resolveServeToken: %v", err)
+	}
+	if tok != "super-secret-token" {
+		t.Errorf("tok = %q, want super-secret-token", tok)
+	}
+	if !strings.Contains(stderr.String(), "chmod 0600") {
+		t.Errorf("expected chmod 0600 warning for world-readable regular file, got %q", stderr.String())
+	}
+}
+
+func TestServe_ReverseProxyHostHeader(t *testing.T) {
+	t.Parallel()
+	const tok = "proxy-test-token"
+	h := apiHandler(t, tok, nil, "")
+	// Simulates a reverse proxy (Caddy/nginx) forwarding to 127.0.0.1:8080:
+	// preserving foreign Host fails HostGuard with 403; rewriting Host to
+	// 127.0.0.1:8080 succeeds with 200.
+	if r := apiDo(t, h, http.MethodGet, "/healthz", "", "", "mcp.example.com", ""); r.status != http.StatusForbidden {
+		t.Errorf("GET /healthz with foreign Host = %d, want 403", r.status)
+	}
+	if r := apiDo(t, h, http.MethodGet, "/healthz", "", "", "127.0.0.1:8080", ""); r.status != http.StatusOK {
+		t.Errorf("GET /healthz with rewritten Host 127.0.0.1:8080 = %d, want 200", r.status)
 	}
 }

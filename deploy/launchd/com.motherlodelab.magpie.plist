@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.motherlodelab.magpie</string>
+
+  <!-- Never embed plaintext tokens in this plist (launchd plists are typically 0644).
+       Store the bearer token in ~/.config/magpie/serve.token with chmod 0600. -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/magpie</string>
+    <string>serve</string>
+    <string>--transport</string>
+    <string>http</string>
+    <string>--addr</string>
+    <string>127.0.0.1:8080</string>
+    <string>--api</string>
+    <string>--metrics</string>
+    <string>--log-format</string>
+    <string>json</string>
+    <string>--token-file</string>
+    <string>/Users/REPLACE_WITH_USER/.config/magpie/serve.token</string>
+  </array>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <true/>
+
+  <key>StandardOutPath</key>
+  <string>/Users/REPLACE_WITH_USER/Library/Logs/magpie/stdout.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>/Users/REPLACE_WITH_USER/Library/Logs/magpie/stderr.log</string>
+</dict>
+</plist>

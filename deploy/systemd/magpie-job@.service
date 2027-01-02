@@ -1,0 +1,24 @@
+[Unit]
+Description=Magpie scheduled recipe job (%i)
+Documentation=https://magpiescraper.com/docs/server/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=magpie
+Group=magpie
+EnvironmentFile=/etc/magpie/magpie.env
+StateDirectory=magpie
+CacheDirectory=magpie
+WorkingDirectory=/var/lib/magpie
+ExecStart=/usr/bin/magpie run /etc/magpie/jobs/%i.magpie.yaml
+# Optional health-check ping on success: set MAGPIE_JOB_PING_URL in /etc/magpie/magpie.env
+# (leave unset to disable). Leading '-:' ignores ping failure and disables systemd env substitution.
+ExecStartPost=-:/usr/bin/env sh -c 'test -n "${MAGPIE_JOB_PING_URL:-}" && curl -fsS -m 10 "${MAGPIE_JOB_PING_URL}" >/dev/null || true'
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
