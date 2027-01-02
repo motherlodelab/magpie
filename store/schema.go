@@ -269,6 +269,8 @@ var (
 		{"challenges", "INTEGER NOT NULL DEFAULT 0"},
 		// Invocation source attribution (F-65): "" | "app" | "cli" | "mcp" | "job".
 		{"source", "TEXT NOT NULL DEFAULT ''"},
+		// Primary target domain for per-domain health telemetry (F-82).
+		{"domain", "TEXT NOT NULL DEFAULT ''"},
 	}
 	matrixColumn = []colDef{{"matrix", "TEXT NOT NULL DEFAULT ''"}}
 	sourceColumn = []colDef{{"source", "TEXT NOT NULL DEFAULT ''"}}
@@ -280,6 +282,9 @@ func (d *DB) migrateRunHistory() error {
 	}
 	if _, err := d.db.Exec(`CREATE INDEX IF NOT EXISTS idx_run_history_project ON run_history(project_id, started_at DESC)`); err != nil {
 		return fmt.Errorf("store: migrate run_history: index project_id: %w", err)
+	}
+	if _, err := d.db.Exec(`CREATE INDEX IF NOT EXISTS idx_run_history_domain ON run_history(domain, started_at DESC)`); err != nil {
+		return fmt.Errorf("store: migrate run_history: index domain: %w", err)
 	}
 	return nil
 }

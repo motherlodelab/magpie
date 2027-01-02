@@ -8,3 +8,5 @@
 .mcp.json
 .scratch/
 /*.csv
+__pycache__/
+*.pyc

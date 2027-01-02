@@ -34,6 +34,8 @@ func newInitCmd() *cobra.Command {
 		all    bool
 		dryRun bool
 		check  bool
+		list   bool
+		asJSON bool
 	)
 	validClients := strings.Join(append(clients.Names(), "generic"), "|")
 	cmd := &cobra.Command{
@@ -49,13 +51,16 @@ env block; keys flow from your own environment.
 Modes (mutually exclusive):
   --client <id|generic>  Write one client's config (or print generic JSON)
   --all                  Write all detected installed global clients
-  --check                Verify configured client files, binary, and MCP handshake`,
+  --check                Verify configured client files, binary, and MCP handshake
+  --list [--json]        List all supported clients with detected/configured status`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runInit(cmd.Context(), initOptions{
 				Client: client,
 				All:    all,
 				DryRun: dryRun,
 				Check:  check,
+				List:   list,
+				JSON:   asJSON,
 			})
 		},
 	}
@@ -63,6 +68,8 @@ Modes (mutually exclusive):
 	cmd.Flags().BoolVar(&all, "all", false, "write to all detected installed global clients")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the stanza or planned writes to stdout instead of writing")
 	cmd.Flags().BoolVar(&check, "check", false, "validate configured client files, binary, and MCP handshake")
+	cmd.Flags().BoolVar(&list, "list", false, "list supported MCP clients with detected and configured status")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "output --list as JSON")
 	return cmd
 }
 
@@ -71,6 +78,17 @@ type initOptions struct {
 	All    bool
 	DryRun bool
 	Check  bool
+	List   bool
+	JSON   bool
+}
+
+// InitClientStatus is one row emitted by `magpie init --list --json`.
+type InitClientStatus struct {
+	ID            string `json:"id"`
+	Path          string `json:"path"`
+	Detected      bool   `json:"detected"`
+	Configured    bool   `json:"configured"`
+	ProjectScoped bool   `json:"project_scoped"`
 }
 
 func runInit(ctx context.Context, o initOptions) error {
@@ -84,17 +102,28 @@ func runInit(ctx context.Context, o initOptions) error {
 	if o.Check {
 		modes++
 	}
+	if o.List {
+		modes++
+	}
 	if modes == 0 {
-		return fail(2, "init: specify one of --client, --all, or --check")
+		return fail(2, "init: specify one of --client, --all, --check, or --list")
 	}
 	if modes > 1 {
-		return fail(2, "init: --client, --all, and --check are mutually exclusive")
+		return fail(2, "init: --client, --all, --check, and --list are mutually exclusive")
 	}
 	if o.Check && o.DryRun {
 		return fail(2, "init: --check and --dry-run cannot be combined")
 	}
+	if o.List && o.DryRun {
+		return fail(2, "init: --list and --dry-run cannot be combined")
+	}
+	if o.JSON && !o.List {
+		return fail(2, "init: --json requires --list")
+	}
 
 	switch {
+	case o.List:
+		return runInitList(o.JSON)
 	case o.Check:
 		return runInitCheck(ctx)
 	case o.All:
@@ -102,6 +131,54 @@ func runInit(ctx context.Context, o initOptions) error {
 	default:
 		return runInitClient(o.Client, o.DryRun)
 	}
+}
+
+func runInitList(asJSON bool) error {
+	d, err := initUserDirs()
+	if err != nil {
+		return fmt.Errorf("init: %w", err)
+	}
+	detectedSet := map[string]bool{}
+	for _, spec := range clients.Detect(d) {
+		detectedSet[spec.ID] = true
+	}
+	names := clients.Names()
+	items := make([]InitClientStatus, 0, len(names))
+	for _, id := range names {
+		spec, _ := clients.Lookup(id)
+		path := spec.Path(d)
+		_, cfgd, cerr := clients.CheckConfig(spec, path, "magpie")
+		configured := false
+		if cerr == nil {
+			configured = cfgd
+		} else if !errors.Is(cerr, clients.ErrJSONC) && cfgd && hasRemoteURL(spec, path, "magpie") {
+			configured = true
+		}
+		items = append(items, InitClientStatus{
+			ID:            spec.ID,
+			Path:          path,
+			Detected:      detectedSet[spec.ID],
+			Configured:    configured,
+			ProjectScoped: spec.ProjectScoped,
+		})
+	}
+	if asJSON {
+		b, err := json.MarshalIndent(items, "", "  ")
+		if err != nil {
+			return fmt.Errorf("init: %w", err)
+		}
+		fmt.Println(string(b))
+		return nil
+	}
+	fmt.Printf("%-16s %-10s %-11s %-8s %s\n", "CLIENT", "DETECTED", "CONFIGURED", "SCOPE", "PATH")
+	for _, it := range items {
+		scope := "global"
+		if it.ProjectScoped {
+			scope = "project"
+		}
+		fmt.Printf("%-16s %-10t %-11t %-8s %s\n", it.ID, it.Detected, it.Configured, scope, it.Path)
+	}
+	return nil
 }
 
 func runInitClient(client string, dryRun bool) error {

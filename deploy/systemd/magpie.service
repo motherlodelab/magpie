@@ -1,0 +1,32 @@
+[Unit]
+Description=Magpie headless MCP + REST API server
+Documentation=https://magpiescraper.com/docs/server/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=magpie
+Group=magpie
+EnvironmentFile=/etc/magpie/magpie.env
+StateDirectory=magpie
+CacheDirectory=magpie
+WorkingDirectory=/var/lib/magpie
+ExecStart=/usr/bin/magpie serve --transport http --addr ${MAGPIE_SERVE_ADDR} --api --metrics --log-format json --token-file /etc/magpie/serve.token
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=15s
+
+# Filesystem & kernel hardening.
+# NOTE: NoNewPrivileges is deliberately omitted so Chromium's SUID/user-namespace
+# sandbox can initialize when --render browser is used on Linux hosts.
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=false
+
+[Install]
+WantedBy=multi-user.target

@@ -224,6 +224,9 @@ func runCacheHeal(cmd *cobra.Command, _ []string) error {
 	if err := db.BeginRun(runID, "cache-heal"); err != nil {
 		return err
 	}
+	if derr := db.SetRunDomain(runID, domain); derr != nil {
+		fmt.Fprintf(os.Stderr, "warning: record domain: %v\n", derr)
+	}
 	tagRunProject(db, runID)
 	finished := false
 	finishHeal := func(ok, er int, status string) {

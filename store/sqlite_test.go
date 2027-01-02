@@ -1003,6 +1003,8 @@ func TestOpen_AdditiveTablesOnly(t *testing.T) {
 		"table:dataset_deltas",
 		// F-45 additive run_history.project_id index
 		"index:idx_run_history_project",
+		// F-82 additive run_history.domain index
+		"index:idx_run_history_domain",
 		// F-42a additive tables (archive_docs + archive_fts + FTS5 shadow tables)
 		"index:idx_archive_kind_url",
 		"index:idx_archive_run",

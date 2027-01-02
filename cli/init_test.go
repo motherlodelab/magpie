@@ -610,3 +610,101 @@ func TestInit_Check_HealthyAndBroken(t *testing.T) {
 		}
 	})
 }
+
+func TestInitList_JSONAndTable(t *testing.T) {
+	d := clients.Dirs{CWD: t.TempDir(), Home: t.TempDir(), ConfigDir: t.TempDir()}
+	withInitDirs(t, d)
+
+	// Install two global clients: cursor (configured) and codex (unconfigured),
+	// plus project-scoped claude-code with .mcp.json configured.
+	for _, dir := range []string{
+		filepath.Join(d.Home, ".cursor"),
+		filepath.Join(d.Home, ".codex"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cursorSpec, _ := clients.Lookup("cursor")
+	if err := clients.WriteStdio(cursorSpec, cursorSpec.Path(d), "magpie", exe(t)); err != nil {
+		t.Fatal(err)
+	}
+	ccSpec, _ := clients.Lookup("claude-code")
+	if err := clients.Merge(ccSpec.Path(d), "magpie", map[string]any{"url": "http://127.0.0.1:8080/mcp"}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("json_output", func(t *testing.T) {
+		resetGlobals()
+		root := rootCmd()
+		root.SetArgs([]string{"init", "--list", "--json"})
+		var runErr error
+		out, _ := captureOutput(t, func() {
+			runErr = root.Execute()
+		})
+		if runErr != nil {
+			t.Fatalf("init --list --json: %v", runErr)
+		}
+		var rows []InitClientStatus
+		if err := json.Unmarshal([]byte(out), &rows); err != nil {
+			t.Fatalf("decode json: %v\nout:\n%s", err, out)
+		}
+		if len(rows) != len(clients.Names()) {
+			t.Fatalf("len(rows) = %d, want %d", len(rows), len(clients.Names()))
+		}
+		byID := map[string]InitClientStatus{}
+		for _, r := range rows {
+			byID[r.ID] = r
+		}
+		if c := byID["cursor"]; !c.Detected || !c.Configured || c.ProjectScoped {
+			t.Errorf("cursor = %+v, want detected=true configured=true project_scoped=false", c)
+		}
+		if c := byID["codex"]; !c.Detected || c.Configured || c.ProjectScoped {
+			t.Errorf("codex = %+v, want detected=true configured=false project_scoped=false", c)
+		}
+		if c := byID["claude-code"]; c.Detected || !c.Configured || !c.ProjectScoped {
+			t.Errorf("claude-code = %+v, want detected=false configured=true project_scoped=true", c)
+		}
+		if c := byID["vscode"]; c.Detected || c.Configured || !c.ProjectScoped {
+			t.Errorf("vscode = %+v, want detected=false configured=false project_scoped=true", c)
+		}
+	})
+
+	t.Run("table_output", func(t *testing.T) {
+		resetGlobals()
+		root := rootCmd()
+		root.SetArgs([]string{"init", "--list"})
+		var runErr error
+		out, _ := captureOutput(t, func() {
+			runErr = root.Execute()
+		})
+		if runErr != nil {
+			t.Fatalf("init --list: %v", runErr)
+		}
+		for _, want := range []string{"CLIENT", "cursor", "codex", "claude-code", "project", "global"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("table missing %q:\n%s", want, out)
+			}
+		}
+	})
+
+	t.Run("flag_conflicts_exit_2", func(t *testing.T) {
+		bad := [][]string{
+			{"init", "--list", "--all"},
+			{"init", "--list", "--client", "cursor"},
+			{"init", "--list", "--check"},
+			{"init", "--list", "--dry-run"},
+			{"init", "--all", "--json"},
+			{"init", "--json"},
+		}
+		for _, args := range bad {
+			resetGlobals()
+			root := rootCmd()
+			root.SetArgs(args)
+			err := root.Execute()
+			if err == nil || exitCode(err) != 2 {
+				t.Errorf("args %v: err=%v (code=%d), want exit 2", args, err, exitCode(err))
+			}
+		}
+	})
+}

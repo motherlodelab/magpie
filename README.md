@@ -1289,6 +1289,11 @@ On a page that fails the quality gate, `scrape_url` with `suggest_api: true` sti
 HTTP mode: `magpie serve --transport http --addr 127.0.0.1:8089`.
 Details: `magpie serve --help`.
 
+**Self-hosted server & automation templates:**
+- Headless server guide (systemd, launchd, WinSW/NSSM, Docker Compose + Prometheus `/metrics`, Caddy/nginx TLS): [`docs/server.md`](docs/server.md) and [`deploy/`](deploy/).
+- Production DB exec-exporters (PostgreSQL `COPY`, Supabase PostgREST, DuckDB Parquet, S3/R2): [`examples/exporters/`](examples/exporters/README.md).
+- Automation & AI workflow templates (n8n, Dify OpenAPI 3.0.3, LangFlow): [`examples/integrations/`](examples/integrations/README.md).
+
 ## Custom builds & WASM plugins
 
 Compile-time modules register via `core.RegisterModule` in `init()` and

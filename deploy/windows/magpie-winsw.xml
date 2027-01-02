@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- WinSW v2/v3 service definition for Magpie headless server.
+     Never embed plaintext tokens in this XML (often world-readable).
+     Keep the token in C:\ProgramData\magpie\serve.token restricted via icacls. -->
+<service>
+  <id>magpie</id>
+  <name>Magpie Headless Server</name>
+  <description>Magpie MCP + REST API scraping server</description>
+  <executable>C:\ProgramData\magpie\bin\magpie.exe</executable>
+  <arguments>serve --transport http --addr 127.0.0.1:8080 --api --metrics --log-format json --token-file C:\ProgramData\magpie\serve.token</arguments>
+  <workingdirectory>C:\ProgramData\magpie</workingdirectory>
+  <env name="XDG_CONFIG_HOME" value="C:\ProgramData\magpie\config" />
+  <env name="XDG_DATA_HOME" value="C:\ProgramData\magpie\data" />
+  <env name="XDG_CACHE_HOME" value="C:\ProgramData\magpie\cache" />
+  <env name="MAGPIE_CACHE_DB" value="C:\ProgramData\magpie\data\cache.db" />
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>7</keepFiles>
+  </log>
+  <logpath>C:\ProgramData\magpie\logs</logpath>
+  <onfailure action="restart" delay="5 sec" />
+  <stoptimeout>15 sec</stoptimeout>
+</service>

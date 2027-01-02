@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -47,6 +48,7 @@ func newServeCmd() *cobra.Command {
 		metricsOn    bool
 		compat       string
 		maxJobs      int
+		healthcheck  bool
 	)
 	cmd := &cobra.Command{
 		Use:   "serve",
@@ -81,6 +83,7 @@ bearer token via --token-file or MAGPIE_SERVE_TOKEN.`,
 				Metrics:      metricsOn,
 				Compat:       compat,
 				MaxJobs:      maxJobs,
+				Healthcheck:  healthcheck,
 			})
 		},
 	}
@@ -92,6 +95,7 @@ bearer token via --token-file or MAGPIE_SERVE_TOKEN.`,
 	cmd.Flags().BoolVar(&metricsOn, "metrics", false, "expose Prometheus metrics at GET /metrics (HTTP transport only)")
 	cmd.Flags().StringVar(&compat, "compat", "", "compatibility mount: firecrawl adds Firecrawl v2 shapes under /v2/* (requires --api)")
 	cmd.Flags().IntVar(&maxJobs, "max-jobs", 2, "max background jobs (async crawl/research) running at once")
+	cmd.Flags().BoolVar(&healthcheck, "healthcheck", false, "probe http://<addr>/healthz and exit 0 on HTTP 200 (for container/service health checks)")
 	return cmd
 }
 
@@ -104,9 +108,18 @@ type serveOptions struct {
 	Metrics      bool
 	Compat       string
 	MaxJobs      int
+	Healthcheck  bool
 }
 
 func runServe(ctx context.Context, o serveOptions) error {
+	// --healthcheck runs pre-config/pre-DB so a default stdio config.yaml
+	// never rejects it and container health checks never touch cache.db.
+	if o.Healthcheck {
+		if o.API || o.Metrics || o.Compat != "" || o.Transport == "stdio" {
+			return fail(2, "serve: --healthcheck cannot be combined with --api, --metrics, --compat, or --transport stdio")
+		}
+		return runServeHealthcheck(ctx, o.Addr)
+	}
 	// Usage errors fail pre-I/O, before the token file or the DB is touched.
 	switch o.Compat {
 	case api.CompatNone, api.CompatFirecrawl:
@@ -286,7 +299,7 @@ func resolveServeToken(tokenFile string, stderr io.Writer) (string, error) {
 		if fi.IsDir() {
 			return "", fail(2, "serve: --token-file %s is a directory", tokenFile)
 		}
-		if runtime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0 && stderr != nil {
+		if runtime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0 && !isContainerSecretPath(tokenFile) && stderr != nil {
 			_, _ = fmt.Fprintf(stderr, "warning: token file %s is readable by others; chmod 0600\n", tokenFile) //nolint:errcheck // best-effort stderr warning
 		}
 		raw, err := io.ReadAll(io.LimitReader(f, maxTokenFileBytes+1))
@@ -418,4 +431,67 @@ func serveHTTP(ctx context.Context, srv *http.Server, ln net.Listener) error {
 		}
 		return nil
 	}
+}
+
+func isContainerSecretPath(p string) bool {
+	cleaned := filepath.ToSlash(filepath.Clean(p))
+	return strings.HasPrefix(cleaned, "/run/secrets/")
+}
+
+func normalizeHealthcheckAddr(addr string) (string, error) {
+	if strings.TrimSpace(addr) == "" {
+		addr = strings.TrimSpace(os.Getenv("MAGPIE_SERVE_ADDR"))
+	}
+	if addr == "" {
+		addr = defaultServeAddr
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", fail(2, "serve: invalid --addr %q: %v", addr, err)
+	}
+	p, perr := strconv.Atoi(port)
+	if perr != nil || p < 1 || p > 65535 {
+		return "", fail(2, "serve: invalid --addr %q: port %q must be 1-65535", addr, port)
+	}
+	switch host {
+	case "", "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
+	}
+	return net.JoinHostPort(host, port), nil
+}
+
+func runServeHealthcheck(ctx context.Context, addr string) error {
+	probeAddr, err := normalizeHealthcheckAddr(addr)
+	if err != nil {
+		return err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	target := "http://" + probeAddr + "/healthz"
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target, nil)
+	if err != nil {
+		return fail(1, "serve: healthcheck %s: %v", target, err)
+	}
+	client := &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{
+			Proxy: nil,
+		},
+	}
+	defer client.CloseIdleConnections()
+	resp, err := client.Do(req)
+	if err != nil {
+		return fail(1, "serve: healthcheck %s failed: %v", target, err)
+	}
+	defer func() { _ = resp.Body.Close() }()                    //nolint:errcheck // best-effort close
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096)) //nolint:errcheck // best-effort drain for connection reuse
+	if resp.StatusCode != http.StatusOK {
+		return fail(1, "serve: healthcheck %s returned HTTP %d", target, resp.StatusCode)
+	}
+	return nil
 }

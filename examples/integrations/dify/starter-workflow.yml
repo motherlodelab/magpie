@@ -1,0 +1,47 @@
+# Starter Dify Workflow DSL outline: URL input → Magpie scrape → LLM summary.
+# Import `magpie-dify-openapi.yaml` as a Custom Tool first, then configure your
+# Bearer token in Dify's tool authentication settings (never commit tokens here).
+version: "0.1.5"
+kind: app
+app:
+  name: Magpie URL Summarizer
+  mode: workflow
+  description: Fetch clean Markdown with Magpie and summarize it in a Dify workflow.
+workflow:
+  graph:
+    nodes:
+      - id: start
+        data:
+          type: start
+          title: Input URL
+          variables:
+            - variable: target_url
+              label: Target URL
+              type: text-input
+              required: true
+      - id: magpie_scrape
+        data:
+          type: tool
+          title: Magpie Scrape URL
+          provider_type: api
+          provider_name: Magpie
+          tool_name: magpieScrapeUrl
+          tool_parameters:
+            url: "{{#start.target_url#}}"
+            render: auto
+      - id: end
+        data:
+          type: end
+          title: Output
+          outputs:
+            - variable: scraped_markdown
+              value_selector:
+                - magpie_scrape
+                - text
+    edges:
+      - id: e1
+        source: start
+        target: magpie_scrape
+      - id: e2
+        source: magpie_scrape
+        target: end
