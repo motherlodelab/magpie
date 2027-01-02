@@ -35,6 +35,7 @@ var searchCellTimeout = 30 * time.Second
 
 // SearchMultiOptions configures a multi-query / multi-engine search.
 type SearchMultiOptions struct {
+	Profile   string // "" or "general", "developer", "academic"
 	Limit     int    // max hits per (query, provider) cell (0 → 10; valid 1..100)
 	Merge     string // "rrf" (default) or "interleave"
 	ScrapeTop int    // scrape the first N merged hits through the normal pipeline (0 = off)
@@ -74,6 +75,14 @@ func SearchMulti(ctx context.Context, d Deps, queries, providers []string, o Sea
 	if err != nil {
 		return SearchMultiResult{}, err
 	}
+	scopedQueries := make([]string, len(cleanQueries))
+	for i, q := range cleanQueries {
+		sq, perr := ApplySearchProfile(o.Profile, q)
+		if perr != nil {
+			return SearchMultiResult{}, perr
+		}
+		scopedQueries[i] = sq
+	}
 	keys := make(map[string]string, len(cleanProviders))
 	for _, p := range cleanProviders {
 		var key string
@@ -87,13 +96,14 @@ func SearchMulti(ctx context.Context, d Deps, queries, providers []string, o Sea
 	}
 
 	type cellSpec struct {
-		query  string
-		engine string
+		query       string
+		scopedQuery string
+		engine      string
 	}
 	cells := make([]cellSpec, 0, len(cleanQueries)*len(cleanProviders))
-	for _, q := range cleanQueries {
+	for i, q := range cleanQueries {
 		for _, p := range cleanProviders {
-			cells = append(cells, cellSpec{query: q, engine: p})
+			cells = append(cells, cellSpec{query: q, scopedQuery: scopedQueries[i], engine: p})
 		}
 	}
 
@@ -121,7 +131,7 @@ func SearchMulti(ctx context.Context, d Deps, queries, providers []string, o Sea
 		g.Go(func() error {
 			cellCtx, cancel := context.WithTimeout(gctx, searchCellTimeout)
 			defer cancel()
-			hits, capped, err := fetchProviderHits(cellCtx, client, c.engine, c.query, limit)
+			hits, capped, err := fetchProviderHits(cellCtx, client, c.engine, c.scopedQuery, limit)
 			if err != nil {
 				return fmt.Errorf("scrape: search %s (%q): %w", c.engine, c.query, err)
 			}
@@ -161,7 +171,7 @@ func SearchMulti(ctx context.Context, d Deps, queries, providers []string, o Sea
 	default:
 		records = mergeRRF(lists)
 	}
-	if err := scrapeTopHits(ctx, d, records, o.ScrapeTop); err != nil {
+	if err := scrapeTopHits(ctx, d, records, o.ScrapeTop, profileScrapeVertical(o.Profile)); err != nil {
 		return SearchMultiResult{}, err
 	}
 	return SearchMultiResult{Records: records, Capped: capped}, nil
@@ -470,23 +480,4 @@ func mergeInterleave(cells []searchCell) []SearchRecord {
 		}
 	}
 	return records
-}
-
-func scrapeTopHits(ctx context.Context, d Deps, records []SearchRecord, scrapeTop int) error {
-	if scrapeTop <= 0 || len(records) == 0 {
-		return nil
-	}
-	n := min(scrapeTop, len(records))
-	urls := make([]string, n)
-	for i := 0; i < n; i++ {
-		urls[i] = records[i].URL
-	}
-	items, err := Batch(ctx, d, urls, BatchOptions{Concurrency: DefaultBatchConcurrency})
-	if err != nil {
-		return fmt.Errorf("scrape: search scrape-top: %w", err)
-	}
-	for i := range items {
-		records[i].Page = &items[i]
-	}
-	return nil
 }

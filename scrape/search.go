@@ -121,6 +121,7 @@ const DefaultSearchProvider = "duckduckgo"
 // SearchOptions configures one search.
 type SearchOptions struct {
 	Provider  string // "" = DefaultSearchProvider
+	Profile   string // "" or "general", "developer", "academic"
 	Limit     int    // max hits (<= 0 → 10)
 	ScrapeTop int    // scrape the first N hits (0 = off)
 }
@@ -149,6 +150,10 @@ func Search(ctx context.Context, d Deps, query string, o SearchOptions) ([]Searc
 	if o.ScrapeTop < 0 {
 		return nil, &OptionsError{fmt.Sprintf("scrape: scrape-top %d must not be negative", o.ScrapeTop)}
 	}
+	scopedQuery, err := ApplySearchProfile(o.Profile, query)
+	if err != nil {
+		return nil, err
+	}
 	limit := o.Limit
 	if limit <= 0 {
 		limit = 10
@@ -167,7 +172,7 @@ func Search(ctx context.Context, d Deps, query string, o SearchOptions) ([]Searc
 	// deployment. Hit URLs from the SERP never dial through this client;
 	// scrape-top goes through scrape.Run's strict fetcher.
 	client := &http.Client{Transport: fetch.GuardedTransportWithOptions(fetch.SSRFOptions{AllowPrivate: true}), Timeout: 15 * time.Second}
-	hits, _, err := fetchProviderHits(ctx, client, provider, query, limit)
+	hits, _, err := fetchProviderHits(ctx, client, provider, scopedQuery, limit)
 	if err != nil {
 		return nil, fmt.Errorf("scrape: search %s: %w", provider, err)
 	}
@@ -179,7 +184,7 @@ func Search(ctx context.Context, d Deps, query string, o SearchOptions) ([]Searc
 		h.Position = i + 1
 		records[i] = SearchRecord{SearchHit: h}
 	}
-	if err := scrapeTopHits(ctx, d, records, o.ScrapeTop); err != nil {
+	if err := scrapeTopHits(ctx, d, records, o.ScrapeTop, profileScrapeVertical(o.Profile)); err != nil {
 		return nil, err
 	}
 	return records, nil

@@ -68,6 +68,7 @@ func (r *Recipe) Substitute(vars map[string]string) error {
 	}
 	r.resolved = resolved
 
+	substituted := make(map[*yaml.Node]bool, len(scalars))
 	for _, n := range scalars {
 		n.Value = varRef.ReplaceAllStringFunc(n.Value, func(m string) string {
 			sub := varRef.FindStringSubmatch(m)
@@ -79,6 +80,7 @@ func (r *Recipe) Substitute(vars map[string]string) error {
 		// The scalar is re-resolved on decode as if written plain: "${N}"
 		// becomes an int when the field is one, whatever the quoting.
 		n.Tag, n.Style = "", 0
+		substituted[n] = true
 	}
 	for i := 0; i+1 < len(r.root.Content); i += 2 {
 		switch k, v := r.root.Content[i], r.root.Content[i+1]; k.Value {
@@ -93,7 +95,7 @@ func (r *Recipe) Substitute(vars map[string]string) error {
 		}
 	}
 	if r.Kind == KindPipeline {
-		ps, err := decodePipelineSpec(r.root)
+		ps, err := decodePipelineSpec(r.root, substituted)
 		if err != nil {
 			return err
 		}

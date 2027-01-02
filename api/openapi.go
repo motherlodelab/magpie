@@ -41,9 +41,13 @@ func contentType(ct string) string {
 	return ct
 }
 
-func buildOpenAPI(routes []Route, version string) ([]byte, error) {
+func buildOpenAPI(routes []Route, version, baseURL string) ([]byte, error) {
 	if version == "" {
 		version = "dev"
+	}
+	baseURL = strings.TrimSpace(baseURL)
+	if baseURL == "" {
+		baseURL = "http://127.0.0.1:8080"
 	}
 	schemas := map[string]any{}
 	errSchema, err := jsonschema.For[ErrorBody](nil)
@@ -101,7 +105,7 @@ func buildOpenAPI(routes []Route, version string) ([]byte, error) {
 			"version":     version,
 			"description": "Local REST API of `magpie serve --api`. Errors: {error:{code, message, exit_code}} with the CLI's exit codes.",
 		},
-		"servers":    []any{map[string]any{"url": "http://127.0.0.1:8080"}},
+		"servers":    []any{map[string]any{"url": baseURL}},
 		"paths":      paths,
 		"components": map[string]any{"schemas": schemas},
 	}

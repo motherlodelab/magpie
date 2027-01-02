@@ -75,6 +75,7 @@ func TestExitCode(t *testing.T) {
 		{"sync invalid bundle", fmt.Errorf("sync pull: %w", msync.ErrInvalidBundle), 2},
 		{"sync missing s3 creds", fmt.Errorf("sync push: %w", msync.ErrMissingS3Credentials), 7},
 		{"usage cmdError", fail(3, "crawl: no records extracted"), 3},
+		{"joined cmdError", errors.Join(fail(2, "bad"), errors.New("other")), 2},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

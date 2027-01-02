@@ -126,7 +126,8 @@ func resolveConfig() (config.Config, error) {
 // crosses HTTP, so it is not part of the shared table. Handlers return
 // the error (with context attached) and never re-map.
 func exitCode(err error) int {
-	if ce, ok := err.(*cmdError); ok {
+	var ce *cmdError
+	if errors.As(err, &ce) {
 		return ce.code
 	}
 	if errors.Is(err, config.ErrInvalid) ||
@@ -151,19 +152,17 @@ func exitCode(err error) int {
 // mapping. Only Execute calls it; tests use exitCode to stay silent.
 func exitFor(err error) int {
 	code := exitCode(err)
+	var ce *cmdError
+	isCmdErr := errors.As(err, &ce)
 	if core.JSONLogging() {
-		msg := err.Error()
-		if ce, ok := err.(*cmdError); ok {
-			msg = ce.msg
-		}
 		core.LogEvent(slog.LevelError, "error", core.LogFields{
 			Status: "error",
-			Error:  msg,
+			Error:  err.Error(),
 		})
 		return code
 	}
-	if ce, ok := err.(*cmdError); ok {
-		fmt.Fprintln(os.Stderr, ce.msg)
+	if isCmdErr {
+		fmt.Fprintln(os.Stderr, err)
 		return code
 	}
 	if code == 1 {

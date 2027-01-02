@@ -5,6 +5,12 @@ import (
 	"strings"
 )
 
+// ValidateOptions customizes Recipe validation without adding caller-specific
+// formats (such as desktop external sinks) to core's default allowlists.
+type ValidateOptions struct {
+	ExtraSinkFormats []string
+}
+
 // Validate checks the shape rules that live on the recipe side alone: the
 // required keys of each kind, and crawl's url-or-seeds_file (the CLI
 // enforces that one in its cobra Args validator, which a recipe never
@@ -13,6 +19,22 @@ import (
 // validateXxx helpers, which both `magpie run` and the flag path call, so
 // no rule is written twice.
 func (r *Recipe) Validate() error {
+	return r.ValidateWith(ValidateOptions{})
+}
+
+// ValidateWith checks the shape rules on doc with opts.
+func ValidateWith(doc *Recipe, opts ValidateOptions) error {
+	if doc == nil {
+		return errors.New("recipe: nil recipe")
+	}
+	return doc.ValidateWith(opts)
+}
+
+// ValidateWith checks the shape rules on r with additional validation options.
+func (r *Recipe) ValidateWith(opts ValidateOptions) error {
+	if r == nil {
+		return errors.New("recipe: nil recipe")
+	}
 	if r.Scrape == nil && r.Crawl == nil && r.Batch == nil && r.Watch == nil && r.Research == nil && r.Pipeline == nil {
 		if r.Kind != KindPipeline || r.root != nil {
 			return errors.New("recipe: substitute before validate")
@@ -51,7 +73,7 @@ func (r *Recipe) Validate() error {
 		if r.Pipeline != nil {
 			steps = r.Pipeline.Steps
 		}
-		return validatePipeline(steps)
+		return validatePipeline(steps, opts)
 	}
 	return nil
 }

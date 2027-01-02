@@ -918,3 +918,119 @@ func TestEntityDossierRecipe_ValidatesAndRuns(t *testing.T) {
 		}
 	}
 }
+
+func TestRunPipeline_MultiSinkFaultIsolation(t *testing.T) {
+	testEnv(t, "cache.db")
+	installFakeDossierFetcher(t, "")
+	resetGlobals()
+	work := t.TempDir()
+
+	// Using a directory path as file output deterministically fails sink 1.
+	badSinkPath := filepath.Join(work, "dir-not-a-file")
+	if err := os.MkdirAll(badSinkPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	jsonOut := filepath.Join(work, "dossier.json")
+	mdOut := filepath.Join(work, "dossier.md")
+
+	doc := `version: 1
+kind: pipeline
+vars:
+  CIK: ""
+steps:
+  - id: target
+    type: source
+    config:
+      mode: urls
+      urls: ["https://example.com"]
+  - id: dns
+    type: extract
+    config: { vertical: dns, merge_as: dns, continue_on_error: true }
+  - id: skip-sec
+    type: extract
+    config: { vertical: sec_financials, target: "${CIK}", merge_as: sec_financials, continue_on_error: true }
+  - id: sink-fail
+    type: sink
+    config: { format: jsonl, out: "` + badSinkPath + `", continue_on_error: true }
+  - id: sink-json
+    type: sink
+    config: { format: json, out: "` + jsonOut + `", continue_on_error: true }
+  - id: sink-md
+    type: sink
+    config: { format: markdown, out: "` + mdOut + `", continue_on_error: true }
+`
+	p := writeRecipe(t, work, "multi-sink.yaml", doc)
+	_, stderr, err := runRecipeRoot(t, p)
+	if err == nil {
+		t.Fatalf("expected joined error from failing sink-fail, got nil (stderr=%s)", stderr)
+	}
+	if !strings.Contains(stderr, "sink-fail") {
+		t.Errorf("stderr = %q, want sink-fail error reported", stderr)
+	}
+
+	// Sink 2 (json) and Sink 3 (markdown) MUST still have succeeded!
+	rawJSON, rerr := os.ReadFile(jsonOut)
+	if rerr != nil {
+		t.Fatalf("sink-json did not write %s: %v", jsonOut, rerr)
+	}
+	var recs []map[string]any
+	if err := json.Unmarshal(rawJSON, &recs); err != nil {
+		t.Fatalf("sink-json invalid JSON array: %v\n%s", err, string(rawJSON))
+	}
+	if len(recs) != 1 || recs[0]["dns"] == nil {
+		t.Errorf("sink-json records = %#v, want 1 record with dns", recs)
+	}
+	if _, hasSec := recs[0]["sec_financials"]; hasSec {
+		t.Errorf("blank target step should have been skipped, got sec_financials=%#v", recs[0]["sec_financials"])
+	}
+
+	rawMD, merr := os.ReadFile(mdOut)
+	if merr != nil {
+		t.Fatalf("sink-md did not write %s: %v", mdOut, merr)
+	}
+	if !strings.Contains(string(rawMD), "# https://example.com") || !strings.Contains(string(rawMD), "## dns") {
+		t.Errorf("sink-md content unexpected:\n%s", string(rawMD))
+	}
+}
+
+func TestRunPipeline_DryRunPreservesStringCIKTarget(t *testing.T) {
+	doc := `version: 1
+kind: pipeline
+vars:
+  CIK: ""
+steps:
+  - id: target
+    type: source
+    config:
+      mode: urls
+      urls: ["https://example.com"]
+  - id: sec
+    type: extract
+    config:
+      vertical: sec_financials
+      target: "${CIK}"
+      merge_as: sec_financials
+`
+	for _, cik := range []string{"320193", "0000051143", ""} {
+		t.Run("cik="+cik, func(t *testing.T) {
+			testEnv(t, "cache.db")
+			resetGlobals()
+			p := writeRecipe(t, t.TempDir(), "cik.yaml", doc)
+			stdout, stderr, err := runRecipeRoot(t, p, "--dry-run", "--var", "CIK="+cik)
+			if err != nil {
+				t.Fatalf("dry-run CIK=%q failed: %v\nstderr:\n%s", cik, err, stderr)
+			}
+			d := parseDryRun(t, stdout)
+			var opts struct {
+				Steps []recipe.PipelineStep `json:"steps"`
+			}
+			if err := json.Unmarshal(d.Options, &opts); err != nil {
+				t.Fatalf("unmarshal options: %v", err)
+			}
+			got, ok := opts.Steps[1].Config["target"].(string)
+			if !ok || got != cik {
+				t.Errorf("dry-run step[1].config.target = %#v (%T), want string %q", opts.Steps[1].Config["target"], opts.Steps[1].Config["target"], cik)
+			}
+		})
+	}
+}

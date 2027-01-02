@@ -138,10 +138,12 @@ steps:
 	}
 	sinkCases := []string{
 		`{ format: jsonl, out: "a.jsonl" }`,
+		`{ format: json, out: "a.json" }`,
 		`{ format: csv, out: "a.csv" }`,
 		`{ format: xlsx, out: "a.xlsx" }`,
 		`{ format: sqlite, out: "a.db" }`,
 		`{ format: parquet, out: "a.parquet" }`,
+		`{ format: markdown, out: "a.md" }`,
 		`{ format: webhook, url: "https://hooks.example.com/in" }`,
 	}
 	for _, sk := range sinkCases {
@@ -249,7 +251,7 @@ func TestPipeline_RejectsInvalidSteps(t *testing.T) {
 			doc: "version: 1\nkind: pipeline\nsteps:\n" +
 				"  - id: s1\n    type: source\n    config: { mode: urls, urls: [\"https://example.com\"] }\n" +
 				"  - id: out\n    type: sink\n    config: { format: xml }\n",
-			want: `recipe: pipeline: step "out": sink config.format "xml" must be jsonl|csv|xlsx|sqlite|parquet|webhook`,
+			want: `recipe: pipeline: step "out": sink config.format "xml" must be jsonl|json|csv|xlsx|sqlite|parquet|markdown|webhook`,
 		},
 		{
 			name: "sink webhook missing url",
@@ -294,4 +296,134 @@ func TestPipeline_RejectsInvalidSteps(t *testing.T) {
 			t.Errorf("url = %#v", r.Steps[0].Config["url"])
 		}
 	})
+}
+
+func TestValidateWith_ExtraSinkFormatsAndCoreIsolation(t *testing.T) {
+	t.Parallel()
+
+	obsidianDoc := `version: 1
+kind: pipeline
+steps:
+  - id: s1
+    type: source
+    config: { mode: urls, urls: ["https://example.com"] }
+  - id: ex
+    type: extract
+    config:
+      vertical: sec_financials
+      url_field: "sec_url"
+      target: "0000320193"
+      merge_as: "sec_financials"
+  - id: out
+    type: sink
+    config:
+      format: obsidian
+      continue_on_error: true
+`
+	r, err := Parse([]byte(obsidianDoc))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if err := r.Substitute(nil); err != nil {
+		t.Fatalf("Substitute: %v", err)
+	}
+	// Core Validate MUST reject desktop-only sink formats like obsidian.
+	if err := r.Validate(); err == nil || !strings.Contains(err.Error(), `sink config.format "obsidian"`) {
+		t.Errorf("core Validate(obsidian) = %v, want rejection", err)
+	}
+	// ValidateWith with ExtraSinkFormats accepts obsidian/slack.
+	if err := ValidateWith(r, ValidateOptions{ExtraSinkFormats: []string{"obsidian", "slack"}}); err != nil {
+		t.Errorf("ValidateWith(extra obsidian) = %v, want nil", err)
+	}
+
+	// Invalid sink.continue_on_error (non-bool) must be rejected.
+	badContinue := `version: 1
+kind: pipeline
+steps:
+  - id: s1
+    type: source
+    config: { mode: urls, urls: ["https://example.com"] }
+  - id: out
+    type: sink
+    config: { format: json, continue_on_error: "yes" }
+`
+	if _, err := parseAll(t, badContinue, nil); err == nil || !strings.Contains(err.Error(), "sink config.continue_on_error must be a boolean") {
+		t.Errorf("non-bool sink.continue_on_error err = %v", err)
+	}
+
+	// Invalid extract.url_field / extract.target (non-string) must be rejected.
+	badURLField := `version: 1
+kind: pipeline
+steps:
+  - id: s1
+    type: source
+    config: { mode: urls, urls: ["https://example.com"] }
+  - id: ex
+    type: extract
+    config: { url_field: 123 }
+`
+	if _, err := parseAll(t, badURLField, nil); err == nil || !strings.Contains(err.Error(), "extract config.url_field must be a string") {
+		t.Errorf("non-string extract.url_field err = %v", err)
+	}
+
+	badTarget := `version: 1
+kind: pipeline
+steps:
+  - id: s1
+    type: source
+    config: { mode: urls, urls: ["https://example.com"] }
+  - id: ex
+    type: extract
+    config: { target: 999 }
+`
+	if _, err := parseAll(t, badTarget, nil); err == nil || !strings.Contains(err.Error(), "extract config.target must be a string") {
+		t.Errorf("non-string extract.target err = %v", err)
+	}
+
+	// Nil recipe receiver must return error instead of panicking.
+	var nilRecipe *Recipe
+	if err := nilRecipe.ValidateWith(ValidateOptions{}); err == nil || !strings.Contains(err.Error(), "nil recipe") {
+		t.Errorf("(*Recipe)(nil).ValidateWith() = %v, want nil recipe error", err)
+	}
+}
+
+func TestPipeline_SubstitutedStringTargetPreservesNumericAndOctalStrings(t *testing.T) {
+	t.Parallel()
+
+	doc := `version: 1
+kind: pipeline
+vars:
+  CIK: ""
+steps:
+  - id: s1
+    type: source
+    config: { mode: urls, urls: ["https://example.com"] }
+  - id: sec
+    type: extract
+    config:
+      vertical: sec_financials
+      target: "${CIK}"
+      merge_as: sec_financials
+`
+	cases := []struct {
+		name string
+		cik  string
+	}{
+		{name: "unpadded numeric", cik: "320193"},
+		{name: "octal-digit leading zero", cik: "0000051143"},
+		{name: "blank", cik: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := mustParseAll(t, doc, map[string]string{"CIK": tc.cik})
+			got, ok := r.Steps[1].Config["target"].(string)
+			if !ok {
+				t.Fatalf("extract config.target = %#v (%T), want string %q", r.Steps[1].Config["target"], r.Steps[1].Config["target"], tc.cik)
+			}
+			if got != tc.cik {
+				t.Errorf("extract config.target = %q, want exact %q", got, tc.cik)
+			}
+		})
+	}
 }

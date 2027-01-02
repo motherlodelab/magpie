@@ -27,10 +27,40 @@ var StepTypes = []StepType{StepSource, StepFilter, StepExtract, StepTransform, S
 
 var (
 	validSourceModes = []string{"urls", "map", "search", "watch"}
-	validSinkFormats = []string{"jsonl", "csv", "xlsx", "sqlite", "parquet", "webhook"}
+	validSinkFormats = []string{"jsonl", "json", "csv", "xlsx", "sqlite", "parquet", "markdown", "webhook"}
 	validExtractFmts = []string{"markdown", "text", "html", "llm", "json", "raw", "tables"}
 	validRenders     = []string{"auto", "static", "browser"}
 	pipelineStepKeys = map[string]bool{"id": true, "type": true, "config": true}
+
+	// pipelineStringConfigKeys lists pipeline step config keys whose substituted
+	// scalar values must always decode as exact strings (preserving leading
+	// zeros such as octal-digit CIKs like "0000051143", numeric IDs like
+	// "320193", and empty strings "") rather than YAML-inferred int/null.
+	pipelineStringConfigKeys = map[string]bool{
+		"target":    true,
+		"url":       true,
+		"url_field": true,
+		"merge_as":  true,
+		"query":     true,
+		"out":       true,
+		"format":    true,
+		"render":    true,
+		"vertical":  true,
+		"provider":  true,
+		"model":     true,
+		"schema":    true,
+		"mode":      true,
+		"merge":     true,
+		"secret":    true,
+	}
+	pipelineStringListConfigKeys = map[string]bool{
+		"urls":      true,
+		"queries":   true,
+		"include":   true,
+		"exclude":   true,
+		"wasm":      true,
+		"providers": true,
+	}
 )
 
 // PipelineSpec is the typed spec for `kind: pipeline` recipes.
@@ -76,11 +106,15 @@ func validatePipelineNode(root *yaml.Node) error {
 
 // decodePipelineSpec decodes `steps` from root using yaml.Decoder.KnownFields(true)
 // so unknown fields on PipelineSpec or PipelineStep are strictly rejected.
-func decodePipelineSpec(root *yaml.Node) (*PipelineSpec, error) {
+// Substituted scalar nodes under known string config keys are explicitly tagged
+// as !!str before re-encoding so numeric/octal strings (e.g. CIK "0000051143")
+// and empty strings survive untyped map[string]any decoding verbatim.
+func decodePipelineSpec(root *yaml.Node, substituted map[*yaml.Node]bool) (*PipelineSpec, error) {
 	stepsNode := findMapValue(root, "steps")
 	if stepsNode == nil {
 		return &PipelineSpec{}, nil
 	}
+	preservePipelineStringScalars(stepsNode, substituted)
 	wrap := &yaml.Node{
 		Kind: yaml.MappingNode,
 		Tag:  "!!map",
@@ -107,6 +141,32 @@ func decodePipelineSpec(root *yaml.Node) (*PipelineSpec, error) {
 	return &ps, nil
 }
 
+func preservePipelineStringScalars(stepsNode *yaml.Node, substituted map[*yaml.Node]bool) {
+	if stepsNode == nil || stepsNode.Kind != yaml.SequenceNode || len(substituted) == 0 {
+		return
+	}
+	for _, stepNode := range stepsNode.Content {
+		cfgNode := findMapValue(stepNode, "config")
+		if cfgNode == nil || cfgNode.Kind != yaml.MappingNode {
+			continue
+		}
+		for i := 0; i+1 < len(cfgNode.Content); i += 2 {
+			k, v := cfgNode.Content[i], cfgNode.Content[i+1]
+			if pipelineStringConfigKeys[k.Value] && v.Kind == yaml.ScalarNode && substituted[v] {
+				v.Tag = "!!str"
+				v.Style = yaml.DoubleQuotedStyle
+			} else if pipelineStringListConfigKeys[k.Value] && v.Kind == yaml.SequenceNode {
+				for _, item := range v.Content {
+					if item.Kind == yaml.ScalarNode && substituted[item] {
+						item.Tag = "!!str"
+						item.Style = yaml.DoubleQuotedStyle
+					}
+				}
+			}
+		}
+	}
+}
+
 func findMapValue(m *yaml.Node, key string) *yaml.Node {
 	if m == nil || m.Kind != yaml.MappingNode {
 		return nil
@@ -119,7 +179,7 @@ func findMapValue(m *yaml.Node, key string) *yaml.Node {
 	return nil
 }
 
-func validatePipeline(steps []PipelineStep) error {
+func validatePipeline(steps []PipelineStep, opts ValidateOptions) error {
 	if len(steps) == 0 {
 		return errors.New("recipe: pipeline: steps is required (at least one)")
 	}
@@ -139,14 +199,14 @@ func validatePipeline(steps []PipelineStep) error {
 		if !slices.Contains(StepTypes, st.Type) {
 			return fmt.Errorf("recipe: pipeline: step %q: unknown type %q (must be %s)", id, st.Type, stepTypeList())
 		}
-		if err := validatePipelineStep(id, st); err != nil {
+		if err := validatePipelineStep(id, st, opts); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func validatePipelineStep(id string, st PipelineStep) error {
+func validatePipelineStep(id string, st PipelineStep, opts ValidateOptions) error {
 	cfg := st.Config
 	switch st.Type {
 	case StepSource:
@@ -229,6 +289,16 @@ func validatePipelineStep(id string, st PipelineStep) error {
 				return fmt.Errorf("recipe: pipeline: step %q: extract config.merge_as must be a string", id)
 			}
 		}
+		if raw, exists := cfg["url_field"]; exists && raw != nil {
+			if _, ok := raw.(string); !ok {
+				return fmt.Errorf("recipe: pipeline: step %q: extract config.url_field must be a string", id)
+			}
+		}
+		if raw, exists := cfg["target"]; exists && raw != nil {
+			if _, ok := raw.(string); !ok {
+				return fmt.Errorf("recipe: pipeline: step %q: extract config.target must be a string", id)
+			}
+		}
 		if err := checkOptionalBool(cfg, "continue_on_error", id, "extract"); err != nil {
 			return err
 		}
@@ -239,12 +309,22 @@ func validatePipelineStep(id string, st PipelineStep) error {
 		}
 
 	case StepSink:
+		allowed := validSinkFormats
+		if len(opts.ExtraSinkFormats) > 0 {
+			allowed = make([]string, 0, len(validSinkFormats)+len(opts.ExtraSinkFormats))
+			allowed = append(allowed, validSinkFormats...)
+			for _, extra := range opts.ExtraSinkFormats {
+				if extra != "" && !slices.Contains(allowed, extra) {
+					allowed = append(allowed, extra)
+				}
+			}
+		}
 		format, ok := configStr(cfg, "format")
 		if !ok || strings.TrimSpace(format) == "" {
-			return fmt.Errorf("recipe: pipeline: step %q: sink config.format is required (must be %s)", id, strings.Join(validSinkFormats, "|"))
+			return fmt.Errorf("recipe: pipeline: step %q: sink config.format is required (must be %s)", id, strings.Join(allowed, "|"))
 		}
-		if !slices.Contains(validSinkFormats, format) {
-			return fmt.Errorf("recipe: pipeline: step %q: sink config.format %q must be %s", id, format, strings.Join(validSinkFormats, "|"))
+		if !slices.Contains(allowed, format) {
+			return fmt.Errorf("recipe: pipeline: step %q: sink config.format %q must be %s", id, format, strings.Join(allowed, "|"))
 		}
 		if format == "webhook" {
 			u, uok := configStr(cfg, "url")
@@ -252,6 +332,9 @@ func validatePipelineStep(id string, st PipelineStep) error {
 			if (!uok || strings.TrimSpace(u) == "") && (!ook || strings.TrimSpace(out) == "") {
 				return fmt.Errorf("recipe: pipeline: step %q: sink format \"webhook\" requires config.url", id)
 			}
+		}
+		if err := checkOptionalBool(cfg, "continue_on_error", id, "sink"); err != nil {
+			return err
 		}
 	}
 	return nil

@@ -260,12 +260,15 @@ func (s *Server) handleCompatScrape(w http.ResponseWriter, r *http.Request) {
 		timeout = scrape.MaxTimeout
 		warnings = append(warnings, fmt.Sprintf("timeout (capped at %s)", scrape.MaxTimeout))
 	}
+	defs := s.runtimeDefaults()
 	res, err := scrape.Run(r.Context(), s.deps.ScrapeDeps, req.URL, scrape.Options{
 		Schema: sch, PageFormat: pageFormat,
 		Scope:   clean.Scope{Include: req.IncludeTags, Exclude: req.ExcludeTags},
 		Actions: lines, Headers: headers, Timeout: timeout,
-		Provider: s.deps.DefaultProvider, Model: s.deps.DefaultModel, MaxCost: s.deps.MaxCost, UseCache: true,
+		Provider: defs.DefaultProvider, Model: defs.DefaultModel, MaxCost: defs.MaxCost,
+		OCRCmd: defs.OCRCmd, PDFRasterCmd: defs.PDFRasterCmd, UseCache: true,
 	})
+	s.tagRunSource(res.RunID)
 	if err != nil {
 		writeCompatError(w, r, err, 0)
 		return
@@ -438,8 +441,11 @@ func (s *Server) handleCompatSearch(w http.ResponseWriter, r *http.Request) {
 	out.Data.Web = make([]fireWebHit, 0, len(hits))
 	for _, h := range hits {
 		hit := fireWebHit{Title: h.Title, Description: h.Snippet, URL: h.URL}
-		if h.Page != nil && h.Page.OK {
-			hit.Markdown = h.Page.Markdown
+		if h.Page != nil {
+			s.tagRunSource(h.Page.RunID)
+			if h.Page.OK {
+				hit.Markdown = h.Page.Markdown
+			}
 		}
 		out.Data.Web = append(out.Data.Web, hit)
 	}

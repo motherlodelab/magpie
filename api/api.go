@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"reflect"
 	"strings"
 
@@ -35,6 +36,16 @@ const (
 // "body > 4 MiB → 400" row.
 const MaxBodyBytes = 4 << 20
 
+// RuntimeDefaults are the per-request server defaults resolved dynamically
+// when Deps.ResolveDefaults is set (e.g. from desktop live Settings).
+type RuntimeDefaults struct {
+	DefaultProvider string
+	DefaultModel    string
+	MaxCost         float64
+	OCRCmd          string
+	PDFRasterCmd    string
+}
+
 // Deps wires the server to storage, the pipeline and the registry;
 // mirrors mcp.Deps. SchemaDir is config.SchemaDir() passed from cli.
 type Deps struct {
@@ -48,12 +59,18 @@ type Deps struct {
 	Compat string
 	// Version fills info.version — the only thing /openapi.json discloses.
 	Version string
+	// BaseURL overrides OpenAPI servers[0].url (default "http://127.0.0.1:8080").
+	BaseURL string
 	// SchemaDir resolves schema_name through the shared schema library.
 	SchemaDir string
 	// OCRCmd and PDFRasterCmd forward configured external PDF OCR / raster
 	// commands into scrape.Options.
 	OCRCmd       string
 	PDFRasterCmd string
+	// ResolveDefaults, when non-nil, is called per request to read live
+	// defaults instead of snapshotted Deps fields. Implementations must be
+	// safe for concurrent use by multiple HTTP handler goroutines.
+	ResolveDefaults func() RuntimeDefaults
 	// ResolveProfile applies a request's `as` (a saved credential
 	// profile) to its cookies/headers — cli's resolver, injected so api
 	// never imports cli. nil = `as` is refused with 400.
@@ -128,7 +145,7 @@ type Server struct {
 
 func New(d Deps) *Server {
 	s := &Server{deps: d, bus: newBus()}
-	doc, err := buildOpenAPI(s.routes(), d.Version)
+	doc, err := buildOpenAPI(s.routes(), d.Version, d.BaseURL)
 	if err != nil {
 		panic(fmt.Sprintf("api: build openapi: %v", err))
 	}
@@ -139,6 +156,31 @@ func New(d Deps) *Server {
 		d.Jobs.SetOnFinished(s.jobFinished)
 	}
 	return s
+}
+
+func (s *Server) runtimeDefaults() RuntimeDefaults {
+	if s.deps.ResolveDefaults != nil {
+		return s.deps.ResolveDefaults()
+	}
+	return RuntimeDefaults{
+		DefaultProvider: s.deps.DefaultProvider,
+		DefaultModel:    s.deps.DefaultModel,
+		MaxCost:         s.deps.MaxCost,
+		OCRCmd:          s.deps.OCRCmd,
+		PDFRasterCmd:    s.deps.PDFRasterCmd,
+	}
+}
+
+// tagRunSource marks a run_history row as originating from the REST API.
+// Best-effort: ignores empty runIDs, nil DBs, or runs that failed before
+// BeginRun (store.ErrUnknownRun), logging unexpected DB errors to stderr.
+func (s *Server) tagRunSource(runID string) {
+	if runID == "" || s.deps.DB == nil {
+		return
+	}
+	if err := s.deps.DB.SetRunSource(runID, "api"); err != nil && !errors.Is(err, store.ErrUnknownRun) {
+		fmt.Fprintf(os.Stderr, "warning: api: tag run source: %v\n", err) //nolint:errcheck // best-effort stderr warning
+	}
 }
 
 // jobFinished publishes the terminal frame for a stored row (called by

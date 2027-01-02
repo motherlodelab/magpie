@@ -35,18 +35,20 @@ func (s *Server) handleScrape(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	defs := s.runtimeDefaults()
 	res, err := scrape.Run(r.Context(), s.deps.ScrapeDeps, req.URL, scrape.Options{
 		Schema: sch, Render: req.Render, PageFormat: req.PageFormat,
 		Scope:    clean.Scope{Include: req.Include, Exclude: req.Exclude},
-		Provider: s.deps.DefaultProvider, Model: s.deps.DefaultModel, MaxCost: s.deps.MaxCost,
+		Provider: defs.DefaultProvider, Model: defs.DefaultModel, MaxCost: defs.MaxCost,
 		Vertical: req.Vertical, Actions: req.Actions, Lang: req.Lang,
 		Headers: req.Headers, Cookies: req.Cookies, Session: req.Session, Browser: req.Browser, Profile: req.Profile,
 		CaptureXHR: req.CaptureXHR, SuggestAPI: req.SuggestAPI != nil && *req.SuggestAPI,
 		BlockAssets: boolOf(req.BlockAssets), BlockTrackers: boolOf(req.BlockTrackers),
 		CDP: req.CDP, Proxy: req.Proxy, UseCache: true, Timeout: time.Duration(req.TimeoutMS) * time.Millisecond,
 		Vision: req.Vision != nil && *req.Vision, MaxVisionPages: req.VisionPages,
-		OCRCmd: s.deps.OCRCmd, PDFRasterCmd: s.deps.PDFRasterCmd,
+		OCRCmd: defs.OCRCmd, PDFRasterCmd: defs.PDFRasterCmd,
 	})
+	s.tagRunSource(res.RunID)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -138,7 +140,8 @@ func (s *Server) handleBatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	provider, model := s.deps.DefaultProvider, s.deps.DefaultModel
+	defs := s.runtimeDefaults()
+	provider, model := defs.DefaultProvider, defs.DefaultModel
 	if req.Provider != "" {
 		provider = req.Provider
 	}
@@ -150,8 +153,11 @@ func (s *Server) handleBatch(w http.ResponseWriter, r *http.Request) {
 		Cookies: cookies, Session: req.Session, Lang: req.Lang, Headers: headers, CDP: req.CDP,
 		Scope:  clean.Scope{Include: req.Include, Exclude: req.Exclude, OnlyMainContent: req.OnlyMainContent != nil && *req.OnlyMainContent},
 		Schema: sch, Vertical: req.Vertical,
-		Provider: provider, Model: model, MaxCost: s.deps.MaxCost,
+		Provider: provider, Model: model, MaxCost: defs.MaxCost,
 	})
+	for _, it := range items {
+		s.tagRunSource(it.RunID)
+	}
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -230,7 +236,8 @@ func (s *Server) handleExtract(w http.ResponseWriter, r *http.Request) {
 	} else {
 		cleaned = clean.CleanedPage{Markdown: req.Content}
 	}
-	provider, model := s.deps.DefaultProvider, s.deps.DefaultModel
+	defs := s.runtimeDefaults()
+	provider, model := defs.DefaultProvider, defs.DefaultModel
 	if req.Provider != "" {
 		provider = req.Provider
 	}
@@ -243,6 +250,7 @@ func (s *Server) handleExtract(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	s.tagRunSource(runID)
 	finish := func(ok int, status string) {
 		if err := s.deps.DB.FinishRun(runID, ok, 0, status); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: api: finish run: %v\n", err) //nolint:errcheck // stderr warning; the response is the product
@@ -250,7 +258,7 @@ func (s *Server) handleExtract(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Prompt != "" {
 		pr, err := scrape.Prompt(r.Context(), deps, runID, scrape.PromptOptions{
-			Provider: provider, Model: model, MaxCost: s.deps.MaxCost,
+			Provider: provider, Model: model, MaxCost: defs.MaxCost,
 			System: "Reply with plain text only, no JSON.",
 			User:   req.Prompt + "\n\nContent:\n" + cleaned.Markdown, Purpose: "extract",
 		})
@@ -296,6 +304,7 @@ func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := scrape.Run(r.Context(), s.deps.ScrapeDeps, req.URL, scrape.Options{})
+	s.tagRunSource(res.RunID)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -333,10 +342,15 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(req.Queries) == 0 && len(req.Engines) == 0 && req.Merge == "" {
-		hits, err := scrape.Search(r.Context(), s.deps.ScrapeDeps, req.Query, scrape.SearchOptions{Provider: req.Provider, Limit: req.Limit, ScrapeTop: req.ScrapeTop})
+		hits, err := scrape.Search(r.Context(), s.deps.ScrapeDeps, req.Query, scrape.SearchOptions{Provider: req.Provider, Profile: req.Profile, Limit: req.Limit, ScrapeTop: req.ScrapeTop})
 		if err != nil {
 			writeError(w, r, err)
 			return
+		}
+		for _, h := range hits {
+			if h.Page != nil {
+				s.tagRunSource(h.Page.RunID)
+			}
 		}
 		if hits == nil {
 			hits = []scrape.SearchRecord{}
@@ -353,13 +367,18 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		providers = []string{req.Provider}
 	}
 	res, err := scrape.SearchMulti(r.Context(), s.deps.ScrapeDeps, queries, providers, scrape.SearchMultiOptions{
-		Limit: req.Limit, Merge: req.Merge, ScrapeTop: req.ScrapeTop,
+		Profile: req.Profile, Limit: req.Limit, Merge: req.Merge, ScrapeTop: req.ScrapeTop,
 	})
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
 	hits := res.Records
+	for _, h := range hits {
+		if h.Page != nil {
+			s.tagRunSource(h.Page.RunID)
+		}
+	}
 	if hits == nil {
 		hits = []scrape.SearchRecord{}
 	}

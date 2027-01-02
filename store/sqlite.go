@@ -270,11 +270,24 @@ func (d *DB) SetRunProxy(runID, proxy string) error {
 	return nil
 }
 
+// ErrUnknownRun reports that a run_history row with the given run_id does not exist.
+var ErrUnknownRun = errors.New("unknown run_id")
+
 // SetRunSource tags an existing run_history row with its invocation source
 // ("app", "cli", "mcp", "job", or "" for legacy). Unknown run IDs fail loudly.
 func (d *DB) SetRunSource(runID, source string) error {
-	return d.execOne("set run source", fmt.Sprintf("unknown run_id %q", runID),
-		`UPDATE run_history SET source=? WHERE run_id=?`, source, runID)
+	res, err := d.db.Exec(`UPDATE run_history SET source=? WHERE run_id=?`, source, runID)
+	if err != nil {
+		return fmt.Errorf("store: set run source: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: set run source: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("store: set run source: %w %q", ErrUnknownRun, runID)
+	}
+	return nil
 }
 
 // maxErrorMsg caps run_history.error_msg (runes) so an unbounded error
