@@ -15,17 +15,18 @@ import (
 
 func newSearchCmd() *cobra.Command {
 	var providers []string
-	var merge, out string
+	var profile, merge, out string
 	var limit, scrapeTop int
 	cmd := &cobra.Command{
 		Use:   "search <query>...",
 		Short: "Search the web via BYOK/no-key SERP providers, optionally scrape the top hits",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runSearch(cmd.Context(), args, providers, limit, merge, cmd.Flags().Changed("merge"), scrapeTop, out)
+			return runSearch(cmd.Context(), args, providers, profile, limit, merge, cmd.Flags().Changed("merge"), scrapeTop, out)
 		},
 	}
 	cmd.Flags().StringArrayVar(&providers, "provider", nil, "brave|serper|serpapi|searxng|exa|duckduckgo (repeatable; default duckduckgo — zero-key)")
+	cmd.Flags().StringVar(&profile, "profile", "general", "search profile: general|developer|academic")
 	cmd.Flags().IntVar(&limit, "limit", 10, "max hits per query and provider (1..100)")
 	cmd.Flags().StringVar(&merge, "merge", "rrf", "merge strategy: rrf|interleave")
 	cmd.Flags().IntVar(&scrapeTop, "scrape-top", 0, "scrape the first N hits through the normal pipeline")
@@ -33,12 +34,15 @@ func newSearchCmd() *cobra.Command {
 	return cmd
 }
 
-func runSearch(ctx context.Context, queries, providers []string, limit int, merge string, mergeChanged bool, scrapeTop int, out string) error {
+func runSearch(ctx context.Context, queries, providers []string, profile string, limit int, merge string, mergeChanged bool, scrapeTop int, out string) error {
 	if limit < 1 || limit > scrape.MaxSearchLimit {
 		return fail(2, "search: --limit %d must be between 1 and %d", limit, scrape.MaxSearchLimit)
 	}
 	if merge != "" && merge != "rrf" && merge != "interleave" {
 		return fail(2, "search: --merge %q unknown (want rrf|interleave)", merge)
+	}
+	if _, err := scrape.ApplySearchProfile(profile, ""); err != nil {
+		return err
 	}
 	cfg, db, err := openConfigDB()
 	if err != nil {
@@ -54,12 +58,12 @@ func runSearch(ctx context.Context, queries, providers []string, limit int, merg
 			provider = providers[0]
 		}
 		records, err = scrape.Search(ctx, deps, queries[0], scrape.SearchOptions{
-			Provider: provider, Limit: limit, ScrapeTop: scrapeTop,
+			Provider: provider, Profile: profile, Limit: limit, ScrapeTop: scrapeTop,
 		})
 	} else {
 		var res scrape.SearchMultiResult
 		res, err = scrape.SearchMulti(ctx, deps, queries, providers, scrape.SearchMultiOptions{
-			Limit: limit, Merge: merge, ScrapeTop: scrapeTop,
+			Profile: profile, Limit: limit, Merge: merge, ScrapeTop: scrapeTop,
 		})
 		records = res.Records
 		for _, c := range res.Capped {

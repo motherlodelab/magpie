@@ -452,6 +452,7 @@ type SearchIn struct {
 	Queries   StringList `json:"queries,omitempty" jsonschema:"multiple search queries to fan out and merge (mutually exclusive with query)"`
 	Provider  string     `json:"provider,omitempty" jsonschema:"brave, serper, serpapi, searxng, exa, or duckduckgo (default duckduckgo — zero-key; mutually exclusive with engines)"`
 	Engines   StringList `json:"engines,omitempty" jsonschema:"multiple search providers to fan out across: brave, serper, serpapi, searxng, exa, duckduckgo (mutually exclusive with provider)"`
+	Profile   string     `json:"profile,omitempty" jsonschema:"search profile: general (default), developer, or academic"`
 	Limit     FlexInt    `json:"limit,omitempty" jsonschema:"max hits per query and provider (default 10, 1..100)"`
 	Merge     string     `json:"merge,omitempty" jsonschema:"merge strategy for multi-query/multi-engine search: rrf (default) or interleave"`
 	ScrapeTop FlexInt    `json:"scrape_top,omitempty" jsonschema:"scrape the first N hits through the normal pipeline"`
@@ -482,7 +483,7 @@ func handleSearch(d Deps) func(context.Context, *sdk.CallToolRequest, SearchIn) 
 		}
 		if len(in.Queries) == 0 && len(in.Engines) == 0 && in.Merge == "" {
 			records, err := scrape.Search(ctx, d.ScrapeDeps, in.Query, scrape.SearchOptions{
-				Provider: in.Provider, Limit: int(in.Limit), ScrapeTop: int(in.ScrapeTop),
+				Provider: in.Provider, Profile: in.Profile, Limit: int(in.Limit), ScrapeTop: int(in.ScrapeTop),
 			})
 			if err != nil {
 				return nil, SearchOut{}, fmt.Errorf("mcp: search: %w", err)
@@ -501,7 +502,7 @@ func handleSearch(d Deps) func(context.Context, *sdk.CallToolRequest, SearchIn) 
 			providers = []string{in.Provider}
 		}
 		res, err := scrape.SearchMulti(ctx, d.ScrapeDeps, queries, providers, scrape.SearchMultiOptions{
-			Limit: int(in.Limit), Merge: in.Merge, ScrapeTop: int(in.ScrapeTop),
+			Profile: in.Profile, Limit: int(in.Limit), Merge: in.Merge, ScrapeTop: int(in.ScrapeTop),
 		})
 		if err != nil {
 			return nil, SearchOut{}, fmt.Errorf("mcp: search: %w", err)

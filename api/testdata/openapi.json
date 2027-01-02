@@ -1700,6 +1700,10 @@
             },
             "description": "multiple search providers to fan out across: brave, serper, serpapi, searxng, exa, duckduckgo (mutually exclusive with provider)"
           },
+          "profile": {
+            "type": "string",
+            "description": "search profile: general (default), developer, or academic"
+          },
           "limit": {
             "type": "integer",
             "description": "max hits per query and provider (default 10, 1..100)"

@@ -521,6 +521,7 @@ func (in *SearchIn) UnmarshalJSON(data []byte) error {
 		Queries   json.RawMessage `json:"queries"`
 		Provider  string          `json:"provider"`
 		Engines   json.RawMessage `json:"engines"`
+		Profile   string          `json:"profile"`
 		Limit     json.RawMessage `json:"limit"`
 		Merge     string          `json:"merge"`
 		ScrapeTop json.RawMessage `json:"scrape_top"`
@@ -528,7 +529,7 @@ func (in *SearchIn) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &sh); err != nil {
 		return err
 	}
-	in.Query, in.Provider, in.Merge = sh.Query, sh.Provider, sh.Merge
+	in.Query, in.Provider, in.Profile, in.Merge = sh.Query, sh.Provider, sh.Profile, sh.Merge
 	if err := decodeFlexField("queries", sh.Queries, &in.Queries); err != nil {
 		return err
 	}

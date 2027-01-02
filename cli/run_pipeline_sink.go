@@ -13,11 +13,11 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/motherlodelab/magpie/crawl"
 	"github.com/motherlodelab/magpie/recipe"
 	"github.com/motherlodelab/magpie/store"
 	"github.com/motherlodelab/magpie/webhook"
 	"github.com/motherlodelab/magpie/xlsx"
-	"github.com/parquet-go/parquet-go"
 )
 
 func execPipelineSink(ctx context.Context, cmdDB *store.DB, st recipe.PipelineStep, state *pipelineState) error {
@@ -36,6 +36,34 @@ func execPipelineSink(ctx context.Context, cmdDB *store.DB, st recipe.PipelineSt
 				_ = closeFn() //nolint:errcheck // write already failed
 				return fmt.Errorf("pipeline: step %q: jsonl encode: %w", st.ID, err)
 			}
+		}
+		return closeFn()
+
+	case "json":
+		w, closeFn, err := openPipelineOut(outPath)
+		if err != nil {
+			return fmt.Errorf("pipeline: step %q: %w", st.ID, err)
+		}
+		recs := state.records
+		if recs == nil {
+			recs = []map[string]any{}
+		}
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(recs); err != nil {
+			_ = closeFn() //nolint:errcheck // write already failed
+			return fmt.Errorf("pipeline: step %q: json encode: %w", st.ID, err)
+		}
+		return closeFn()
+
+	case "markdown":
+		w, closeFn, err := openPipelineOut(outPath)
+		if err != nil {
+			return fmt.Errorf("pipeline: step %q: %w", st.ID, err)
+		}
+		if _, err := io.WriteString(w, recipe.FormatDossierMarkdown(state.records)); err != nil {
+			_ = closeFn() //nolint:errcheck // write already failed
+			return fmt.Errorf("pipeline: step %q: markdown write: %w", st.ID, err)
 		}
 		return closeFn()
 
@@ -108,35 +136,9 @@ func execPipelineSink(ctx context.Context, cmdDB *store.DB, st recipe.PipelineSt
 		if err != nil {
 			return fmt.Errorf("pipeline: step %q: %w", st.ID, err)
 		}
-		group := parquet.Group{}
-		for _, col := range cols {
-			group[col] = parquet.Optional(parquet.String())
-		}
-		schema := parquet.NewSchema("record", group)
-		schemaCols := schema.Columns()
-		pqCols := make([]string, len(schemaCols))
-		for i, path := range schemaCols {
-			pqCols[i] = path[0]
-		}
-		pw := parquet.NewGenericWriter[any](w, schema)
-		for _, rec := range state.records {
-			row := make(parquet.Row, len(pqCols))
-			for i, col := range pqCols {
-				v, ok := rec[col]
-				if !ok || v == nil {
-					row[i] = parquet.NullValue().Level(0, 0, i)
-					continue
-				}
-				row[i] = parquet.ValueOf(pipelineCellString(v)).Level(0, 1, i)
-			}
-			if _, err := pw.WriteRows([]parquet.Row{row}); err != nil {
-				_ = closeFn() //nolint:errcheck // write already failed
-				return fmt.Errorf("pipeline: step %q: parquet write: %w", st.ID, err)
-			}
-		}
-		if err := pw.Close(); err != nil {
-			_ = closeFn() //nolint:errcheck // close already failed
-			return fmt.Errorf("pipeline: step %q: parquet close: %w", st.ID, err)
+		if err := crawl.WriteParquetRecords(w, cols, state.records); err != nil {
+			_ = closeFn() //nolint:errcheck // write already failed
+			return fmt.Errorf("pipeline: step %q: %w", st.ID, err)
 		}
 		return closeFn()
 

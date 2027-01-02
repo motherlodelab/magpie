@@ -27,7 +27,7 @@ var StepTypes = []StepType{StepSource, StepFilter, StepExtract, StepTransform, S
 
 var (
 	validSourceModes = []string{"urls", "map", "search", "watch"}
-	validSinkFormats = []string{"jsonl", "csv", "xlsx", "sqlite", "parquet", "webhook"}
+	validSinkFormats = []string{"jsonl", "json", "csv", "xlsx", "sqlite", "parquet", "markdown", "webhook"}
 	validExtractFmts = []string{"markdown", "text", "html", "llm", "json", "raw", "tables"}
 	validRenders     = []string{"auto", "static", "browser"}
 	pipelineStepKeys = map[string]bool{"id": true, "type": true, "config": true}
@@ -119,7 +119,7 @@ func findMapValue(m *yaml.Node, key string) *yaml.Node {
 	return nil
 }
 
-func validatePipeline(steps []PipelineStep) error {
+func validatePipeline(steps []PipelineStep, opts ValidateOptions) error {
 	if len(steps) == 0 {
 		return errors.New("recipe: pipeline: steps is required (at least one)")
 	}
@@ -139,14 +139,14 @@ func validatePipeline(steps []PipelineStep) error {
 		if !slices.Contains(StepTypes, st.Type) {
 			return fmt.Errorf("recipe: pipeline: step %q: unknown type %q (must be %s)", id, st.Type, stepTypeList())
 		}
-		if err := validatePipelineStep(id, st); err != nil {
+		if err := validatePipelineStep(id, st, opts); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func validatePipelineStep(id string, st PipelineStep) error {
+func validatePipelineStep(id string, st PipelineStep, opts ValidateOptions) error {
 	cfg := st.Config
 	switch st.Type {
 	case StepSource:
@@ -229,6 +229,16 @@ func validatePipelineStep(id string, st PipelineStep) error {
 				return fmt.Errorf("recipe: pipeline: step %q: extract config.merge_as must be a string", id)
 			}
 		}
+		if raw, exists := cfg["url_field"]; exists && raw != nil {
+			if _, ok := raw.(string); !ok {
+				return fmt.Errorf("recipe: pipeline: step %q: extract config.url_field must be a string", id)
+			}
+		}
+		if raw, exists := cfg["target"]; exists && raw != nil {
+			if _, ok := raw.(string); !ok {
+				return fmt.Errorf("recipe: pipeline: step %q: extract config.target must be a string", id)
+			}
+		}
 		if err := checkOptionalBool(cfg, "continue_on_error", id, "extract"); err != nil {
 			return err
 		}
@@ -239,12 +249,22 @@ func validatePipelineStep(id string, st PipelineStep) error {
 		}
 
 	case StepSink:
+		allowed := validSinkFormats
+		if len(opts.ExtraSinkFormats) > 0 {
+			allowed = make([]string, 0, len(validSinkFormats)+len(opts.ExtraSinkFormats))
+			allowed = append(allowed, validSinkFormats...)
+			for _, extra := range opts.ExtraSinkFormats {
+				if extra != "" && !slices.Contains(allowed, extra) {
+					allowed = append(allowed, extra)
+				}
+			}
+		}
 		format, ok := configStr(cfg, "format")
 		if !ok || strings.TrimSpace(format) == "" {
-			return fmt.Errorf("recipe: pipeline: step %q: sink config.format is required (must be %s)", id, strings.Join(validSinkFormats, "|"))
+			return fmt.Errorf("recipe: pipeline: step %q: sink config.format is required (must be %s)", id, strings.Join(allowed, "|"))
 		}
-		if !slices.Contains(validSinkFormats, format) {
-			return fmt.Errorf("recipe: pipeline: step %q: sink config.format %q must be %s", id, format, strings.Join(validSinkFormats, "|"))
+		if !slices.Contains(allowed, format) {
+			return fmt.Errorf("recipe: pipeline: step %q: sink config.format %q must be %s", id, format, strings.Join(allowed, "|"))
 		}
 		if format == "webhook" {
 			u, uok := configStr(cfg, "url")
@@ -252,6 +272,9 @@ func validatePipelineStep(id string, st PipelineStep) error {
 			if (!uok || strings.TrimSpace(u) == "") && (!ook || strings.TrimSpace(out) == "") {
 				return fmt.Errorf("recipe: pipeline: step %q: sink format \"webhook\" requires config.url", id)
 			}
+		}
+		if err := checkOptionalBool(cfg, "continue_on_error", id, "sink"); err != nil {
+			return err
 		}
 	}
 	return nil

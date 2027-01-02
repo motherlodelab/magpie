@@ -122,20 +122,22 @@ func (s *Server) handleSummarize(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, badRequest("url is required"))
 		return
 	}
+	defs := s.runtimeDefaults()
 	provider := req.Provider
 	if provider == "" {
-		provider = s.deps.DefaultProvider
+		provider = defs.DefaultProvider
 	}
 	model := req.Model
 	if model == "" {
-		model = s.deps.DefaultModel
+		model = defs.DefaultModel
 	}
 	res, err := scrape.Summarize(r.Context(), s.deps.ScrapeDeps, req.URL, scrape.SummarizeOptions{
 		MaxSentences: req.MaxSentences,
 		Provider:     provider,
 		Model:        model,
-		MaxCost:      s.deps.MaxCost,
+		MaxCost:      defs.MaxCost,
 	})
+	s.tagRunSource(res.RunID)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -240,14 +242,17 @@ func (s *Server) handleRecipesRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRecipeScrape(w http.ResponseWriter, r *http.Request, rec *recipe.Recipe, dryRun bool) {
+	defs := s.runtimeDefaults()
 	opts := scrape.RecipeToScrapeOptions(rec.Scrape)
 	if opts.Provider == "" {
-		opts.Provider = s.deps.DefaultProvider
+		opts.Provider = defs.DefaultProvider
 	}
 	if opts.Model == "" {
-		opts.Model = s.deps.DefaultModel
+		opts.Model = defs.DefaultModel
 	}
-	opts.MaxCost = s.deps.MaxCost
+	opts.MaxCost = defs.MaxCost
+	opts.OCRCmd = defs.OCRCmd
+	opts.PDFRasterCmd = defs.PDFRasterCmd
 	sch, err := s.resolveSchema(r, nil, rec.Scrape.Schema)
 	if err != nil {
 		writeError(w, r, err)
@@ -268,6 +273,7 @@ func (s *Server) handleRecipeScrape(w http.ResponseWriter, r *http.Request, rec 
 		return
 	}
 	res, err := scrape.Run(r.Context(), s.deps.ScrapeDeps, rec.Scrape.URL, opts)
+	s.tagRunSource(res.RunID)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -288,14 +294,15 @@ func (s *Server) handleRecipeBatch(w http.ResponseWriter, r *http.Request, rec *
 		writeError(w, r, badRequest("%d URLs exceed the %d-URL cap", len(rec.Batch.URLs), scrape.MaxBatchURLs))
 		return
 	}
+	defs := s.runtimeDefaults()
 	opts := scrape.RecipeToBatchOptions(rec.Batch)
 	if opts.Provider == "" {
-		opts.Provider = s.deps.DefaultProvider
+		opts.Provider = defs.DefaultProvider
 	}
 	if opts.Model == "" {
-		opts.Model = s.deps.DefaultModel
+		opts.Model = defs.DefaultModel
 	}
-	opts.MaxCost = s.deps.MaxCost
+	opts.MaxCost = defs.MaxCost
 	sch, err := s.resolveSchema(r, nil, rec.Batch.Schema)
 	if err != nil {
 		writeError(w, r, err)
@@ -319,6 +326,9 @@ func (s *Server) handleRecipeBatch(w http.ResponseWriter, r *http.Request, rec *
 		return
 	}
 	items, err := scrape.Batch(r.Context(), s.deps.ScrapeDeps, rec.Batch.URLs, opts)
+	for _, it := range items {
+		s.tagRunSource(it.RunID)
+	}
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -394,6 +404,7 @@ func (s *Server) handleRecipeCrawl(w http.ResponseWriter, r *http.Request, rec *
 }
 
 func (s *Server) handleRecipeResearch(w http.ResponseWriter, r *http.Request, rec *recipe.Recipe, dryRun bool) {
+	defs := s.runtimeDefaults()
 	rs := rec.Research
 	opts := research.Options{
 		Provider:      rs.Provider,
@@ -403,13 +414,13 @@ func (s *Server) handleRecipeResearch(w http.ResponseWriter, r *http.Request, re
 		Effort:        rs.Effort,
 	}
 	if opts.Provider == "" {
-		opts.Provider = s.deps.DefaultProvider
+		opts.Provider = defs.DefaultProvider
 	}
 	if opts.Model == "" {
-		opts.Model = s.deps.DefaultModel
+		opts.Model = defs.DefaultModel
 	}
 	if opts.MaxCostUSD == 0 {
-		opts.MaxCostUSD = s.deps.MaxCost
+		opts.MaxCostUSD = defs.MaxCost
 		if opts.MaxCostUSD == 0 {
 			opts.MaxCostUSD = research.DefaultMaxCostUSD
 		}

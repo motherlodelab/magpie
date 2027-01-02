@@ -251,3 +251,48 @@ func TestWriter_FormatErrorNamesAllSix(t *testing.T) {
 		t.Errorf("err = %v, want %q", err, want)
 	}
 }
+
+func TestWriteParquetRecords_FlatAndNestedJSON(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	cols := []string{"url", "count", "active", "meta", "tags"}
+	rows := []map[string]any{
+		{
+			"url":    "https://acme.test",
+			"count":  42,
+			"active": true,
+			"meta":   map[string]any{"plan": "pro", "seats": 5},
+			"tags":   []string{"b2b", "saas"},
+		},
+		{
+			"url":    "https://beta.test",
+			"count":  nil,
+			"active": false,
+			"tags":   []any{"oss"},
+		},
+	}
+	if err := WriteParquetRecords(&buf, cols, rows); err != nil {
+		t.Fatalf("WriteParquetRecords: %v", err)
+	}
+
+	got := parquetRead(t, buf.Bytes())
+	if len(got) != 2 {
+		t.Fatalf("read back %d rows, want 2", len(got))
+	}
+	if got[0]["url"] != "https://acme.test" || got[0]["count"] != "42" || got[0]["active"] != "true" {
+		t.Errorf("row 0 scalars = %#v", got[0])
+	}
+	var gotMeta map[string]any
+	if err := json.Unmarshal([]byte(got[0]["meta"]), &gotMeta); err != nil {
+		t.Fatalf("row 0 meta json %q: %v", got[0]["meta"], err)
+	}
+	if gotMeta["plan"] != "pro" || gotMeta["seats"] != float64(5) {
+		t.Errorf("row 0 meta = %#v", gotMeta)
+	}
+	if got[0]["tags"] != `["b2b","saas"]` {
+		t.Errorf("row 0 tags = %q, want %q", got[0]["tags"], `["b2b","saas"]`)
+	}
+	if got[1]["url"] != "https://beta.test" || got[1]["count"] != "∅" || got[1]["meta"] != "∅" || got[1]["tags"] != `["oss"]` {
+		t.Errorf("row 1 = %#v", got[1])
+	}
+}

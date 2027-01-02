@@ -126,7 +126,8 @@ func (s *Server) runCrawlJob(ctx context.Context, job store.Job, req CrawlReques
 	if corpus {
 		format, out = "jsonl", os.DevNull
 	}
-	provider, model := s.deps.DefaultProvider, s.deps.DefaultModel
+	defs := s.runtimeDefaults()
+	provider, model := defs.DefaultProvider, defs.DefaultModel
 	var ex extract.Extractor
 	if !keyless {
 		key := ""
@@ -170,10 +171,11 @@ func (s *Server) runCrawlJob(ctx context.Context, job store.Job, req CrawlReques
 		Browser: req.Browser, Lang: req.Lang, Vertical: req.Vertical, Cookies: req.Cookies, Session: req.Session,
 		Headers: req.Headers, CDP: req.CDP, Render: req.Render,
 		BlockAssets: boolOf(req.BlockAssets), BlockTrackers: boolOf(req.BlockTrackers), Actions: req.Actions,
-		Provider: provider, Model: model, MaxCost: s.deps.MaxCost,
+		Provider: provider, Model: model, MaxCost: defs.MaxCost,
 		DB: s.deps.DB, Extractor: ex, OnRecord: onRecord,
 		Progress: func(done int) { s.bus.publish(job.ID, event{evProgress, ProgressEvent{Done: done}}) },
 	})
+	s.tagRunSource(job.RunID)
 	if err != nil {
 		if errors.Is(err, crawl.ErrSitemapOnlyEmpty) {
 			return crawlJobResult{Records: int(records.Load())}, nil
@@ -363,15 +365,16 @@ func (s *Server) handleResearch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, validation(errors.New("research: question: required")))
 		return
 	}
+	defs := s.runtimeDefaults()
 	opts := req.Options
 	if opts.Provider == "" {
-		opts.Provider = s.deps.DefaultProvider
+		opts.Provider = defs.DefaultProvider
 	}
 	if opts.Model == "" {
-		opts.Model = s.deps.DefaultModel
+		opts.Model = defs.DefaultModel
 	}
 	if opts.MaxCostUSD == 0 {
-		opts.MaxCostUSD = s.deps.MaxCost
+		opts.MaxCostUSD = defs.MaxCost
 		if opts.MaxCostUSD == 0 {
 			opts.MaxCostUSD = research.DefaultMaxCostUSD
 		}
@@ -408,6 +411,7 @@ func (s *Server) runResearchJob(ctx context.Context, job store.Job, question str
 				Session: ev.Session, SpentUSD: ev.SpentUSD, CapUSD: ev.CapUSD, Facts: ev.Facts, Usable: ev.Usable}})
 		},
 	})
+	s.tagRunSource(job.RunID)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

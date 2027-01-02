@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 
 	"github.com/motherlodelab/magpie/extract"
@@ -158,4 +159,72 @@ func parquetValue(v any, k parquetKind) (parquet.Value, error) {
 		return parquet.ValueOf(fmt.Sprintf("%v", v)), nil
 	}
 	return parquet.Value{}, fmt.Errorf("%w, got %T", errNotConvertible, v)
+}
+
+// WriteParquetRecords writes arbitrary record maps to w as a Parquet file with
+// one OPTIONAL string column per entry in cols. Scalar values are formatted as
+// strings, nil/absent entries are written as Parquet NULL, and nested maps or
+// slices are JSON-encoded so callers (CLI pipelines, desktop batch/pipeline
+// exports) share one Parquet writer without adding direct parquet-go imports.
+func WriteParquetRecords(w io.Writer, cols []string, rows []map[string]any) error {
+	if len(cols) == 0 {
+		return errors.New("crawl: parquet: no columns")
+	}
+	group := parquet.Group{}
+	for _, col := range cols {
+		if col == "" {
+			continue
+		}
+		group[col] = parquet.Optional(parquet.String())
+	}
+	if len(group) == 0 {
+		return errors.New("crawl: parquet: no columns")
+	}
+	schema := parquet.NewSchema("record", group)
+	schemaCols := schema.Columns()
+	pqCols := make([]string, len(schemaCols))
+	for i, path := range schemaCols {
+		pqCols[i] = path[0]
+	}
+
+	pw := parquet.NewGenericWriter[any](w, schema)
+	for _, rec := range rows {
+		row := make(parquet.Row, len(pqCols))
+		for i, col := range pqCols {
+			v, ok := rec[col]
+			if !ok || v == nil {
+				row[i] = parquet.NullValue().Level(0, 0, i)
+				continue
+			}
+			s, err := parquetRecordCell(v)
+			if err != nil {
+				return fmt.Errorf("crawl: parquet: field %q: %w", col, err)
+			}
+			row[i] = parquet.ValueOf(s).Level(0, 1, i)
+		}
+		if _, err := pw.WriteRows([]parquet.Row{row}); err != nil {
+			return fmt.Errorf("crawl: parquet: write: %w", err)
+		}
+	}
+	if err := pw.Close(); err != nil {
+		return fmt.Errorf("crawl: parquet: close: %w", err)
+	}
+	return nil
+}
+
+func parquetRecordCell(v any) (string, error) {
+	switch t := v.(type) {
+	case string:
+		return t, nil
+	case json.Number:
+		return t.String(), nil
+	case float64, float32, int, int64, int32, uint, uint64, uint32, bool:
+		return fmt.Sprintf("%v", t), nil
+	default:
+		b, err := json.Marshal(t)
+		if err != nil {
+			return "", err
+		}
+		return string(b), nil
+	}
 }
