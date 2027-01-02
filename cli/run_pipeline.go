@@ -180,7 +180,10 @@ func runPipeline(ctx context.Context, spec *recipe.PipelineSpec) error {
 			return serr
 		}
 	}
-	if len(sinkErrs) > 0 {
+	if len(sinkErrs) == 1 {
+		return sinkErrs[0]
+	}
+	if len(sinkErrs) > 1 {
 		return errors.Join(sinkErrs...)
 	}
 	return nil

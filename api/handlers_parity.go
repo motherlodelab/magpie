@@ -137,6 +137,7 @@ func (s *Server) handleSummarize(w http.ResponseWriter, r *http.Request) {
 		Model:        model,
 		MaxCost:      defs.MaxCost,
 	})
+	s.tagRunSource(res.ScrapeRunID)
 	s.tagRunSource(res.RunID)
 	if err != nil {
 		writeError(w, r, err)

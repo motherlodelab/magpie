@@ -379,4 +379,51 @@ steps:
 	if _, err := parseAll(t, badTarget, nil); err == nil || !strings.Contains(err.Error(), "extract config.target must be a string") {
 		t.Errorf("non-string extract.target err = %v", err)
 	}
+
+	// Nil recipe receiver must return error instead of panicking.
+	var nilRecipe *Recipe
+	if err := nilRecipe.ValidateWith(ValidateOptions{}); err == nil || !strings.Contains(err.Error(), "nil recipe") {
+		t.Errorf("(*Recipe)(nil).ValidateWith() = %v, want nil recipe error", err)
+	}
+}
+
+func TestPipeline_SubstitutedStringTargetPreservesNumericAndOctalStrings(t *testing.T) {
+	t.Parallel()
+
+	doc := `version: 1
+kind: pipeline
+vars:
+  CIK: ""
+steps:
+  - id: s1
+    type: source
+    config: { mode: urls, urls: ["https://example.com"] }
+  - id: sec
+    type: extract
+    config:
+      vertical: sec_financials
+      target: "${CIK}"
+      merge_as: sec_financials
+`
+	cases := []struct {
+		name string
+		cik  string
+	}{
+		{name: "unpadded numeric", cik: "320193"},
+		{name: "octal-digit leading zero", cik: "0000051143"},
+		{name: "blank", cik: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := mustParseAll(t, doc, map[string]string{"CIK": tc.cik})
+			got, ok := r.Steps[1].Config["target"].(string)
+			if !ok {
+				t.Fatalf("extract config.target = %#v (%T), want string %q", r.Steps[1].Config["target"], r.Steps[1].Config["target"], tc.cik)
+			}
+			if got != tc.cik {
+				t.Errorf("extract config.target = %q, want exact %q", got, tc.cik)
+			}
+		})
+	}
 }

@@ -17,6 +17,7 @@ const (
 	maxReadSheets      = 100
 	maxSheetCols       = 16384
 	maxSheetRows       = 1048576
+	maxWorkbookCells   = 5_000_000
 )
 
 // Sheet is one worksheet read losslessly from an OOXML (.xlsx) workbook.
@@ -99,7 +100,10 @@ func ReadSheets(data []byte) ([]Sheet, error) {
 		return nil, fmt.Errorf("xlsx: rels: %w", err)
 	}
 	if ok {
-		rels = parseWorkbookRels(relBytes)
+		rels, err = parseWorkbookRels(relBytes)
+		if err != nil {
+			return nil, fmt.Errorf("xlsx: rels: %w", err)
+		}
 	}
 
 	refs, err := parseWorkbookSheets(wbBytes)
@@ -112,8 +116,12 @@ func ReadSheets(data []byte) ([]Sheet, error) {
 
 	out := make([]Sheet, 0, len(refs))
 	seenTargets := make(map[string]bool, len(refs))
+	var totalCells int64
 	for i, ref := range refs {
-		target := resolveSheetPath(rels, ref.relID, i+1)
+		target, err := resolveSheetPath(rels, ref.relID, i+1)
+		if err != nil {
+			return nil, fmt.Errorf("xlsx: sheet %q: %w", ref.name, err)
+		}
 		if seenTargets[target] {
 			return nil, fmt.Errorf("xlsx: duplicate sheet target %q", target)
 		}
@@ -127,10 +135,11 @@ func ReadSheets(data []byte) ([]Sheet, error) {
 			out = append(out, Sheet{Name: ref.name})
 			continue
 		}
-		rows, err := parseSheetRows(sheetBytes, shared)
+		rows, sheetCells, err := parseSheetRows(sheetBytes, shared, maxWorkbookCells-totalCells)
 		if err != nil {
 			return nil, fmt.Errorf("xlsx: sheet %q: %w", ref.name, err)
 		}
+		totalCells += sheetCells
 		out = append(out, Sheet{Name: ref.name, Rows: rows})
 	}
 	return out, nil
@@ -162,35 +171,44 @@ func parseWorkbookSheets(data []byte) ([]sheetRef, error) {
 	return sheets, nil
 }
 
-func parseWorkbookRels(data []byte) map[string]string {
+func parseWorkbookRels(data []byte) (map[string]string, error) {
 	type rel struct {
-		ID     string `xml:"Id,attr"`
-		Target string `xml:"Target,attr"`
+		ID         string `xml:"Id,attr"`
+		Target     string `xml:"Target,attr"`
+		TargetMode string `xml:"TargetMode,attr"`
 	}
 	var doc struct {
 		Rels []rel `xml:"Relationship"`
 	}
 	if err := xml.Unmarshal(data, &doc); err != nil {
-		return nil
+		return nil, err
 	}
 	out := make(map[string]string, len(doc.Rels))
 	for _, r := range doc.Rels {
+		if strings.EqualFold(r.TargetMode, "External") {
+			continue
+		}
 		if r.ID != "" && r.Target != "" {
 			out[r.ID] = r.Target
 		}
 	}
-	return out
+	return out, nil
 }
 
-func resolveSheetPath(rels map[string]string, relID string, fallbackIdx int) string {
-	if target := rels[relID]; target != "" {
+func resolveSheetPath(rels map[string]string, relID string, fallbackIdx int) (string, error) {
+	if rawTarget := rels[relID]; rawTarget != "" {
+		target := strings.ReplaceAll(rawTarget, "\\", "/")
 		target = strings.TrimPrefix(target, "/")
 		if !strings.HasPrefix(target, "xl/") {
 			target = "xl/" + target
 		}
-		return path.Clean(target)
+		cleaned := path.Clean(target)
+		if !strings.HasPrefix(cleaned, "xl/") {
+			return "", fmt.Errorf("invalid sheet target %q", rawTarget)
+		}
+		return cleaned, nil
 	}
-	return fmt.Sprintf("xl/worksheets/sheet%d.xml", fallbackIdx)
+	return fmt.Sprintf("xl/worksheets/sheet%d.xml", fallbackIdx), nil
 }
 
 func parseSharedStrings(data []byte) ([]string, error) {
@@ -242,9 +260,10 @@ func parseSharedStrings(data []byte) ([]string, error) {
 	return out, nil
 }
 
-func parseSheetRows(data []byte, shared []string) ([][]string, error) {
+func parseSheetRows(data []byte, shared []string, cellsRemaining int64) ([][]string, int64, error) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
-	var rowMaps []map[int]string
+	rowMaps := map[int]map[int]string{}
+	numRows := 0
 	maxCols := 0
 	nextRow := 0
 
@@ -268,7 +287,7 @@ func parseSheetRows(data []byte, shared []string) ([][]string, error) {
 			break
 		}
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
@@ -279,12 +298,14 @@ func parseSheetRows(data []byte, shared []string) ([][]string, error) {
 				nextCol = 0
 				curRowIdx = nextRow
 				if rStr := xmlAttr(t.Attr, "r"); rStr != "" {
-					if rNum, err := strconv.Atoi(rStr); err == nil && rNum >= 1 {
-						if rNum > maxSheetRows {
-							return nil, fmt.Errorf("row index %d exceeds limit %d", rNum, maxSheetRows)
-						}
-						curRowIdx = rNum - 1
+					rNum, err := strconv.Atoi(rStr)
+					if err != nil || rNum < 1 {
+						return nil, 0, fmt.Errorf("invalid row index %q", rStr)
 					}
+					curRowIdx = rNum - 1
+				}
+				if curRowIdx >= maxSheetRows {
+					return nil, 0, fmt.Errorf("row index %d exceeds limit %d", curRowIdx+1, maxSheetRows)
 				}
 				if curRowIdx+1 > nextRow {
 					nextRow = curRowIdx + 1
@@ -299,7 +320,7 @@ func parseSheetRows(data []byte, shared []string) ([][]string, error) {
 						cellCol = nextCol
 					}
 					if cellCol >= maxSheetCols {
-						return nil, fmt.Errorf("column index %d exceeds limit %d", cellCol, maxSheetCols)
+						return nil, 0, fmt.Errorf("column index %d exceeds limit %d", cellCol, maxSheetCols)
 					}
 					nextCol = cellCol + 1
 					valBuf.Reset()
@@ -342,10 +363,10 @@ func parseSheetRows(data []byte, shared []string) ([][]string, error) {
 				}
 			case "row":
 				if inRow {
-					for len(rowMaps) <= curRowIdx {
-						rowMaps = append(rowMaps, nil)
-					}
 					rowMaps[curRowIdx] = curRow
+					if curRowIdx+1 > numRows {
+						numRows = curRowIdx + 1
+					}
 				}
 				inRow = false
 			}
@@ -356,18 +377,22 @@ func parseSheetRows(data []byte, shared []string) ([][]string, error) {
 		}
 	}
 
-	if len(rowMaps) == 0 {
-		return nil, nil
+	if numRows == 0 {
+		return nil, 0, nil
 	}
-	rows := make([][]string, len(rowMaps))
-	for i, rm := range rowMaps {
+	cells := int64(numRows) * int64(maxCols)
+	if cells > cellsRemaining {
+		return nil, 0, fmt.Errorf("workbook exceeds %d materialized cell limit (%d rows x %d cols)", maxWorkbookCells, numRows, maxCols)
+	}
+	rows := make([][]string, numRows)
+	for i := range numRows {
 		row := make([]string, maxCols)
-		for col, v := range rm {
+		for col, v := range rowMaps[i] {
 			row[col] = v
 		}
 		rows[i] = row
 	}
-	return rows, nil
+	return rows, cells, nil
 }
 
 func resolveRawCell(cellType, raw string, shared []string) string {
@@ -379,7 +404,11 @@ func resolveRawCell(cellType, raw string, shared []string) string {
 		}
 		return shared[idx]
 	case "b":
-		if strings.TrimSpace(raw) == "1" {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return ""
+		}
+		if trimmed == "1" {
 			return "TRUE"
 		}
 		return "FALSE"

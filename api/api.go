@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"reflect"
 	"strings"
 
@@ -67,7 +68,8 @@ type Deps struct {
 	OCRCmd       string
 	PDFRasterCmd string
 	// ResolveDefaults, when non-nil, is called per request to read live
-	// defaults instead of snapshotted Deps fields.
+	// defaults instead of snapshotted Deps fields. Implementations must be
+	// safe for concurrent use by multiple HTTP handler goroutines.
 	ResolveDefaults func() RuntimeDefaults
 	// ResolveProfile applies a request's `as` (a saved credential
 	// profile) to its cookies/headers — cli's resolver, injected so api
@@ -170,12 +172,15 @@ func (s *Server) runtimeDefaults() RuntimeDefaults {
 }
 
 // tagRunSource marks a run_history row as originating from the REST API.
-// Best-effort: ignores empty runIDs, nil DBs, or runs that failed before BeginRun.
+// Best-effort: ignores empty runIDs, nil DBs, or runs that failed before
+// BeginRun (store.ErrUnknownRun), logging unexpected DB errors to stderr.
 func (s *Server) tagRunSource(runID string) {
 	if runID == "" || s.deps.DB == nil {
 		return
 	}
-	_ = s.deps.DB.SetRunSource(runID, "api") //nolint:errcheck // best-effort run source tagging
+	if err := s.deps.DB.SetRunSource(runID, "api"); err != nil && !errors.Is(err, store.ErrUnknownRun) {
+		fmt.Fprintf(os.Stderr, "warning: api: tag run source: %v\n", err) //nolint:errcheck // best-effort stderr warning
+	}
 }
 
 // jobFinished publishes the terminal frame for a stored row (called by

@@ -3,10 +3,12 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,7 +19,8 @@ import (
 )
 
 type stubExtractRec struct {
-	rec map[string]any
+	rec       map[string]any
+	promptErr error
 }
 
 func (e stubExtractRec) Name() string { return "stub" }
@@ -31,6 +34,13 @@ func (e stubExtractRec) Extract(_ context.Context, _ extract.ExtractInput) (extr
 	}, nil
 }
 
+func (e stubExtractRec) PromptText(_ context.Context, _, _ string) (string, extract.TokenUsage, error) {
+	if e.promptErr != nil {
+		return "", extract.TokenUsage{}, e.promptErr
+	}
+	return "First sentence. Second sentence.", extract.TokenUsage{PromptTokens: 12, CompletionTokens: 6, USDEstimate: 0.001}, nil
+}
+
 func TestAPI_TagsRunSourceAsAPI(t *testing.T) {
 	f := newFixture(t)
 	db, err := store.Open(filepath.Join(t.TempDir(), "api.db"))
@@ -41,12 +51,18 @@ func TestAPI_TagsRunSourceAsAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var failPrompt atomic.Bool
 	s := New(Deps{
 		DB: db,
 		ScrapeDeps: scrape.Deps{
-			DB: db,
+			DB:        db,
+			APIKeyFor: func(string) string { return "test-key" },
 			ExtractorFor: func(provider, key, model string, _ *extract.Schema, _ string) (extract.Extractor, error) {
-				return stubExtractRec{rec: map[string]any{"title": "ok"}}, nil
+				var perr error
+				if failPrompt.Load() {
+					perr = errors.New("stub prompt failure")
+				}
+				return stubExtractRec{rec: map[string]any{"title": "ok"}, promptErr: perr}, nil
 			},
 		},
 		Jobs:            reg,
@@ -124,17 +140,45 @@ func TestAPI_TagsRunSourceAsAPI(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
+	// 7. POST /api/v1/search with scrape_top > 0 (single-query and multi-query) + POST /v2/search
+	searx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"results":[{"title":"Widget","url":"` + f.URL + `/page1","content":"snip"}]}`)) //nolint:errcheck // test fixture
+	}))
+	t.Cleanup(searx.Close)
+	t.Setenv("MAGPIE_SEARXNG_URL", searx.URL)
+
+	if code, body, _ := post(t, ts, "/api/v1/search", `{"query":"widget","provider":"searxng","scrape_top":1}`); code != http.StatusOK {
+		t.Fatalf("POST /api/v1/search (single) = %d %s", code, body)
+	}
+	if code, body, _ := post(t, ts, "/api/v1/search", `{"queries":["widget"],"engines":["searxng"],"scrape_top":1}`); code != http.StatusOK {
+		t.Fatalf("POST /api/v1/search (multi) = %d %s", code, body)
+	}
+	if code, body, _ := post(t, ts, "/v2/search", `{"query":"widget","provider":"searxng","limit":1,"scrapeOptions":{"formats":["markdown"]}}`); code != http.StatusOK {
+		t.Fatalf("POST /v2/search = %d %s", code, body)
+	}
+
+	// 8. POST /api/v1/summarize (success + post-BeginRun error path)
+	if code, body, _ := post(t, ts, "/api/v1/summarize", `{"url":"`+f.URL+`/","max_sentences":2}`); code != http.StatusOK {
+		t.Fatalf("POST /api/v1/summarize (ok) = %d %s", code, body)
+	}
+	failPrompt.Store(true)
+	if code, body, _ := post(t, ts, "/api/v1/summarize", `{"url":"`+f.URL+`/page2","max_sentences":2}`); code == http.StatusOK {
+		t.Fatalf("POST /api/v1/summarize (err) unexpectedly returned 200: %s", body)
+	}
+	failPrompt.Store(false)
+
 	runs, err := db.ListRuns(50)
 	if err != nil {
 		t.Fatalf("ListRuns: %v", err)
 	}
-	// Expect at least: 1 scrape + 2 batch + 1 extract + 1 recipe-scrape + 1 compat-scrape + 1 crawl = 7 runs.
-	if len(runs) < 7 {
-		t.Fatalf("len(runs) = %d, want >= 7", len(runs))
+	// Expect at least: 1 scrape + 2 batch + 1 extract + 1 recipe-scrape + 1 compat-scrape + 1 crawl
+	// + 3 search scrape_top + 4 summarize (2 scrape + 2 summarize) = 14 runs.
+	if len(runs) < 14 {
+		t.Fatalf("len(runs) = %d, want >= 14", len(runs))
 	}
 	for _, r := range runs {
 		if r.Source != "api" {
-			t.Errorf("run %s (cmd=%s) source = %q, want %q", r.RunID, r.Command, r.Source, "api")
+			t.Errorf("run %s (cmd=%s, status=%s) source = %q, want %q", r.RunID, r.Command, r.Status, r.Source, "api")
 		}
 	}
 }
@@ -146,8 +190,8 @@ func TestAPI_OpenAPIBaseURLAndLiveDefaults(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	// 1. Custom BaseURL overrides servers[0].url; empty BaseURL preserves default.
-	sCustom := New(Deps{DB: db, ScrapeDeps: scrape.Deps{DB: db}, Version: "test", BaseURL: "http://127.0.0.1:18442"})
+	// 1. Custom BaseURL (trimmed) overrides servers[0].url; empty BaseURL preserves default.
+	sCustom := New(Deps{DB: db, ScrapeDeps: scrape.Deps{DB: db}, Version: "test", BaseURL: "  http://127.0.0.1:18442  "})
 	docCustom := openAPIDoc(t, sCustom)
 	if srv := docCustom["servers"].([]any); len(srv) != 1 || srv[0].(map[string]any)["url"] != "http://127.0.0.1:18442" { //nolint:forcetypeassert // shape under test
 		t.Errorf("custom BaseURL servers = %v, want http://127.0.0.1:18442", srv)
@@ -169,7 +213,8 @@ func TestAPI_OpenAPIBaseURLAndLiveDefaults(t *testing.T) {
 	sLive := New(Deps{
 		DB: db,
 		ScrapeDeps: scrape.Deps{
-			DB: db,
+			DB:        db,
+			APIKeyFor: func(string) string { return "test-key" },
 			ExtractorFor: func(provider, key, model string, _ *extract.Schema, _ string) (extract.Extractor, error) {
 				mu.Lock()
 				seen = append(seen, struct{ provider, model string }{provider, model})

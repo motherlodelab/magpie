@@ -295,4 +295,8 @@ func TestWriteParquetRecords_FlatAndNestedJSON(t *testing.T) {
 	if got[1]["url"] != "https://beta.test" || got[1]["count"] != "∅" || got[1]["meta"] != "∅" || got[1]["tags"] != `["oss"]` {
 		t.Errorf("row 1 = %#v", got[1])
 	}
+
+	if err := WriteParquetRecords(nil, []string{"url"}, rows); err == nil || !strings.Contains(err.Error(), "nil writer") {
+		t.Errorf("WriteParquetRecords(nil) = %v, want nil writer error", err)
+	}
 }

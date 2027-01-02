@@ -347,6 +347,11 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			writeError(w, r, err)
 			return
 		}
+		for _, h := range hits {
+			if h.Page != nil {
+				s.tagRunSource(h.Page.RunID)
+			}
+		}
 		if hits == nil {
 			hits = []scrape.SearchRecord{}
 		}
@@ -369,6 +374,11 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hits := res.Records
+	for _, h := range hits {
+		if h.Page != nil {
+			s.tagRunSource(h.Page.RunID)
+		}
+	}
 	if hits == nil {
 		hits = []scrape.SearchRecord{}
 	}

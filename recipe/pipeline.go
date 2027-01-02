@@ -31,6 +31,36 @@ var (
 	validExtractFmts = []string{"markdown", "text", "html", "llm", "json", "raw", "tables"}
 	validRenders     = []string{"auto", "static", "browser"}
 	pipelineStepKeys = map[string]bool{"id": true, "type": true, "config": true}
+
+	// pipelineStringConfigKeys lists pipeline step config keys whose substituted
+	// scalar values must always decode as exact strings (preserving leading
+	// zeros such as octal-digit CIKs like "0000051143", numeric IDs like
+	// "320193", and empty strings "") rather than YAML-inferred int/null.
+	pipelineStringConfigKeys = map[string]bool{
+		"target":    true,
+		"url":       true,
+		"url_field": true,
+		"merge_as":  true,
+		"query":     true,
+		"out":       true,
+		"format":    true,
+		"render":    true,
+		"vertical":  true,
+		"provider":  true,
+		"model":     true,
+		"schema":    true,
+		"mode":      true,
+		"merge":     true,
+		"secret":    true,
+	}
+	pipelineStringListConfigKeys = map[string]bool{
+		"urls":      true,
+		"queries":   true,
+		"include":   true,
+		"exclude":   true,
+		"wasm":      true,
+		"providers": true,
+	}
 )
 
 // PipelineSpec is the typed spec for `kind: pipeline` recipes.
@@ -76,11 +106,15 @@ func validatePipelineNode(root *yaml.Node) error {
 
 // decodePipelineSpec decodes `steps` from root using yaml.Decoder.KnownFields(true)
 // so unknown fields on PipelineSpec or PipelineStep are strictly rejected.
-func decodePipelineSpec(root *yaml.Node) (*PipelineSpec, error) {
+// Substituted scalar nodes under known string config keys are explicitly tagged
+// as !!str before re-encoding so numeric/octal strings (e.g. CIK "0000051143")
+// and empty strings survive untyped map[string]any decoding verbatim.
+func decodePipelineSpec(root *yaml.Node, substituted map[*yaml.Node]bool) (*PipelineSpec, error) {
 	stepsNode := findMapValue(root, "steps")
 	if stepsNode == nil {
 		return &PipelineSpec{}, nil
 	}
+	preservePipelineStringScalars(stepsNode, substituted)
 	wrap := &yaml.Node{
 		Kind: yaml.MappingNode,
 		Tag:  "!!map",
@@ -105,6 +139,32 @@ func decodePipelineSpec(root *yaml.Node) (*PipelineSpec, error) {
 		return nil, fmt.Errorf("recipe: pipeline: %s", yamlErr(err))
 	}
 	return &ps, nil
+}
+
+func preservePipelineStringScalars(stepsNode *yaml.Node, substituted map[*yaml.Node]bool) {
+	if stepsNode == nil || stepsNode.Kind != yaml.SequenceNode || len(substituted) == 0 {
+		return
+	}
+	for _, stepNode := range stepsNode.Content {
+		cfgNode := findMapValue(stepNode, "config")
+		if cfgNode == nil || cfgNode.Kind != yaml.MappingNode {
+			continue
+		}
+		for i := 0; i+1 < len(cfgNode.Content); i += 2 {
+			k, v := cfgNode.Content[i], cfgNode.Content[i+1]
+			if pipelineStringConfigKeys[k.Value] && v.Kind == yaml.ScalarNode && substituted[v] {
+				v.Tag = "!!str"
+				v.Style = yaml.DoubleQuotedStyle
+			} else if pipelineStringListConfigKeys[k.Value] && v.Kind == yaml.SequenceNode {
+				for _, item := range v.Content {
+					if item.Kind == yaml.ScalarNode && substituted[item] {
+						item.Tag = "!!str"
+						item.Style = yaml.DoubleQuotedStyle
+					}
+				}
+			}
+		}
+	}
 }
 
 func findMapValue(m *yaml.Node, key string) *yaml.Node {

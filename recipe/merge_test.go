@@ -129,4 +129,12 @@ func TestFormatDossierMarkdown(t *testing.T) {
 			t.Errorf("FormatDossierMarkdown missing %q:\n%s", want, md)
 		}
 	}
+
+	// Whitespace-padded url without title should trim once and not duplicate URL bullet.
+	mdTrim := FormatDossierMarkdown([]map[string]any{
+		{"url": "  https://example.com  ", "note": "ok"},
+	})
+	if strings.Contains(mdTrim, "- **URL**:") {
+		t.Errorf("whitespace-padded url duplicated URL bullet:\n%s", mdTrim)
+	}
 }

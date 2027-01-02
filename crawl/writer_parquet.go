@@ -167,6 +167,9 @@ func parquetValue(v any, k parquetKind) (parquet.Value, error) {
 // slices are JSON-encoded so callers (CLI pipelines, desktop batch/pipeline
 // exports) share one Parquet writer without adding direct parquet-go imports.
 func WriteParquetRecords(w io.Writer, cols []string, rows []map[string]any) error {
+	if w == nil {
+		return errors.New("crawl: parquet: nil writer")
+	}
 	if len(cols) == 0 {
 		return errors.New("crawl: parquet: no columns")
 	}

@@ -130,9 +130,10 @@ func FormatDossierMarkdown(records []map[string]any) string {
 		}
 		title, _ := rec["title"].(string)
 		urlStr, _ := rec["url"].(string)
+		urlStr = strings.TrimSpace(urlStr)
 		heading := strings.TrimSpace(title)
 		if heading == "" {
-			heading = strings.TrimSpace(urlStr)
+			heading = urlStr
 		}
 		if heading == "" {
 			heading = fmt.Sprintf("Record %d", i+1)

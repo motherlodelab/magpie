@@ -5,9 +5,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/motherlodelab/magpie/fetch"
+	"github.com/motherlodelab/magpie/store"
 )
 
 func TestSearchProfiles_CatalogAndScoping(t *testing.T) {
@@ -119,5 +124,80 @@ func TestSearchProfiles_CatalogAndScoping(t *testing.T) {
 	}
 	if gotQ != "(site:arxiv.org OR site:pubmed.ncbi.nlm.nih.gov OR site:en.wikipedia.org) attention" {
 		t.Errorf("SearchMulti DDG received q = %q, want academic-scoped query", gotQ)
+	}
+}
+
+type stubProfileFetcher struct {
+	bodies map[string][]byte
+}
+
+func (f *stubProfileFetcher) Fetch(_ context.Context, req fetch.FetchRequest) (*fetch.FetchResponse, error) {
+	for substr, body := range f.bodies {
+		if strings.Contains(req.URL, substr) {
+			return &fetch.FetchResponse{URL: req.URL, FinalURL: req.URL, StatusCode: 200, HTML: body}, nil
+		}
+	}
+	return nil, errors.New("unexpected url: " + req.URL)
+}
+
+func (f *stubProfileFetcher) Close() error { return nil }
+
+func TestSearchProfiles_ScrapeTopAutoVerticalDispatch(t *testing.T) {
+	ghJSON, err := os.ReadFile(filepath.Join("..", "testdata", "vertical", "github-repo.json"))
+	if err != nil {
+		t.Fatalf("read github-repo.json: %v", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<html><body><div class="result"><a class="result__a" href="https://github.com/o/r">Repo</a><a class="result__snippet">Go repo</a></div></body></html>`))
+	}))
+	t.Cleanup(srv.Close)
+
+	origDDG := ddgSearchURL
+	ddgSearchURL = srv.URL
+	t.Cleanup(func() { ddgSearchURL = origDDG })
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "search-profile.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	fetcher := &stubProfileFetcher{bodies: map[string][]byte{
+		"github.com/o/r":  []byte(`<html><head><title>o/r</title></head><body><p>` + strings.Repeat("detailed documentation prose ", 30) + `</p></body></html>`),
+		"api.github.com/": ghJSON,
+	}}
+	deps := Deps{DB: db, Fetcher: fetcher}
+
+	// Developer profile + ScrapeTop > 0 dispatches Vertical: "auto" -> github_repo vertical record.
+	devRecs, err := Search(context.Background(), deps, "magpie", SearchOptions{
+		Profile:   "developer",
+		Limit:     5,
+		ScrapeTop: 1,
+	})
+	if err != nil {
+		t.Fatalf("Search(developer, scrape_top=1): %v", err)
+	}
+	if len(devRecs) != 1 || devRecs[0].Page == nil || !devRecs[0].Page.OK {
+		t.Fatalf("developer scrape_top page = %#v", devRecs)
+	}
+	if got := devRecs[0].Page.Extracted["full_name"]; got != "o/r" {
+		t.Errorf("developer scrape_top Extracted[full_name] = %#v, want o/r (Extracted=%#v)", got, devRecs[0].Page.Extracted)
+	}
+
+	// General profile + ScrapeTop > 0 keeps Vertical: "" (no vertical auto-dispatch).
+	genRecs, err := Search(context.Background(), deps, "magpie", SearchOptions{
+		Profile:   "general",
+		Limit:     5,
+		ScrapeTop: 1,
+	})
+	if err != nil {
+		t.Fatalf("Search(general, scrape_top=1): %v", err)
+	}
+	if len(genRecs) != 1 || genRecs[0].Page == nil || !genRecs[0].Page.OK {
+		t.Fatalf("general scrape_top page = %#v", genRecs)
+	}
+	if len(genRecs[0].Page.Extracted) != 0 {
+		t.Errorf("general scrape_top Extracted = %#v, want empty (no vertical auto-dispatch)", genRecs[0].Page.Extracted)
 	}
 }

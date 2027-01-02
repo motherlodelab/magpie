@@ -32,6 +32,9 @@ func ValidateWith(doc *Recipe, opts ValidateOptions) error {
 
 // ValidateWith checks the shape rules on r with additional validation options.
 func (r *Recipe) ValidateWith(opts ValidateOptions) error {
+	if r == nil {
+		return errors.New("recipe: nil recipe")
+	}
 	if r.Scrape == nil && r.Crawl == nil && r.Batch == nil && r.Watch == nil && r.Research == nil && r.Pipeline == nil {
 		if r.Kind != KindPipeline || r.root != nil {
 			return errors.New("recipe: substitute before validate")

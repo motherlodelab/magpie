@@ -45,7 +45,8 @@ func buildOpenAPI(routes []Route, version, baseURL string) ([]byte, error) {
 	if version == "" {
 		version = "dev"
 	}
-	if strings.TrimSpace(baseURL) == "" {
+	baseURL = strings.TrimSpace(baseURL)
+	if baseURL == "" {
 		baseURL = "http://127.0.0.1:8080"
 	}
 	schemas := map[string]any{}

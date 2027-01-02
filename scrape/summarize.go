@@ -71,14 +71,15 @@ type SummarizeOptions struct {
 // SummaryOut is one summarization: page identity plus hard-truncated text
 // and the prompt call's usage (agents see the spend, not just the text).
 type SummaryOut struct {
-	RunID    string             `json:"run_id,omitempty"`
-	URL      string             `json:"url"`
-	FinalURL string             `json:"final_url"`
-	Title    string             `json:"title"`
-	Summary  string             `json:"summary"`
-	Provider string             `json:"provider"`
-	Model    string             `json:"model"`
-	Usage    extract.TokenUsage `json:"usage"`
+	RunID       string             `json:"run_id,omitempty"`
+	ScrapeRunID string             `json:"scrape_run_id,omitempty"`
+	URL         string             `json:"url"`
+	FinalURL    string             `json:"final_url"`
+	Title       string             `json:"title"`
+	Summary     string             `json:"summary"`
+	Provider    string             `json:"provider"`
+	Model       string             `json:"model"`
+	Usage       extract.TokenUsage `json:"usage"`
 }
 
 // Summarize scrapes rawURL markdown-only (zero schema, zero validator),
@@ -89,11 +90,12 @@ type SummaryOut struct {
 func Summarize(ctx context.Context, d Deps, rawURL string, o SummarizeOptions) (SummaryOut, error) {
 	res, err := Run(ctx, d, rawURL, Options{})
 	if err != nil {
-		return SummaryOut{}, err
+		return SummaryOut{ScrapeRunID: res.RunID}, err
 	}
 	out, err := SummarizeText(ctx, d, res.Markdown, o)
+	out.ScrapeRunID = res.RunID
 	if err != nil {
-		return SummaryOut{}, err
+		return out, err
 	}
 	out.URL, out.FinalURL, out.Title = res.URL, res.FinalURL, res.Title
 	return out, nil
@@ -130,7 +132,7 @@ func SummarizeText(ctx context.Context, d Deps, markdown string, o SummarizeOpti
 	})
 	if err != nil {
 		finish(0, "error")
-		return SummaryOut{}, err
+		return SummaryOut{RunID: runID}, err
 	}
 	finish(1, "finished")
 	return SummaryOut{
