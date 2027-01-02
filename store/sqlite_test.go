@@ -151,6 +151,34 @@ func TestSelectorRoundTrip(t *testing.T) {
 	}
 }
 
+func TestPutSelectors_EngineVersionInsertAndUpdate(t *testing.T) {
+	db := openTempDB(t)
+	// Absent engine_version defaults to 1.
+	if err := db.PutSelectors("ex.com", "h-default", `{"fields":{}}`, 2); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := db.ExportSelectors("ex.com", "h-default")
+	if err != nil || len(entries) != 1 || entries[0].EngineVersion != 1 {
+		t.Fatalf("default engine_version = %+v, err=%v; want 1", entries, err)
+	}
+	// Explicit engine_version 3 on INSERT.
+	if err := db.PutSelectors("ex.com", "h-ver", `{"engine_version":3,"fields":{}}`, 3); err != nil {
+		t.Fatal(err)
+	}
+	entries, err = db.ExportSelectors("ex.com", "h-ver")
+	if err != nil || len(entries) != 1 || entries[0].EngineVersion != 3 {
+		t.Fatalf("insert engine_version = %+v, err=%v; want 3", entries, err)
+	}
+	// ON CONFLICT DO UPDATE bumps engine_version to 4.
+	if err := db.PutSelectors("ex.com", "h-ver", `{"engine_version":4,"fields":{}}`, 4); err != nil {
+		t.Fatal(err)
+	}
+	entries, err = db.ExportSelectors("ex.com", "h-ver")
+	if err != nil || len(entries) != 1 || entries[0].EngineVersion != 4 {
+		t.Fatalf("upsert engine_version = %+v, err=%v; want 4", entries, err)
+	}
+}
+
 // TestDeleteSelectorsAll pins the no-flag clear (magpie cache clear with
 // neither --domain nor --schema-hash): both args empty must evict every
 // row. Regression: the pre-v0.1.4 branch ran WHERE domain=” and matched

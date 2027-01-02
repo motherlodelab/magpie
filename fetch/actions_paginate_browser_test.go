@@ -173,3 +173,114 @@ func TestRod_NoVerbHTMLUnchanged(t *testing.T) {
 		t.Error("no-actions run has Pages")
 	}
 }
+
+func runPaginateAction(t *testing.T, origin string, action string) *fetch.FetchResponse {
+	t.Helper()
+	p := fetch.NewPool(fetch.PoolOptions{Size: 1})
+	t.Cleanup(func() { _ = p.Close() })
+	acts, err := fetch.ParseActions([]string{action})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := p.Fetcher()
+	defer func() { _ = s.Close() }() //nolint:errcheck // teardown
+	resp, err := s.FetchWithActions(t.Context(), fetch.FetchRequest{URL: origin, Timeout: 60 * time.Second}, acts)
+	if err != nil {
+		if strings.Contains(err.Error(), "launch browser") {
+			t.Skipf("no browser available: %v", err)
+		}
+		t.Fatalf("FetchWithActions(%q): %v", action, err)
+	}
+	return resp
+}
+
+// TestBrowser_PaginateAJAX_InPlaceSPA verifies in-place JS DOM mutation
+// without changing window.location.href, stopping when button.next gets disabled.
+func TestBrowser_PaginateAJAX_InPlaceSPA(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`<html><head><title>SPA</title></head><body>
+<ul id="list"><li>Item 1</li><li>Item 2</li></ul>
+<button class="next">Next</button>
+<script>
+let page = 1;
+const btn = document.querySelector('button.next');
+btn.addEventListener('click', () => {
+  page++;
+  const ul = document.getElementById('list');
+  ul.innerHTML = '<li>Item ' + (page*2-1) + '</li><li>Item ' + (page*2) + '</li>';
+  if (page >= 3) {
+    btn.setAttribute('disabled', 'disabled');
+  }
+});
+</script></body></html>`)) //nolint:errcheck // test server
+	}))
+	t.Cleanup(srv.Close)
+
+	resp := runPaginateAction(t, srv.URL, "paginate button.next 10")
+	if len(resp.Pages) != 3 {
+		t.Fatalf("Pages = %d, want 3", len(resp.Pages))
+	}
+	if !strings.Contains(string(resp.Pages[0].HTML), "Item 1") ||
+		!strings.Contains(string(resp.Pages[1].HTML), "Item 3") ||
+		!strings.Contains(string(resp.Pages[2].HTML), "Item 5") {
+		t.Errorf("SPA snapshots missing expected items: p0=%q p1=%q p2=%q",
+			string(resp.Pages[0].HTML), string(resp.Pages[1].HTML), string(resp.Pages[2].HTML))
+	}
+}
+
+// TestBrowser_PaginateAJAX_StickyNextNoOp verifies that a Next button that
+// stays enabled on the final page but does nothing stops cleanly without duplicates.
+func TestBrowser_PaginateAJAX_StickyNextNoOp(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`<html><head><title>Sticky</title></head><body>
+<ul id="list"><li>Alpha 1</li></ul>
+<button class="next">Next</button>
+<script>
+let page = 1;
+document.querySelector('button.next').addEventListener('click', () => {
+  if (page < 2) {
+    page++;
+    document.getElementById('list').innerHTML = '<li>Alpha 2</li>';
+  }
+  // On page 2, button stays enabled and does nothing.
+});
+</script></body></html>`)) //nolint:errcheck // test server
+	}))
+	t.Cleanup(srv.Close)
+
+	resp := runPaginateAction(t, srv.URL, "paginate button.next 5")
+	if len(resp.Pages) != 2 {
+		t.Fatalf("Pages = %d, want 2 (sticky no-op must stop cleanly)", len(resp.Pages))
+	}
+	if !strings.Contains(string(resp.Pages[0].HTML), "Alpha 1") || !strings.Contains(string(resp.Pages[1].HTML), "Alpha 2") {
+		t.Errorf("unexpected sticky snapshots")
+	}
+}
+
+// TestBrowser_PaginateAJAX_WrapAroundLoop verifies that a Next button that
+// wraps from page 3 back to page 1 stops cleanly via the seen-hash guard.
+func TestBrowser_PaginateAJAX_WrapAroundLoop(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`<html><head><title>Wrap</title></head><body>
+<ul id="list"><li>Page 1</li></ul>
+<button class="next">Next</button>
+<script>
+let page = 1;
+document.querySelector('button.next').addEventListener('click', () => {
+  page = (page % 3) + 1;
+  document.getElementById('list').innerHTML = '<li>Page ' + page + '</li>';
+});
+</script></body></html>`)) //nolint:errcheck // test server
+	}))
+	t.Cleanup(srv.Close)
+
+	resp := runPaginateAction(t, srv.URL, "paginate button.next 10")
+	if len(resp.Pages) != 3 {
+		t.Fatalf("Pages = %d, want 3 (wrap-around loop must stop without duplicating page 1)", len(resp.Pages))
+	}
+	if !strings.Contains(string(resp.Pages[0].HTML), "Page 1") ||
+		!strings.Contains(string(resp.Pages[1].HTML), "Page 2") ||
+		!strings.Contains(string(resp.Pages[2].HTML), "Page 3") {
+		t.Errorf("unexpected wrap-around snapshots")
+	}
+}

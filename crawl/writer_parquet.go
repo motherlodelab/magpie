@@ -29,6 +29,7 @@ const (
 	pInt64
 	pDouble
 	pBool
+	pJSON
 )
 
 // parquetSchema derives the parquet schema and the per-column kinds from
@@ -76,6 +77,8 @@ func parquetLeaf(prop any) (parquetKind, parquet.Node) {
 		return pDouble, parquet.Leaf(parquet.DoubleType)
 	case "boolean":
 		return pBool, parquet.Leaf(parquet.BooleanType)
+	case "array":
+		return pJSON, parquet.String()
 	default:
 		return pString, parquet.String()
 	}
@@ -101,6 +104,13 @@ func parquetRow(rec map[string]any, cols []string, kinds []parquetKind) (parquet
 }
 
 func parquetValue(v any, k parquetKind) (parquet.Value, error) {
+	if k == pJSON {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return parquet.Value{}, err
+		}
+		return parquet.ValueOf(string(raw)), nil
+	}
 	switch v.(type) {
 	case map[string]any, []any:
 		return parquet.Value{}, errNested

@@ -330,7 +330,16 @@ func instanceAgnosticFP(containers *goquery.Selection) ElementFP {
 // ambiguity — normal control flow, never an error.
 func RelocateItems(samples []SynthSample, old ItemSelector, sch *extract.Schema) (ItemSelector, bool) {
 	name, ok := ListProperty(sch)
-	if !ok || old.Container == "" || old.ContainerFP.Tag == "" {
+	if !ok {
+		return ItemSelector{}, false
+	}
+	return RelocateItemsFor(samples, old, name, sch)
+}
+
+// RelocateItemsFor re-finds a named top-level array property's container
+// and item fields on new-template samples by fingerprint similarity.
+func RelocateItemsFor(samples []SynthSample, old ItemSelector, name string, sch *extract.Schema) (ItemSelector, bool) {
+	if name == "" || old.Container == "" || old.ContainerFP.Tag == "" {
 		return ItemSelector{}, false
 	}
 	var fresh []listSample

@@ -40,7 +40,7 @@ func RelocateDocBlind(htmlSamples []string, old SelectorDoc, sch *extract.Schema
 			break
 		}
 	}
-	hasItem := old.Item != nil && old.Item.Container != ""
+	hasItem := (old.Item != nil && old.Item.Container != "") || len(old.Items) > 0
 	if !hasCSSField && !hasItem {
 		return SelectorDoc{}, false
 	}
@@ -52,7 +52,7 @@ func RelocateDocBlind(htmlSamples []string, old SelectorDoc, sch *extract.Schema
 		Fingerprints:  map[string]ElementFP{},
 		SynthesizedAt: time.Now().UTC().Format(time.RFC3339),
 		SamplesUsed:   len(docs),
-		EngineVersion: 3,
+		EngineVersion: 4,
 	}
 
 	fieldNames := make([]string, 0, len(old.Fields))
@@ -88,12 +88,37 @@ func RelocateDocBlind(htmlSamples []string, old SelectorDoc, sch *extract.Schema
 		newDoc.Fingerprints[field] = newFP
 	}
 
-	if hasItem {
+	if len(old.Items) > 0 {
+		names := make([]string, 0, len(old.Items))
+		for k := range old.Items {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		newDoc.Items = map[string]*ItemSelector{}
+		for _, k := range names {
+			if old.Items[k] == nil {
+				continue
+			}
+			item, ok := relocateItemBlind(docs, *old.Items[k], sch)
+			if !ok {
+				return SelectorDoc{}, false
+			}
+			newDoc.Items[k] = &item
+		}
+		if len(newDoc.Items) == 1 {
+			if single, ok := ListProperty(sch); ok && newDoc.Items[single] != nil {
+				newDoc.Item = newDoc.Items[single]
+			}
+		}
+	} else if old.Item != nil && old.Item.Container != "" {
 		item, ok := relocateItemBlind(docs, *old.Item, sch)
 		if !ok {
 			return SelectorDoc{}, false
 		}
 		newDoc.Item = &item
+		if single, ok := ListProperty(sch); ok {
+			newDoc.Items = map[string]*ItemSelector{single: &item}
+		}
 	}
 	return newDoc, true
 }

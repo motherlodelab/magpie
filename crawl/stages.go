@@ -272,11 +272,17 @@ func (c *crawlContext) extractPage(ctx context.Context, cl core.Cleaned) (core.P
 		}
 		st.loaded = true
 	}
-	hasDoc := len(st.doc.Fields) > 0 || st.doc.Item != nil
+	hasDoc := len(st.doc.Fields) > 0 || st.doc.Item != nil || len(st.doc.Items) > 0
+	listProps := selector.ListProperties(c.opts.Schema)
 	listProp, isList := selector.ListProperty(c.opts.Schema)
+	isMultiOrNested := len(listProps) > 1 || (isList && len(selector.SubListProperties(c.opts.Schema, listProp)) > 0)
 	// T05 (F-11) lands the crawl-level --actions pagination loop here:
 	// core.FetchedPage.Resp.Pages → one extractPage pass per snapshot →
 	// items → the sink's dedup (the D10 integration contract).
+
+	if hasDoc && isMultiOrNested {
+		return c.extractMultiOrNested(ctx, st, cl, domain, finalURL, html, listProps, listProp)
+	}
 
 	if hasDoc && isList {
 		applier := selector.NewApplier(st.doc, c.opts.Schema)
@@ -426,7 +432,7 @@ func (c *crawlContext) extractPage(ctx context.Context, cl core.Cleaned) (core.P
 		}
 		return core.PageResult{Task: cl.Task, Err: err}, nil
 	}
-	if validRequired(res.Record, c.required) && (!isList || listRetained(res.Record, listProp)) {
+	if validRequired(res.Record, c.required) && (len(listProps) == 0 || listRetainedAll(res.Record, listProps)) {
 		st.healer.Retain(selector.SynthSample{URL: finalURL, HTML: html, Sidecar: cl.Sidecar, Truth: res.Record})
 		if len(st.healer.Samples()) >= 3 {
 			doc, serr := selector.Synthesize(ctx, st.healer.Samples(), c.opts.Schema, c.opts.Propose, nil)

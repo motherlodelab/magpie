@@ -84,10 +84,10 @@ func TestPack_ValidateRoundTrip(t *testing.T) {
 	}
 }
 
-func TestPack_AcceptsEngineVersions1To3(t *testing.T) {
+func TestPack_AcceptsEngineVersions1To4(t *testing.T) {
 	t.Parallel()
 
-	for _, ver := range []int{1, 2, 3} {
+	for _, ver := range []int{1, 2, 3, 4} {
 		doc := sampleValidDoc(ver)
 		if ver < 3 {
 			doc.Item = nil
@@ -106,7 +106,7 @@ func TestPack_AcceptsEngineVersions1To3(t *testing.T) {
 		}
 	}
 
-	for _, badVer := range []int{-1, 0, 4, 99} {
+	for _, badVer := range []int{-1, 0, 5, 99} {
 		doc := sampleValidDoc(badVer)
 		raw, err := selector.MarshalPack([]selector.SelectorDoc{doc}, "0.4.0")
 		if err != nil {
