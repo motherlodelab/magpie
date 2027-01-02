@@ -2,6 +2,7 @@ package extract
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -75,13 +76,13 @@ func (v *VertexAdapter) Extract(ctx context.Context, in ExtractInput) (ExtractRe
 		return ExtractResult{}, err
 	}
 	call := func(ctx context.Context, system, user string) (string, TokenUsage, error) {
-		return v.promptOnce(ctx, system, user, doc)
+		return v.promptOnce(ctx, system, user, doc, in.Images)
 	}
 	return runRepairLoop(ctx, call, v.Log, in, v.Name(), v.Model)
 }
 
 func (v *VertexAdapter) PromptText(ctx context.Context, system, user string) (string, TokenUsage, error) {
-	return v.promptOnce(ctx, system, user, nil)
+	return v.promptOnce(ctx, system, user, nil, nil)
 }
 
 func (v *VertexAdapter) endpoint() (string, error) {
@@ -95,7 +96,7 @@ func (v *VertexAdapter) endpoint() (string, error) {
 		url.PathEscape(v.Location), url.PathEscape(v.Project), url.PathEscape(v.Location), url.PathEscape(v.Model)), nil
 }
 
-func (v *VertexAdapter) promptOnce(ctx context.Context, system, user string, doc any) (string, TokenUsage, error) {
+func (v *VertexAdapter) promptOnce(ctx context.Context, system, user string, doc any, images []ImageInput) (string, TokenUsage, error) {
 	ep, err := v.endpoint()
 	if err != nil {
 		return "", TokenUsage{}, err
@@ -114,11 +115,26 @@ func (v *VertexAdapter) promptOnce(ctx context.Context, system, user string, doc
 		}
 	}
 
+	parts := make([]any, 0, len(images)+1)
+	for _, img := range images {
+		mt := img.MediaType
+		if mt == "" {
+			mt = "image/png"
+		}
+		parts = append(parts, map[string]any{
+			"inlineData": map[string]any{
+				"mimeType": mt,
+				"data":     base64.StdEncoding.EncodeToString(img.Data),
+			},
+		})
+	}
+	parts = append(parts, map[string]any{"text": user})
+
 	body := map[string]any{
 		"contents": []any{
 			map[string]any{
 				"role":  "user",
-				"parts": []any{map[string]any{"text": user}},
+				"parts": parts,
 			},
 		},
 	}

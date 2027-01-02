@@ -32,6 +32,8 @@ func newScrapeCmd() *cobra.Command {
 	var headers []string
 	var asProfile, sessionDomain string
 	var blockAssets, fullPage bool
+	var vision bool
+	var visionPages int
 	var wasmPaths []string
 	var noWASM bool
 	cmd := &cobra.Command{
@@ -65,6 +67,7 @@ func newScrapeCmd() *cobra.Command {
 				CaptureXHR: captureXHR, CDP: cdpURL,
 				SuggestAPI:  suggestAPI,
 				BlockAssets: blockAssets, FullPage: fullPage,
+				Vision: vision, VisionPages: visionPages,
 				WASMTransforms: wasmPaths, NoWASM: noWASM,
 			})
 		},
@@ -96,6 +99,8 @@ func newScrapeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&cdpURL, "cdp-url", "", "remote browser CDP endpoint (ws://, wss://, http(s)://); overrides MAGPIE_CDP_URL — never launches a local browser")
 	cmd.Flags().BoolVar(&blockAssets, "block-assets", false, "refuse image/font/media requests on the browser path (faster, lighter renders; browser rendering only)")
 	cmd.Flags().BoolVar(&fullPage, "full-page", false, "the screenshot action verb captures the whole scrollable page, not the viewport (--page-format screenshot is always full-page)")
+	cmd.Flags().BoolVar(&vision, "vision", false, "opt-in multimodal vision extraction (captures screenshot for web pages or rasterizes PDF pages; requires --schema)")
+	cmd.Flags().IntVar(&visionPages, "vision-pages", 0, "max PDF pages to rasterize under --vision (default 5, range 1..20)")
 	cmd.Flags().StringArrayVar(&wasmPaths, "wasm", nil, "WASM transform plugin .wasm path (repeatable; appends after config.yaml wasm_transforms)")
 	cmd.Flags().BoolVar(&noWASM, "no-wasm", false, "disable wasm_transforms configured in config.yaml")
 	return cmd
@@ -152,6 +157,8 @@ type scrapeOptions struct {
 	// rejects block-assets under render=static).
 	BlockAssets    bool
 	FullPage       bool
+	Vision         bool
+	VisionPages    int
 	WASMTransforms []string
 	NoWASM         bool
 }
@@ -184,8 +191,12 @@ func validateScrape(o scrapeOptions) (config.Config, error) {
 		Headers:    o.Headers,
 		CaptureXHR: o.CaptureXHR, CDP: o.CDP,
 		SuggestAPI: o.SuggestAPI, BlockAssets: o.BlockAssets,
+		Vision: o.Vision && cfg.Schema == "", MaxVisionPages: o.VisionPages,
 	}); err != nil {
 		return config.Config{}, err
+	}
+	if o.Vision && o.PageFormat == "screenshot" {
+		return config.Config{}, scrape.ValidateOptions(scrape.Options{Vision: true, PageFormat: o.PageFormat})
 	}
 	return cfg, nil
 }
@@ -232,6 +243,8 @@ func runScrape(ctx context.Context, rawURL string, o scrapeOptions) error {
 		CaptureXHR: o.CaptureXHR, CDP: o.CDP,
 		SuggestAPI:  o.SuggestAPI,
 		BlockAssets: o.BlockAssets, FullPage: o.FullPage,
+		Vision: o.Vision, MaxVisionPages: o.VisionPages,
+		OCRCmd: cfg.OCRCmd, PDFRasterCmd: cfg.PDFRasterCmd,
 		WASMTransforms: resolveWASMTransforms(cfg.WASMTransforms, o.WASMTransforms, o.NoWASM),
 	})
 	tagRunProject(db, res.RunID)

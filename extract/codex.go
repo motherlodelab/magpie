@@ -59,6 +59,9 @@ func (c *CodexExecAdapter) Preflight() error {
 }
 
 func (c *CodexExecAdapter) Extract(ctx context.Context, in ExtractInput) (ExtractResult, error) {
+	if len(in.Images) > 0 {
+		return ExtractResult{}, fmt.Errorf("extract: provider %s: %w", c.Name(), ErrVisionUnsupported)
+	}
 	if in.Schema == nil {
 		in.Schema = c.schema
 	}

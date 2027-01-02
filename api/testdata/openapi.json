@@ -1189,6 +1189,17 @@
           "timeout_ms": {
             "type": "integer",
             "description": "per-request fetch budget in ms (0 = 20s default; max 120000)"
+          },
+          "vision": {
+            "type": [
+              "null",
+              "boolean"
+            ],
+            "description": "opt-in multimodal vision extraction (captures screenshot for web pages or rasterizes PDF pages; requires schema or schema_name)"
+          },
+          "vision_pages": {
+            "type": "integer",
+            "description": "max PDF pages to rasterize under vision (default 5, range 1..20)"
           }
         },
         "required": [

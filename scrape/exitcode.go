@@ -64,6 +64,7 @@ func ExitCode(err error) int {
 		errors.Is(err, crawl.ErrBadScope),
 		errors.Is(err, extract.ErrListShape),
 		errors.Is(err, extract.ErrInvalidOllamaHost),
+		errors.Is(err, extract.ErrVisionUnsupported),
 		errors.Is(err, store.ErrEmptyArchiveQuery),
 		errors.Is(err, selector.ErrInvalidPack),
 		errors.Is(err, recdiff.ErrInvalidAlertRule):

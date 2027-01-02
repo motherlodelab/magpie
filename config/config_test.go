@@ -1083,3 +1083,46 @@ func TestConfig_EnterpriseProviderFields(t *testing.T) {
 		t.Fatalf("env overlay mismatch: %+v", envCfg)
 	}
 }
+
+func TestConfig_OCRCmdAndPDFRasterCmd(t *testing.T) {
+	dir := isolatedXDG(t)
+	path := filepath.Join(dir, "config.yaml")
+
+	if err := config.Set(path, "ocr_cmd", "tesseract stdin stdout"); err != nil {
+		t.Fatalf("Set(ocr_cmd): %v", err)
+	}
+	if err := config.Set(path, "pdf_raster_cmd", "pdftoppm -png -r 200"); err != nil {
+		t.Fatalf("Set(pdf_raster_cmd): %v", err)
+	}
+
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.OCRCmd != "tesseract stdin stdout" {
+		t.Errorf("OCRCmd = %q, want %q", cfg.OCRCmd, "tesseract stdin stdout")
+	}
+	if cfg.PDFRasterCmd != "pdftoppm -png -r 200" {
+		t.Errorf("PDFRasterCmd = %q, want %q", cfg.PDFRasterCmd, "pdftoppm -png -r 200")
+	}
+	red := cfg.Redacted()
+	if red["ocr_cmd"] != "tesseract stdin stdout" {
+		t.Errorf("Redacted()[ocr_cmd] = %v, want %q", red["ocr_cmd"], "tesseract stdin stdout")
+	}
+	if red["pdf_raster_cmd"] != "pdftoppm -png -r 200" {
+		t.Errorf("Redacted()[pdf_raster_cmd] = %v, want %q", red["pdf_raster_cmd"], "pdftoppm -png -r 200")
+	}
+
+	t.Setenv("MAGPIE_OCR_CMD", "paddleocr --stdin")
+	t.Setenv("MAGPIE_PDF_RASTER_CMD", "mutool draw -o out.png")
+	envCfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load with env: %v", err)
+	}
+	if envCfg.OCRCmd != "paddleocr --stdin" {
+		t.Errorf("env OCRCmd = %q, want %q", envCfg.OCRCmd, "paddleocr --stdin")
+	}
+	if envCfg.PDFRasterCmd != "mutool draw -o out.png" {
+		t.Errorf("env PDFRasterCmd = %q, want %q", envCfg.PDFRasterCmd, "mutool draw -o out.png")
+	}
+}

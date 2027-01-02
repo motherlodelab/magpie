@@ -2,6 +2,7 @@ package extract
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -79,7 +80,7 @@ func (o *OpenAIAdapter) Extract(ctx context.Context, in ExtractInput) (ExtractRe
 		return ExtractResult{}, err
 	}
 	call := func(ctx context.Context, system, user string) (string, TokenUsage, error) {
-		return o.promptOnce(ctx, system, user, doc)
+		return o.promptOnce(ctx, system, user, doc, in.Images)
 	}
 	return runRepairLoop(ctx, call, o.Log, in, o.Name(), o.Model)
 }
@@ -88,7 +89,7 @@ func (o *OpenAIAdapter) Extract(ctx context.Context, in ExtractInput) (ExtractRe
 // with no response_format, so the model returns plain text. See Prompter
 // for the caller-logs attribution contract.
 func (o *OpenAIAdapter) PromptText(ctx context.Context, system, user string) (string, TokenUsage, error) {
-	return o.promptOnce(ctx, system, user, nil)
+	return o.promptOnce(ctx, system, user, nil, nil)
 }
 
 // strictOK reports whether OpenAI's strict structured outputs accept doc:
@@ -132,7 +133,7 @@ func strictOK(v any) bool {
 	return true
 }
 
-func (o *OpenAIAdapter) promptOnce(ctx context.Context, system, user string, doc any) (string, TokenUsage, error) {
+func (o *OpenAIAdapter) promptOnce(ctx context.Context, system, user string, doc any, images []ImageInput) (string, TokenUsage, error) {
 	var responseFormat map[string]any
 	if doc != nil {
 		if o.JSONObjectOnly {
@@ -152,11 +153,29 @@ func (o *OpenAIAdapter) promptOnce(ctx context.Context, system, user string, doc
 			}
 		}
 	}
+	var userContent any = user
+	if len(images) > 0 {
+		parts := make([]any, 0, len(images)+1)
+		for _, img := range images {
+			mt := img.MediaType
+			if mt == "" {
+				mt = "image/png"
+			}
+			parts = append(parts, map[string]any{
+				"type": "image_url",
+				"image_url": map[string]any{
+					"url": "data:" + mt + ";base64," + base64.StdEncoding.EncodeToString(img.Data),
+				},
+			})
+		}
+		parts = append(parts, map[string]any{"type": "text", "text": user})
+		userContent = parts
+	}
 	body := map[string]any{
 		"model": o.Model,
 		"messages": []any{
 			map[string]any{"role": "system", "content": system},
-			map[string]any{"role": "user", "content": user},
+			map[string]any{"role": "user", "content": userContent},
 		},
 	}
 	if responseFormat != nil {

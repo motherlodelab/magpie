@@ -3,6 +3,7 @@ package extract
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -72,13 +73,13 @@ func (b *BedrockAdapter) Extract(ctx context.Context, in ExtractInput) (ExtractR
 		return ExtractResult{}, err
 	}
 	call := func(ctx context.Context, system, user string) (string, TokenUsage, error) {
-		return b.promptOnce(ctx, system, user, doc)
+		return b.promptOnce(ctx, system, user, doc, in.Images)
 	}
 	return runRepairLoop(ctx, call, b.Log, in, b.Name(), b.Model)
 }
 
 func (b *BedrockAdapter) PromptText(ctx context.Context, system, user string) (string, TokenUsage, error) {
-	return b.promptOnce(ctx, system, user, nil)
+	return b.promptOnce(ctx, system, user, nil, nil)
 }
 
 func (b *BedrockAdapter) endpoint() string {
@@ -89,7 +90,20 @@ func (b *BedrockAdapter) endpoint() string {
 		b.Region, url.PathEscape(b.Model))
 }
 
-func (b *BedrockAdapter) promptOnce(ctx context.Context, system, user string, doc any) (string, TokenUsage, error) {
+func bedrockImageFormat(mediaType string) string {
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "image/jpeg", "image/jpg":
+		return "jpeg"
+	case "image/webp":
+		return "webp"
+	case "image/gif":
+		return "gif"
+	default:
+		return "png"
+	}
+}
+
+func (b *BedrockAdapter) promptOnce(ctx context.Context, system, user string, doc any, images []ImageInput) (string, TokenUsage, error) {
 	accessKey := strings.TrimSpace(os.Getenv("AWS_ACCESS_KEY_ID"))
 	secretKey := strings.TrimSpace(os.Getenv("AWS_SECRET_ACCESS_KEY"))
 	sessionToken := strings.TrimSpace(os.Getenv("AWS_SESSION_TOKEN"))
@@ -104,11 +118,24 @@ func (b *BedrockAdapter) promptOnce(ctx context.Context, system, user string, do
 		}
 	}
 
+	content := make([]any, 0, len(images)+1)
+	for _, img := range images {
+		content = append(content, map[string]any{
+			"image": map[string]any{
+				"format": bedrockImageFormat(img.MediaType),
+				"source": map[string]any{
+					"bytes": base64.StdEncoding.EncodeToString(img.Data),
+				},
+			},
+		})
+	}
+	content = append(content, map[string]any{"text": user})
+
 	payload := map[string]any{
 		"messages": []any{
 			map[string]any{
 				"role":    "user",
-				"content": []any{map[string]any{"text": user}},
+				"content": content,
 			},
 		},
 	}

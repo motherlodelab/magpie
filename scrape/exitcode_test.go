@@ -72,3 +72,13 @@ func TestExitCode_Table(t *testing.T) {
 		})
 	}
 }
+
+func TestExitCode_VisionUnsupported(t *testing.T) {
+	t.Parallel()
+	if got := ExitCode(extract.ErrVisionUnsupported); got != 2 {
+		t.Errorf("ExitCode(ErrVisionUnsupported) = %d, want 2", got)
+	}
+	if got := ExitCode(fmt.Errorf("scrape: %w", extract.ErrVisionUnsupported)); got != 2 {
+		t.Errorf("ExitCode(wrapped ErrVisionUnsupported) = %d, want 2", got)
+	}
+}

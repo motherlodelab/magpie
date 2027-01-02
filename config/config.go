@@ -36,6 +36,8 @@ type Config struct {
 	ServeTransport  string   `yaml:"serve_transport" json:"serve_transport"`
 	ServeAddr       string   `yaml:"serve_addr" json:"serve_addr"`
 	ExporterCmd     string   `yaml:"exporter_cmd" json:"exporter_cmd"`
+	OCRCmd          string   `yaml:"ocr_cmd,omitempty" json:"ocr_cmd,omitempty"`
+	PDFRasterCmd    string   `yaml:"pdf_raster_cmd,omitempty" json:"pdf_raster_cmd,omitempty"`
 	OllamaHost      string   `yaml:"ollama_host,omitempty" json:"ollama_host,omitempty"`
 	WASMTransforms  []string `yaml:"wasm_transforms,omitempty" json:"wasm_transforms,omitempty"`
 	EmbedProvider   string   `yaml:"embed_provider,omitempty" json:"embed_provider,omitempty"`
@@ -135,6 +137,8 @@ var settableKeys = []string{
 	"serve_transport",
 	"serve_addr",
 	"exporter_cmd",
+	"ocr_cmd",
+	"pdf_raster_cmd",
 	"ollama_host",
 	"wasm_transforms",
 	"embed_provider",
@@ -223,6 +227,10 @@ func applyKey(c *Config, key, value string) error {
 		c.ServeAddr = value
 	case "exporter_cmd":
 		c.ExporterCmd = value
+	case "ocr_cmd":
+		c.OCRCmd = strings.TrimSpace(value)
+	case "pdf_raster_cmd":
+		c.PDFRasterCmd = strings.TrimSpace(value)
 	case "ollama_host":
 		v := strings.TrimSpace(value)
 		if v != "" {
@@ -419,6 +427,8 @@ func syncMappingFields(root *yaml.Node, before, after Config, forceKey string) {
 	syncStr("serve_transport", before.ServeTransport, after.ServeTransport)
 	syncStr("serve_addr", before.ServeAddr, after.ServeAddr)
 	syncStr("exporter_cmd", before.ExporterCmd, after.ExporterCmd)
+	syncStr("ocr_cmd", before.OCRCmd, after.OCRCmd)
+	syncStr("pdf_raster_cmd", before.PDFRasterCmd, after.PDFRasterCmd)
 	syncStr("ollama_host", before.OllamaHost, after.OllamaHost)
 	if !slices.Equal(after.WASMTransforms, before.WASMTransforms) || forceKey == "wasm_transforms" {
 		setMappingSequence(root, "wasm_transforms", after.WASMTransforms)
@@ -557,6 +567,8 @@ func (c *Config) overlay(o Config) {
 	setStr(&c.ServeTransport, o.ServeTransport)
 	setStr(&c.ServeAddr, o.ServeAddr)
 	setStr(&c.ExporterCmd, o.ExporterCmd)
+	setStr(&c.OCRCmd, o.OCRCmd)
+	setStr(&c.PDFRasterCmd, o.PDFRasterCmd)
 	setStr(&c.OllamaHost, o.OllamaHost)
 	if len(o.WASMTransforms) > 0 {
 		c.WASMTransforms = slices.Clone(o.WASMTransforms)
@@ -591,6 +603,8 @@ func (c *Config) overlayEnv() {
 	envStr(&c.ServeTransport, "MAGPIE_SERVE_TRANSPORT")
 	envStr(&c.ServeAddr, "MAGPIE_SERVE_ADDR")
 	envStr(&c.ExporterCmd, "MAGPIE_EXPORTER_CMD")
+	envStr(&c.OCRCmd, "MAGPIE_OCR_CMD")
+	envStr(&c.PDFRasterCmd, "MAGPIE_PDF_RASTER_CMD")
 	envStr(&c.EmbedProvider, "MAGPIE_EMBED_PROVIDER")
 	envStr(&c.EmbedModel, "MAGPIE_EMBED_MODEL")
 	envStr(&c.EmbedBaseURL, "MAGPIE_EMBED_BASE_URL")
@@ -774,6 +788,8 @@ func (c Config) Redacted() map[string]any {
 		"serve_transport":   c.ServeTransport,
 		"serve_addr":        c.ServeAddr,
 		"exporter_cmd":      c.ExporterCmd,
+		"ocr_cmd":           c.OCRCmd,
+		"pdf_raster_cmd":    c.PDFRasterCmd,
 		"ollama_host":       c.OllamaHost,
 		"wasm_transforms":   slices.Clone(c.WASMTransforms),
 		"embed_provider":    c.EmbedProvider,

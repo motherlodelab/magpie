@@ -42,6 +42,8 @@ type ScrapeIn struct {
 	SuggestAPI      *FlexBool  `json:"suggest_api,omitempty" jsonschema:"rank the page's XHR/fetch JSON responses and suggest the API endpoints behind it (browser rendering only; output key suggested_api)"`
 	CDP             string     `json:"cdp_url,omitempty" jsonschema:"remote browser CDP endpoint (ws://, wss://, http(s)://); overrides MAGPIE_CDP_URL"`
 	BlockAssets     *FlexBool  `json:"block_assets,omitempty" jsonschema:"refuse image/font/media requests on the browser path (faster renders; browser rendering only)"`
+	Vision          *FlexBool  `json:"vision,omitempty" jsonschema:"opt-in multimodal vision extraction (captures screenshot for web pages or rasterizes PDF pages; requires schema)"`
+	VisionPages     FlexInt    `json:"vision_pages,omitempty" jsonschema:"max PDF pages to rasterize under vision (default 5, range 1..20)"`
 }
 
 // ScrapeOut is the scrape_url output.
@@ -112,6 +114,7 @@ func handleScrape(d Deps) func(context.Context, *sdk.CallToolRequest, ScrapeIn) 
 			Headers:    []string(in.Headers),
 			CaptureXHR: []string(in.CaptureXHR), CDP: in.CDP,
 			SuggestAPI: suggest, BlockAssets: flexBool(in.BlockAssets, false),
+			Vision: flexBool(in.Vision, false), MaxVisionPages: int(in.VisionPages),
 		})
 		if err != nil {
 			tagMCPRun(d.DB, res.RunID)

@@ -42,6 +42,7 @@ func (s *Server) handleScrape(w http.ResponseWriter, r *http.Request) {
 		Headers: req.Headers, Cookies: req.Cookies, Session: req.Session, Browser: req.Browser, Profile: req.Profile,
 		CaptureXHR: req.CaptureXHR, SuggestAPI: req.SuggestAPI != nil && *req.SuggestAPI,
 		CDP: req.CDP, Proxy: req.Proxy, UseCache: true, Timeout: time.Duration(req.TimeoutMS) * time.Millisecond,
+		Vision: req.Vision != nil && *req.Vision, MaxVisionPages: req.VisionPages,
 	})
 	if err != nil {
 		writeError(w, r, err)

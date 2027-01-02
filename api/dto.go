@@ -17,24 +17,26 @@ import (
 
 // ScrapeRequest is POST /api/v1/scrape.
 type ScrapeRequest struct {
-	URL        string   `json:"url" jsonschema:"absolute http(s) URL to scrape (private/loopback hosts are rejected unless MAGPIE_ALLOW_PRIVATE=1; file:// needs MAGPIE_ALLOW_FILE=1)"`
-	Schema     any      `json:"schema,omitempty" jsonschema:"inline JSON Schema (draft 2020-12) to extract against; omit for cleaned markdown only. Mutually exclusive with schema_name"`
-	SchemaName string   `json:"schema_name,omitempty" jsonschema:"a shared schema-library name (magpie schema ls); ignored when schema is set"`
-	Render     string   `json:"render,omitempty" jsonschema:"auto|static|browser (default auto)"`
-	PageFormat string   `json:"page_format,omitempty" jsonschema:"markdown|llm|text|json|html|raw|screenshot|tables|links|highlights (default markdown; screenshot returns base64 PNG in content; tables returns JSON array of extracted tables; links returns deduped Markdown anchor list; highlights returns LLM bullet takeaways)"`
-	Vertical   string   `json:"vertical,omitempty" jsonschema:"zero-LLM typed extractor: auto or a name (magpie vertical --list); replaces the schema path"`
-	Actions    []string `json:"actions,omitempty" jsonschema:"browser action lines, one per element: click <sel> | type <sel> <text> | scroll <n|top|bottom> | wait <ms> | wait-for <sel> | select <sel> <value> | press <key> | hover <sel> | wait-idle [ms] | eval-js <expr> | screenshot (forces browser rendering)"`
-	Lang       string   `json:"lang,omitempty" jsonschema:"Accept-Language header value, e.g. fr-CA,fr;q=0.9 (no control characters)"`
-	Headers    []string `json:"headers,omitempty" jsonschema:"raw request headers \"Name: value\" (no control characters; wins over profile defaults)"`
-	Cookies    string   `json:"cookies,omitempty" jsonschema:"raw Cookie header value, e.g. \"a=b; c=d\""`
-	Session    string   `json:"session,omitempty" jsonschema:"saved login session domain (refused unless MAGPIE_ALLOW_SESSIONS=1)"`
-	Browser    string   `json:"browser,omitempty" jsonschema:"TLS-impersonating browser fingerprint: chrome, firefox, safari, edge, ios, chrome_android, random"`
-	Profile    string   `json:"profile,omitempty" jsonschema:"request header bundle: default, chrome, firefox, safari, edge, ios, chrome_android"`
-	CaptureXHR []string `json:"capture_xhr,omitempty" jsonschema:"Go regexps: capture matching XHR/fetch response bodies (browser rendering only)"`
-	SuggestAPI *bool    `json:"suggest_api,omitempty" jsonschema:"rank the page's XHR/fetch JSON responses and suggest the API endpoints behind it (browser rendering only)"`
-	CDP        string   `json:"cdp_url,omitempty" jsonschema:"remote browser CDP endpoint (ws://, wss://, http(s)://); never launches a local browser"`
-	Proxy      string   `json:"proxy,omitempty" jsonschema:"per-run egress proxy: http|https|socks5://host:port or host:port:user:pass"`
-	TimeoutMS  int      `json:"timeout_ms,omitempty" jsonschema:"per-request fetch budget in ms (0 = 20s default; max 120000)"`
+	URL         string   `json:"url" jsonschema:"absolute http(s) URL to scrape (private/loopback hosts are rejected unless MAGPIE_ALLOW_PRIVATE=1; file:// needs MAGPIE_ALLOW_FILE=1)"`
+	Schema      any      `json:"schema,omitempty" jsonschema:"inline JSON Schema (draft 2020-12) to extract against; omit for cleaned markdown only. Mutually exclusive with schema_name"`
+	SchemaName  string   `json:"schema_name,omitempty" jsonschema:"a shared schema-library name (magpie schema ls); ignored when schema is set"`
+	Render      string   `json:"render,omitempty" jsonschema:"auto|static|browser (default auto)"`
+	PageFormat  string   `json:"page_format,omitempty" jsonschema:"markdown|llm|text|json|html|raw|screenshot|tables|links|highlights (default markdown; screenshot returns base64 PNG in content; tables returns JSON array of extracted tables; links returns deduped Markdown anchor list; highlights returns LLM bullet takeaways)"`
+	Vertical    string   `json:"vertical,omitempty" jsonschema:"zero-LLM typed extractor: auto or a name (magpie vertical --list); replaces the schema path"`
+	Actions     []string `json:"actions,omitempty" jsonschema:"browser action lines, one per element: click <sel> | type <sel> <text> | scroll <n|top|bottom> | wait <ms> | wait-for <sel> | select <sel> <value> | press <key> | hover <sel> | wait-idle [ms] | eval-js <expr> | screenshot (forces browser rendering)"`
+	Lang        string   `json:"lang,omitempty" jsonschema:"Accept-Language header value, e.g. fr-CA,fr;q=0.9 (no control characters)"`
+	Headers     []string `json:"headers,omitempty" jsonschema:"raw request headers \"Name: value\" (no control characters; wins over profile defaults)"`
+	Cookies     string   `json:"cookies,omitempty" jsonschema:"raw Cookie header value, e.g. \"a=b; c=d\""`
+	Session     string   `json:"session,omitempty" jsonschema:"saved login session domain (refused unless MAGPIE_ALLOW_SESSIONS=1)"`
+	Browser     string   `json:"browser,omitempty" jsonschema:"TLS-impersonating browser fingerprint: chrome, firefox, safari, edge, ios, chrome_android, random"`
+	Profile     string   `json:"profile,omitempty" jsonschema:"request header bundle: default, chrome, firefox, safari, edge, ios, chrome_android"`
+	CaptureXHR  []string `json:"capture_xhr,omitempty" jsonschema:"Go regexps: capture matching XHR/fetch response bodies (browser rendering only)"`
+	SuggestAPI  *bool    `json:"suggest_api,omitempty" jsonschema:"rank the page's XHR/fetch JSON responses and suggest the API endpoints behind it (browser rendering only)"`
+	CDP         string   `json:"cdp_url,omitempty" jsonschema:"remote browser CDP endpoint (ws://, wss://, http(s)://); never launches a local browser"`
+	Proxy       string   `json:"proxy,omitempty" jsonschema:"per-run egress proxy: http|https|socks5://host:port or host:port:user:pass"`
+	TimeoutMS   int      `json:"timeout_ms,omitempty" jsonschema:"per-request fetch budget in ms (0 = 20s default; max 120000)"`
+	Vision      *bool    `json:"vision,omitempty" jsonschema:"opt-in multimodal vision extraction (captures screenshot for web pages or rasterizes PDF pages; requires schema or schema_name)"`
+	VisionPages int      `json:"vision_pages,omitempty" jsonschema:"max PDF pages to rasterize under vision (default 5, range 1..20)"`
 }
 
 // UsageOut is the LLM spend of an extraction (present exactly when the
