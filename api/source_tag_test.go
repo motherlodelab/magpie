@@ -79,8 +79,12 @@ func TestAPI_TagsRunSourceAsAPI(t *testing.T) {
 		ts.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = reg.Close(ctx)
-		_ = db.Close()
+		if err := reg.Close(ctx); err != nil {
+			t.Errorf("reg.Close: %v", err)
+		}
+		if err := db.Close(); err != nil {
+			t.Errorf("db.Close: %v", err)
+		}
 	})
 
 	// 1. POST /api/v1/scrape
@@ -188,7 +192,11 @@ func TestAPI_OpenAPIBaseURLAndLiveDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Close() })
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("db.Close: %v", err)
+		}
+	})
 
 	// 1. Custom BaseURL (trimmed) overrides servers[0].url; empty BaseURL preserves default.
 	sCustom := New(Deps{DB: db, ScrapeDeps: scrape.Deps{DB: db}, Version: "test", BaseURL: "  http://127.0.0.1:18442  "})

@@ -86,7 +86,9 @@ func TestSearchProfiles_CatalogAndScoping(t *testing.T) {
 		hits.Add(1)
 		gotQ = r.URL.Query().Get("q")
 		w.Header().Set("Content-Type", "text/html")
-		_, _ = w.Write([]byte(`<html><body><div class="result"><a class="result__a" href="https://github.com/motherlodelab/magpie">Magpie</a><a class="result__snippet">Go scraper</a></div></body></html>`))
+		if _, err := w.Write([]byte(`<html><body><div class="result"><a class="result__a" href="https://github.com/motherlodelab/magpie">Magpie</a><a class="result__snippet">Go scraper</a></div></body></html>`)); err != nil {
+			t.Errorf("write response: %v", err)
+		}
 	}))
 	t.Cleanup(srv.Close)
 
@@ -149,7 +151,9 @@ func TestSearchProfiles_ScrapeTopAutoVerticalDispatch(t *testing.T) {
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
-		_, _ = w.Write([]byte(`<html><body><div class="result"><a class="result__a" href="https://github.com/o/r">Repo</a><a class="result__snippet">Go repo</a></div></body></html>`))
+		if _, err := w.Write([]byte(`<html><body><div class="result"><a class="result__a" href="https://github.com/o/r">Repo</a><a class="result__snippet">Go repo</a></div></body></html>`)); err != nil {
+			t.Errorf("write response: %v", err)
+		}
 	}))
 	t.Cleanup(srv.Close)
 
@@ -161,7 +165,11 @@ func TestSearchProfiles_ScrapeTopAutoVerticalDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Close() })
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("db.Close: %v", err)
+		}
+	})
 
 	fetcher := &stubProfileFetcher{bodies: map[string][]byte{
 		"github.com/o/r":  []byte(`<html><head><title>o/r</title></head><body><p>` + strings.Repeat("detailed documentation prose ", 30) + `</p></body></html>`),
