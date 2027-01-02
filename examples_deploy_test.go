@@ -36,6 +36,23 @@ func TestDeployTemplates_Valid(t *testing.T) {
 	if !strings.Contains(string(job), "ExecStart=/usr/bin/magpie run /etc/magpie/jobs/%i.magpie.yaml") {
 		t.Errorf("magpie-job@.service must invoke magpie run directly")
 	}
+	if !strings.Contains(string(job), "ExecStartPost=-:/usr/bin/env sh -c") {
+		t.Errorf("magpie-job@.service must prefix sh -c ExecStartPost with -: to disable systemd env substitution")
+	}
+	backup, err := os.ReadFile("deploy/systemd/magpie-backup.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	backupText := string(backup)
+	if !strings.Contains(backupText, "ExecStart=:/usr/bin/env sh -eu -c") {
+		t.Errorf("magpie-backup.service must use ExecStart=: to disable systemd env substitution")
+	}
+	if !strings.Contains(backupText, "+%%Y%%m%%dT%%H%%M%%SZ") {
+		t.Errorf("magpie-backup.service must escape systemd date specifiers with %%")
+	}
+	if strings.Contains(backupText, `'\''`) {
+		t.Errorf("magpie-backup.service must not use POSIX '\\'' quote splicing inside systemd single quotes")
+	}
 
 	// 2. launchd plist XML
 	plistRaw, err := os.ReadFile("deploy/launchd/com.motherlodelab.magpie.plist")
