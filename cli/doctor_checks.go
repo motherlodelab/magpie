@@ -182,7 +182,7 @@ func checkCacheDB(deps doctorDeps, cfg config.Config) doctorCheck {
 				Name:   "cache_db",
 				Status: "warn",
 				Detail: fmt.Sprintf("%s (%s — above 256 MiB%s%s)", dbPath, fmtDoctorBytes(size), legacyNote, archiveNote),
-				Fix:    "cache.db exceeds 256 MiB; keep-N snapshot retention pruning (A28-T06) is recommended",
+				Fix:    "cache.db exceeds 256 MiB; run `magpie cache prune --older-than 90d --vacuum`",
 			}
 		}
 	}
