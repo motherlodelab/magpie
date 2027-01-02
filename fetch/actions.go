@@ -231,10 +231,11 @@ func (r *RodFetcher) FetchWithActions(ctx context.Context, req FetchRequest, act
 		}
 		caps = &xhrCollector{patterns: patterns, all: req.SuggestAPI}
 	}
-	page, idle, err := r.openLoadedPage(cctx, req, caps, nil)
+	page, idle, stopGuard, err := r.openLoadedPage(cctx, req, caps, nil)
 	if err != nil {
 		return nil, err
 	}
+	defer stopGuard()
 	var pages []PageSnapshot // nil unless a pagination verb ran
 	if err := runActions(cctx, page, idle, acts, req.FullPage, &pages); err != nil {
 		_ = page.Close() //nolint:errcheck // error path; teardown failure unactionable
@@ -402,7 +403,7 @@ func (r *RodFetcher) screenshot(ctx context.Context, rawURL string, width, heigh
 	}
 	cctx, cancel := context.WithTimeout(ctx, screenshotBudget)
 	defer cancel()
-	page, idle, err := r.openLoadedPage(cctx, FetchRequest{URL: rawURL}, nil, func(p *rod.Page) error {
+	page, idle, stopGuard, err := r.openLoadedPage(cctx, FetchRequest{URL: rawURL}, nil, func(p *rod.Page) error {
 		if width > 0 && height > 0 {
 			return p.SetViewport(&proto.EmulationSetDeviceMetricsOverride{Width: width, Height: height})
 		}
@@ -411,6 +412,7 @@ func (r *RodFetcher) screenshot(ctx context.Context, rawURL string, width, heigh
 	if err != nil {
 		return nil, err
 	}
+	defer stopGuard()
 	defer func() { _ = page.Close() }() //nolint:errcheck // page teardown; failure unactionable
 	if err := runActions(cctx, page, idle, acts, true, nil); err != nil {
 		return nil, err

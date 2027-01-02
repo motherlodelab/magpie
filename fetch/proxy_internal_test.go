@@ -22,6 +22,7 @@ import (
 
 	"github.com/go-rod/rod/lib/launcher"
 	"github.com/go-rod/rod/lib/launcher/flags"
+	"github.com/go-rod/rod/lib/proto"
 )
 
 func TestParsePool(t *testing.T) {
@@ -416,21 +417,27 @@ func TestPool_FailoverMarksCooldown(t *testing.T) {
 	}
 }
 
-// TestRod_AuthProxyRefused — QA S8 + S2b N4: --proxy-server has no
-// credential grammar, so the browser path refuses an authenticated proxy
-// (instead of a 407 later), and refuses a per-run proxy over CDP (instead
-// of silently dropping it). Chrome never starts: the launch seam points at
-// a missing binary, so a pre-fix run fails fast with fork/exec, and the
-// refusal must come before any launch. The error never echoes the password.
-func TestRod_AuthProxyRefused(t *testing.T) {
+// TestRod_AuthProxyPolicy — F-71 + S2b N4:
+//   - Authenticated SOCKS5/SOCKS5h proxies are refused pre-launch with
+//     ErrProxyConfig (Chromium has no SOCKS5 auth support), never echoing
+//     credentials.
+//   - A per-run proxy over CDP is still refused pre-launch.
+//   - Authenticated HTTP/HTTPS proxies (including host:port:user:pass pool
+//     lines) pass validation, strip credentials from --proxy-server, and
+//     retain redacted credentials internally for CDP Fetch.authRequired.
+func TestRod_AuthProxyPolicy(t *testing.T) {
 	noChrome := func(l *launcher.Launcher) { l.Delete(flags.Leakless).Bin(filepath.Join(t.TempDir(), "no-chrome")) }
-	for _, c := range []struct{ name, proxy, cdp string }{
-		{"http userinfo", "http://alice:s3cret@127.0.0.1:1", ""},
-		{"pool line", "127.0.0.1:1:alice:s3cret", ""},
-		{"socks5 userinfo", "socks5://alice:s3cret@127.0.0.1:1", ""},
-		{"proxy over CDP", "http://127.0.0.1:2", "ws://127.0.0.1:1"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
+
+	refused := []struct {
+		name, proxy, cdp string
+		wantSubstr       string
+	}{
+		{"socks5 userinfo", "socks5://alice:s3cret@127.0.0.1:1080", "", "SOCKS5"},
+		{"socks5h userinfo", "socks5h://alice:s3cret@127.0.0.1:1080", "", "SOCKS5"},
+		{"proxy over CDP", "http://127.0.0.1:2", "ws://127.0.0.1:1", "CDP"},
+	}
+	for _, c := range refused {
+		t.Run("refused/"+c.name, func(t *testing.T) {
 			r := NewRodFetcher()
 			r.Proxy, r.CDP, r.launch = c.proxy, c.cdp, noChrome
 			defer func() { _ = r.Close() }() //nolint:errcheck // nothing launched on the refused path
@@ -438,10 +445,137 @@ func TestRod_AuthProxyRefused(t *testing.T) {
 			if !errors.Is(err, ErrProxyConfig) {
 				t.Fatalf("err = %v, want ErrProxyConfig before any launch", err)
 			}
-			if strings.Contains(err.Error(), "s3cret") {
-				t.Errorf("error echoes the proxy password: %v", err)
+			if !strings.Contains(err.Error(), c.wantSubstr) {
+				t.Errorf("err = %v, want %q", err, c.wantSubstr)
+			}
+			if strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "alice") {
+				t.Errorf("error echoes proxy credentials: %v", err)
 			}
 		})
+	}
+
+	allowed := []struct {
+		name, proxy  string
+		wantFlag     string
+		wantRedacted string
+	}{
+		{"http userinfo", "http://alice:s3cret@127.0.0.1:8080", "http://127.0.0.1:8080", "127.0.0.1:8080"},
+		{"https userinfo", "https://alice:s3cret@127.0.0.1:8443", "https://127.0.0.1:8443", "127.0.0.1:8443"},
+		{"pool line", "127.0.0.1:8080:alice:s3cret", "http://127.0.0.1:8080", "127.0.0.1:8080"},
+	}
+	for _, c := range allowed {
+		t.Run("allowed/"+c.name, func(t *testing.T) {
+			var gotFlag string
+			r := NewRodFetcher()
+			r.Proxy = c.proxy
+			r.launch = func(l *launcher.Launcher) {
+				gotFlag = l.Get(flags.ProxyServer)
+				noChrome(l)
+			}
+			defer func() { _ = r.Close() }() //nolint:errcheck // missing-chrome launch fails fast
+			_, err := r.Fetch(context.Background(), FetchRequest{URL: "http://127.0.0.1:1/"})
+			if errors.Is(err, ErrProxyConfig) {
+				t.Fatalf("HTTP/HTTPS auth proxy must not be refused with ErrProxyConfig: %v", err)
+			}
+			if gotFlag != c.wantFlag {
+				t.Errorf("--proxy-server = %q, want %q (credentials stripped)", gotFlag, c.wantFlag)
+			}
+			if strings.Contains(gotFlag, "s3cret") || strings.Contains(gotFlag, "alice") {
+				t.Errorf("--proxy-server leaked credentials: %q", gotFlag)
+			}
+			flagVal, creds, perr := parseBrowserProxy(c.proxy)
+			if perr != nil {
+				t.Fatalf("parseBrowserProxy: %v", perr)
+			}
+			if flagVal != c.wantFlag {
+				t.Errorf("parseBrowserProxy flag = %q, want %q", flagVal, c.wantFlag)
+			}
+			if creds == nil || creds.User != "alice" || creds.Pass != "s3cret" || creds.RedactedHost != c.wantRedacted {
+				t.Errorf("creds = %+v, want user=alice pass=s3cret redacted=%q", creds, c.wantRedacted)
+			}
+		})
+	}
+}
+
+func TestPageGuard_AuthLoopCap(t *testing.T) {
+	t.Parallel()
+	creds := &proxyCreds{User: "alice", Pass: "s3cret", RedactedHost: "127.0.0.1:8080"}
+	tr := newAuthTracker(creds)
+	proxyChallenge := &proto.FetchAuthChallenge{
+		Source: proto.FetchAuthChallengeSourceProxy,
+		Origin: "http://127.0.0.1:8080",
+		Scheme: "basic",
+	}
+	serverChallenge := &proto.FetchAuthChallenge{
+		Source: proto.FetchAuthChallengeSourceServer,
+		Origin: "http://example.com",
+		Scheme: "basic",
+	}
+
+	// Non-proxy (Server) challenges defer to Chromium's Default behavior and
+	// never supply proxy credentials.
+	resp, err := tr.decide("srv-1", serverChallenge)
+	if err != nil {
+		t.Fatalf("server challenge err = %v, want nil", err)
+	}
+	if resp.Response != proto.FetchAuthChallengeResponseResponseDefault || resp.Username != "" || resp.Password != "" {
+		t.Fatalf("server challenge resp = %+v, want Default with empty creds", resp)
+	}
+
+	// First proxy challenge for req-1 provides credentials.
+	resp, err = tr.decide("req-1", proxyChallenge)
+	if err != nil {
+		t.Fatalf("first proxy challenge err = %v, want nil", err)
+	}
+	if resp.Response != proto.FetchAuthChallengeResponseResponseProvideCredentials || resp.Username != "alice" || resp.Password != "s3cret" {
+		t.Fatalf("first proxy challenge resp = %+v, want ProvideCredentials(alice, s3cret)", resp)
+	}
+
+	// Repeat challenge on the same RequestID cancels auth with ErrProxyConfig
+	// and never echoes credentials.
+	resp, err = tr.decide("req-1", proxyChallenge)
+	if !errors.Is(err, ErrProxyConfig) {
+		t.Fatalf("repeat challenge err = %v, want ErrProxyConfig", err)
+	}
+	if resp.Response != proto.FetchAuthChallengeResponseResponseCancelAuth {
+		t.Fatalf("repeat challenge resp = %+v, want CancelAuth", resp)
+	}
+	if !strings.Contains(err.Error(), "127.0.0.1:8080") {
+		t.Errorf("err = %v, want redacted host 127.0.0.1:8080", err)
+	}
+	if strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "alice") {
+		t.Errorf("err leaked credentials: %v", err)
+	}
+
+	// Reach the consecutive failure cap (3) across req-2 and req-3.
+	for _, id := range []proto.FetchRequestID{"req-2", "req-3"} {
+		if r, e := tr.decide(id, proxyChallenge); e != nil || r.Response != proto.FetchAuthChallengeResponseResponseProvideCredentials {
+			t.Fatalf("%s first attempt = (%+v, %v), want ProvideCredentials", id, r, e)
+		}
+		if r, e := tr.decide(id, proxyChallenge); !errors.Is(e, ErrProxyConfig) || r.Response != proto.FetchAuthChallengeResponseResponseCancelAuth {
+			t.Fatalf("%s repeat attempt = (%+v, %v), want CancelAuth + ErrProxyConfig", id, r, e)
+		}
+	}
+
+	// After 3 consecutive failures, a brand-new RequestID is immediately
+	// canceled without sending credentials again.
+	resp, err = tr.decide("req-4", proxyChallenge)
+	if !errors.Is(err, ErrProxyConfig) || resp.Response != proto.FetchAuthChallengeResponseResponseCancelAuth {
+		t.Fatalf("req-4 after cap = (%+v, %v), want immediate CancelAuth + ErrProxyConfig", resp, err)
+	}
+
+	// Pattern selection: narrow when non-auth & non-tracker; wildcard otherwise.
+	if p := guardPatterns(guardOptions{}); len(p) != 1 || p[0].ResourceType != proto.NetworkResourceTypeDocument {
+		t.Errorf("plain patterns = %+v, want 1 Document pattern", p)
+	}
+	if p := guardPatterns(guardOptions{BlockAssets: true}); len(p) != 4 {
+		t.Errorf("block-assets patterns = %d, want 4 (Document+Image+Font+Media)", len(p))
+	}
+	if p := guardPatterns(guardOptions{ProxyCreds: creds}); len(p) != 1 || p[0].URLPattern != "*" || p[0].ResourceType != "" {
+		t.Errorf("auth-proxy patterns = %+v, want single wildcard pattern", p)
+	}
+	if p := guardPatterns(guardOptions{BlockTrackers: true}); len(p) != 1 || p[0].URLPattern != "*" || p[0].ResourceType != "" {
+		t.Errorf("block-trackers patterns = %+v, want single wildcard pattern", p)
 	}
 }
 
