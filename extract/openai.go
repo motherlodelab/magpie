@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 )
 
@@ -37,7 +38,15 @@ type OpenAIAdapter struct {
 	// loop stay the enforcement. Not expressible via BodyExtra: that merges
 	// unconditionally and would force json_object onto plain-text calls.
 	JSONObjectOnly bool
-	schema         *Schema
+	// AuthHeader overrides the default "Authorization: Bearer <APIKey>" header
+	// when non-empty (e.g. "api-key" for Azure OpenAI, which rejects Bearer).
+	AuthHeader string
+	// EndpointURL overrides BaseURL+"/chat/completions" when non-empty (e.g.
+	// Azure OpenAI's deployment-scoped URL with api-version query param).
+	EndpointURL string
+	// HTTPClient overrides the package default http.Client when non-nil.
+	HTTPClient *http.Client
+	schema     *Schema
 }
 
 func NewOpenAI(baseURL, apiKey, model string, sch *Schema) *OpenAIAdapter {
@@ -158,7 +167,11 @@ func (o *OpenAIAdapter) promptOnce(ctx context.Context, system, user string, doc
 	}
 	headers := map[string]string{}
 	if o.APIKey != "" {
-		headers["Authorization"] = "Bearer " + o.APIKey
+		if o.AuthHeader != "" {
+			headers[o.AuthHeader] = o.APIKey
+		} else {
+			headers["Authorization"] = "Bearer " + o.APIKey
+		}
 	}
 	if o.SessionID != "" {
 		headers[SessionHeader] = o.SessionID
@@ -166,7 +179,11 @@ func (o *OpenAIAdapter) promptOnce(ctx context.Context, system, user string, doc
 	for k, v := range o.ExtraHeaders {
 		headers[k] = v
 	}
-	out, err := postJSON(ctx, o.BaseURL+"/chat/completions", headers, body)
+	targetURL := o.BaseURL + "/chat/completions"
+	if o.EndpointURL != "" {
+		targetURL = o.EndpointURL
+	}
+	out, err := postJSONWithClient(ctx, o.HTTPClient, targetURL, headers, body)
 	if err != nil {
 		return "", TokenUsage{}, err
 	}

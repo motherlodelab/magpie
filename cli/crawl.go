@@ -440,7 +440,7 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 	var ex extract.Extractor
 	var propose selector.ProposeFunc
 	if !keyless {
-		ex, propose, err = wireExtractor(provider, key, model, sch, db, runID, cfg.MaxCost, cfg.OllamaHost)
+		ex, propose, err = wireExtractor(provider, key, model, sch, db, runID, cfg)
 		if err != nil {
 			return err
 		}
@@ -517,8 +517,8 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 // wireExtractor builds the per-run LLM extractor and the selector-proposal
 // step (synthesis) — one cohesive unit: both exist only in extracted mode,
 // and corpus mode passes nil/nil all the way to crawl.Run.
-func wireExtractor(provider, key, model string, sch *extract.Schema, db *store.DB, runID string, maxCost float64, ollamaHost string) (extract.Extractor, selector.ProposeFunc, error) {
-	ex, err := newExtractor(provider, key, model, sch, db, runID, ollamaHost)
+func wireExtractor(provider, key, model string, sch *extract.Schema, db *store.DB, runID string, cfg config.Config) (extract.Extractor, selector.ProposeFunc, error) {
+	ex, err := newExtractor(provider, key, model, sch, db, runID, cfg)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -538,11 +538,11 @@ func wireExtractor(provider, key, model string, sch *extract.Schema, db *store.D
 		if merr != nil {
 			return nil, merr
 		}
-		pex, err := newExtractor(provider, key, model, asch, db, runID, ollamaHost)
+		pex, err := newExtractor(provider, key, model, asch, db, runID, cfg)
 		if err != nil {
 			return nil, err
 		}
-		if cerr := scrape.CheckCostCeiling(db, runID, provider, model, trimmed, maxCost); cerr != nil {
+		if cerr := scrape.CheckCostCeiling(db, runID, provider, model, trimmed, cfg.MaxCost); cerr != nil {
 			return nil, cerr
 		}
 		res, xerr := pex.Extract(pctx, extract.ExtractInput{

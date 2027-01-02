@@ -149,7 +149,7 @@ func runExtract(ctx context.Context, o extractOptions) error {
 		return runExtractPrompt(ctx, db, runID, cfg, o, provider, model, cleaned)
 	}
 
-	ex, err := newExtractor(provider, key, model, sch, db, runID, cfg.OllamaHost)
+	ex, err := newExtractor(provider, key, model, sch, db, runID, cfg)
 	if err != nil {
 		return err
 	}

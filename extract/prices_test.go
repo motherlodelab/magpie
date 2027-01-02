@@ -58,7 +58,7 @@ func TestProviderPricing(t *testing.T) {
 						extract.InputPrice(m.Model), extract.EstimateCost(m.Model, 0, 1_000_000))
 				}
 			}
-			if extract.IsFlatRateProvider(p) || !extract.NeedsAPIKey(p) {
+			if extract.IsFlatRateProvider(p) || extract.IsLocalProvider(p) {
 				t.Errorf("ProviderPricing(%q) = metered, but CostFor books it as flat/local", p)
 			}
 		case extract.BillingFlat:

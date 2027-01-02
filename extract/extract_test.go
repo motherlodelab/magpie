@@ -349,8 +349,8 @@ func TestCostFor_Unpriced(t *testing.T) {
 	}
 	// S4-core K9: a llama… name is free only on a keyless provider (ollama,
 	// settled above). On a metered one (an OpenAI-compatible host serving
-	// llama-3.3-70b) it booked 0, so no cap or budget ever tripped.
-	for _, pm := range [][2]string{{"openai", "llama-3.3-70b-versatile"}, {"openrouter", "ollama/llama3"}} {
+	// an unpriced llama model) it booked 0, so no cap or budget ever tripped.
+	for _, pm := range [][2]string{{"openai", "llama-9-99b-unpriced"}, {"openrouter", "ollama/llama3"}} {
 		if c := extract.CostFor(pm[0], pm[1], u); c != 3 {
 			t.Errorf("CostFor(%s, %s) = %v, want the 3.00 fallback", pm[0], pm[1], c)
 		}
