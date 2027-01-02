@@ -31,7 +31,7 @@ func newScrapeCmd() *cobra.Command {
 	var cdpURL string
 	var headers []string
 	var asProfile, sessionDomain string
-	var blockAssets, fullPage bool
+	var blockAssets, blockTrackers, fullPage bool
 	var vision bool
 	var visionPages int
 	var wasmPaths []string
@@ -66,7 +66,7 @@ func newScrapeCmd() *cobra.Command {
 				Headers:    headers,
 				CaptureXHR: captureXHR, CDP: cdpURL,
 				SuggestAPI:  suggestAPI,
-				BlockAssets: blockAssets, FullPage: fullPage,
+				BlockAssets: blockAssets, BlockTrackers: blockTrackers, FullPage: fullPage,
 				Vision: vision, VisionPages: visionPages,
 				WASMTransforms: wasmPaths, NoWASM: noWASM,
 			})
@@ -98,6 +98,7 @@ func newScrapeCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&suggestAPI, "suggest-api", false, "rank XHR/fetch responses and suggest the JSON API endpoints behind the page (browser rendering only)")
 	cmd.Flags().StringVar(&cdpURL, "cdp-url", "", "remote browser CDP endpoint (ws://, wss://, http(s)://); overrides MAGPIE_CDP_URL — never launches a local browser")
 	cmd.Flags().BoolVar(&blockAssets, "block-assets", false, "refuse image/font/media requests on the browser path (faster, lighter renders; browser rendering only)")
+	cmd.Flags().BoolVar(&blockTrackers, "block-trackers", false, "refuse known analytics/ad/session-replay tracker requests on the browser path (browser rendering only)")
 	cmd.Flags().BoolVar(&fullPage, "full-page", false, "the screenshot action verb captures the whole scrollable page, not the viewport (--page-format screenshot is always full-page)")
 	cmd.Flags().BoolVar(&vision, "vision", false, "opt-in multimodal vision extraction (captures screenshot for web pages or rasterizes PDF pages; requires --schema)")
 	cmd.Flags().IntVar(&visionPages, "vision-pages", 0, "max PDF pages to rasterize under --vision (default 5, range 1..20)")
@@ -156,6 +157,7 @@ type scrapeOptions struct {
 	// BlockAssets and FullPage ride the browser path (scrape.ValidateOptions
 	// rejects block-assets under render=static).
 	BlockAssets    bool
+	BlockTrackers  bool
 	FullPage       bool
 	Vision         bool
 	VisionPages    int
@@ -190,7 +192,7 @@ func validateScrape(o scrapeOptions) (config.Config, error) {
 		Actions: o.Actions, Lang: o.Lang,
 		Headers:    o.Headers,
 		CaptureXHR: o.CaptureXHR, CDP: o.CDP,
-		SuggestAPI: o.SuggestAPI, BlockAssets: o.BlockAssets,
+		SuggestAPI: o.SuggestAPI, BlockAssets: o.BlockAssets, BlockTrackers: o.BlockTrackers,
 		Vision: o.Vision && cfg.Schema == "", MaxVisionPages: o.VisionPages,
 	}); err != nil {
 		return config.Config{}, err
@@ -242,7 +244,7 @@ func runScrape(ctx context.Context, rawURL string, o scrapeOptions) error {
 		Headers:    o.Headers,
 		CaptureXHR: o.CaptureXHR, CDP: o.CDP,
 		SuggestAPI:  o.SuggestAPI,
-		BlockAssets: o.BlockAssets, FullPage: o.FullPage,
+		BlockAssets: o.BlockAssets, BlockTrackers: o.BlockTrackers, FullPage: o.FullPage,
 		Vision: o.Vision, MaxVisionPages: o.VisionPages,
 		OCRCmd: cfg.OCRCmd, PDFRasterCmd: cfg.PDFRasterCmd,
 		WASMTransforms: resolveWASMTransforms(cfg.WASMTransforms, o.WASMTransforms, o.NoWASM),

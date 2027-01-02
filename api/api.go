@@ -181,6 +181,13 @@ func (s *Server) routes() []Route {
 		{Method: http.MethodGet, Path: "/api/v1/runs/{id}/events", ContentType: "text/event-stream", Summary: "Server-Sent Events for a job: progress, record, done|error frames; ': ping' every 15 s", Handle: s.handleRunEvents},
 		responds[RecordsPage](Route{Method: http.MethodGet, Path: "/api/v1/runs/{id}/records", Summary: "A stable offset/limit page of a crawl job's records (limit ≤ 1000)", ContentType: "application/json", Handle: s.handleRunRecords}, http.StatusOK),
 		primaryStatus(typedRoute[ResearchRequest, JobAccepted](Route{Method: http.MethodPost, Path: "/api/v1/research", Summary: "Deep research in the background: plan, search, read, verify every quote, write a cited report (capped by max_cost_usd); result is the report", Handle: s.handleResearch}), http.StatusAccepted),
+		typedRoute[ArchiveSearchRequest, ArchiveSearchResponse](Route{Method: http.MethodPost, Path: "/api/v1/archive/search", Summary: "Search the local SQLite FTS5 archive across snapshots, records, and research facts", Handle: s.handleArchiveSearch}),
+		typedRoute[NoBody, VerticalsResponse](Route{Method: http.MethodGet, Path: "/api/v1/verticals", Summary: "List all built-in zero-LLM vertical extractors", Handle: s.handleVerticals}),
+		typedRoute[NoBody, VerticalSchemaResponse](Route{Method: http.MethodGet, Path: "/api/v1/verticals/{name}/schema", Summary: "Return the JSON Schema for one built-in vertical extractor", Handle: s.handleVerticalSchema}),
+		typedRoute[BrandRequest, BrandResponse](Route{Method: http.MethodPost, Path: "/api/v1/brand", Summary: "Extract brand palette, fonts, logo, and favicon from a URL (zero LLM)", Handle: s.handleBrand}),
+		typedRoute[SummarizeRequest, SummarizeResponse](Route{Method: http.MethodPost, Path: "/api/v1/summarize", Summary: "Fetch and summarize a URL in up to max_sentences sentences", Handle: s.handleSummarize}),
+		typedRoute[NoBody, StatsResponse](Route{Method: http.MethodGet, Path: "/api/v1/stats", Summary: "Aggregate run history and LLM spend summary", Handle: s.handleStats}),
+		responds[JobAccepted](typedRoute[RecipeRunRequest, RecipeRunResponse](Route{Method: http.MethodPost, Path: "/api/v1/recipes/run", Summary: "Validate or execute a YAML recipe (200 for dry_run, scrape, or batch; 202 JobAccepted for crawl or research)", Handle: s.handleRecipesRun}), http.StatusAccepted),
 		// Firecrawl v2 compatibility (--compat firecrawl); documented by
 		// Firecrawl's own shapes (testdata/firecrawl-v2-shapes.json).
 		{Method: http.MethodPost, Path: "/v2/scrape", Compat: true, Summary: "Firecrawl v2 scrape", Handle: s.handleCompatScrape},

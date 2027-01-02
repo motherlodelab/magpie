@@ -94,6 +94,6 @@ func browserRequest(rawURL string, o Options) fetch.FetchRequest {
 	return fetch.FetchRequest{
 		URL: rawURL, Lang: o.Lang, CaptureXHR: o.CaptureXHR, SuggestAPI: o.SuggestAPI,
 		Headers: o.Headers, Cookies: o.Cookies, Session: o.loadedSession,
-		BlockAssets: o.BlockAssets, FullPage: o.FullPage, Timeout: o.Timeout,
+		BlockAssets: o.BlockAssets, BlockTrackers: o.BlockTrackers, FullPage: o.FullPage, Timeout: o.Timeout,
 	}
 }

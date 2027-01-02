@@ -169,6 +169,7 @@ type fireScrapeData struct {
 	Markdown   string         `json:"markdown,omitempty"`
 	HTML       string         `json:"html,omitempty"`
 	RawHTML    string         `json:"rawHtml,omitempty"`
+	Links      []string       `json:"links,omitempty"`
 	Screenshot string         `json:"screenshot,omitempty"`
 	JSON       map[string]any `json:"json,omitempty"`
 	Metadata   map[string]any `json:"metadata"`
@@ -205,7 +206,7 @@ func (s *Server) handleCompatScrape(w http.ResponseWriter, r *http.Request) {
 	want := map[string]bool{}
 	for _, f := range decodeFormats(req.Formats) {
 		switch f {
-		case "markdown", "html", "rawHtml", "screenshot", "json":
+		case "markdown", "html", "rawHtml", "screenshot", "json", "links":
 			want[f] = true
 		default:
 			warnings = append(warnings, "formats:"+f)
@@ -272,6 +273,9 @@ func (s *Server) handleCompatScrape(w http.ResponseWriter, r *http.Request) {
 	data := fireScrapeData{Metadata: fireMetadata(res)}
 	if res.Markdown != "" {
 		data.Markdown = res.Markdown
+		if links := clean.MarkdownLinks(res.Markdown); len(links) > 0 {
+			data.Links = links
+		}
 	}
 	if want["html"] {
 		if html, herr := clean.Render(res.Cleaned, "html"); herr == nil {
@@ -293,11 +297,16 @@ func (s *Server) handleCompatScrape(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, r, http.StatusOK, fireScrapeResponse{Success: true, Data: data})
 }
 
-// fireMetadata is Firecrawl's metadata: the cleaner's fields under
-// Firecrawl's names. statusCode/contentType/keywords are not carried by
-// the pipeline's result and are omitted, never invented.
+// fireMetadata is Firecrawl's metadata: the cleaner's and fetch's fields
+// under Firecrawl's names.
 func fireMetadata(res scrape.Result) map[string]any {
 	md := map[string]any{"title": res.Title, "sourceURL": res.FinalURL}
+	if res.StatusCode > 0 {
+		md["statusCode"] = res.StatusCode
+	}
+	if res.ContentType != "" {
+		md["contentType"] = res.ContentType
+	}
 	if d := res.Cleaned.Metadata.Description; d != "" {
 		md["description"] = d
 	}

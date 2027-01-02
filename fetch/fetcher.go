@@ -49,6 +49,10 @@ type FetchRequest struct {
 	// request router (rod-only): faster, lighter renders on asset-heavy
 	// pages. Static fetchers ignore it — they never fetch subresources.
 	BlockAssets bool
+	// BlockTrackers refuses requests to known analytics, ad-network, and
+	// session-replay tracker domains at the browser's CDP Fetch guard
+	// (rod-only). Static fetchers ignore it.
+	BlockTrackers bool
 	// FullPage makes the `screenshot <path>` action verb capture the whole
 	// scrollable page instead of the viewport (rod-only; scrape --full-page).
 	// Page-format captures are always full-page regardless.

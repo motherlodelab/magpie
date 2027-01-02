@@ -34,6 +34,7 @@ type ScrapeSpec struct {
 	CDP             string   `yaml:"cdp_url"`
 	Headers         []string `yaml:"headers"`
 	BlockAssets     bool     `yaml:"block_assets"`
+	BlockTrackers   bool     `yaml:"block_trackers"`
 	FullPage        bool     `yaml:"full_page"`
 	Provider        string   `yaml:"provider"`
 	Model           string   `yaml:"model"`
@@ -76,6 +77,8 @@ type CrawlSpec struct {
 	As              string   `yaml:"as"`
 	CDP             string   `yaml:"cdp_url"`
 	Render          string   `yaml:"render"`
+	BlockAssets     bool     `yaml:"block_assets"`
+	BlockTrackers   bool     `yaml:"block_trackers"`
 	Actions         []string `yaml:"actions"`
 	Provider        string   `yaml:"provider"`
 	Model           string   `yaml:"model"`

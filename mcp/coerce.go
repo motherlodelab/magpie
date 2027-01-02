@@ -246,6 +246,7 @@ func (in *ScrapeIn) UnmarshalJSON(data []byte) error {
 	var sh struct {
 		URL             string          `json:"url"`
 		Schema          json.RawMessage `json:"schema"`
+		SchemaName      string          `json:"schema_name"`
 		Render          string          `json:"render"`
 		UseCache        json.RawMessage `json:"use_cache"`
 		PageFormat      string          `json:"page_format"`
@@ -269,8 +270,8 @@ func (in *ScrapeIn) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &sh); err != nil {
 		return err
 	}
-	in.URL, in.Render, in.PageFormat, in.Profile, in.Cookies, in.Session, in.Lang, in.Browser, in.CDP =
-		sh.URL, sh.Render, sh.PageFormat, sh.Profile, sh.Cookies, sh.Session, sh.Lang, sh.Browser, sh.CDP
+	in.URL, in.SchemaName, in.Render, in.PageFormat, in.Profile, in.Cookies, in.Session, in.Lang, in.Browser, in.CDP =
+		sh.URL, sh.SchemaName, sh.Render, sh.PageFormat, sh.Profile, sh.Cookies, sh.Session, sh.Lang, sh.Browser, sh.CDP
 	if err := decodeFlexField("schema", sh.Schema, &in.Schema); err != nil {
 		return err
 	}

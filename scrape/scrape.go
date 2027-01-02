@@ -273,7 +273,7 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 			return Result{}, err
 		}
 	}
-	base := Result{RunID: runID, URL: page.URL, FinalURL: cleaned.FinalURL, Title: cleaned.Title,
+	base := Result{RunID: runID, URL: page.URL, FinalURL: cleaned.FinalURL, StatusCode: page.StatusCode, ContentType: page.Headers.Get("Content-Type"), Title: cleaned.Title,
 		Markdown: cleaned.Markdown, StructuredData: cleaned.StructuredData, XHR: xhr,
 		SuggestedEndpoints: suggested, Cleaned: cleaned}
 	if herr := renderPageFormat(ctx, d, runID, page.HTML, cleaned, o, &base); herr != nil {

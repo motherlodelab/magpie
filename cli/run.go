@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/recipe"
 	"github.com/motherlodelab/magpie/scrape"
 
@@ -64,14 +63,8 @@ func runRecipe(ctx context.Context, path string, varFlags []string, dryRun bool)
 	if err != nil {
 		return err
 	}
-	r, err := recipe.Parse(data)
+	r, err := scrape.ParseAndValidateRecipe(data, overrides)
 	if err != nil {
-		return fail(2, "%v", err)
-	}
-	if err := r.Substitute(overrides); err != nil {
-		return fail(2, "%v", err)
-	}
-	if err := r.Validate(); err != nil {
 		return fail(2, "%v", err)
 	}
 	resolveRecipePaths(r, filepath.Dir(path))
@@ -130,18 +123,12 @@ func dryRunRecipe(r *recipe.Recipe) error {
 	if verr != nil {
 		return verr
 	}
-	doc, err := marshalOut(dryRunOut{Kind: string(r.Kind), Vars: r.ResolvedVars(), Options: opts}, "run")
+	doc, err := marshalOut(scrape.RecipeDryRunOut{Kind: string(r.Kind), Vars: r.ResolvedVars(), Options: opts}, "run")
 	if err != nil {
 		return err
 	}
 	fmt.Println(doc)
 	return nil
-}
-
-type dryRunOut struct {
-	Kind    string            `json:"kind"`
-	Vars    map[string]string `json:"vars"`
-	Options any               `json:"options"`
 }
 
 // parseVarFlags turns --var NAME=value flags into the override map; a
@@ -214,65 +201,47 @@ func resolveRecipePaths(r *recipe.Recipe, dir string) {
 // default is not the zero value — pinned against the flag definitions by
 // TestRecipe_DefaultsMatchFlags.
 func toScrapeOptions(s *recipe.ScrapeSpec) scrapeOptions {
+	so := scrape.RecipeToScrapeOptions(s)
 	return scrapeOptions{
-		Schema: s.Schema, Render: s.Render, Provider: s.Provider, Model: s.Model,
-		Out: s.Out, Format: s.Format, NoCache: s.NoCache,
-		PageFormat: s.PageFormat, Include: s.Include, Exclude: s.Exclude,
-		OnlyMainContent: s.OnlyMainContent, HeaderProfile: s.HeaderProfile, Cookies: s.Cookies,
-		Browser: s.Browser, Vertical: s.Vertical, Viewport: s.Viewport,
-		Actions: s.Actions, Lang: s.Lang, Headers: s.Headers,
-		CaptureXHR: s.CaptureXHR, CDP: s.CDP, SuggestAPI: s.SuggestAPI,
-		BlockAssets: s.BlockAssets, FullPage: s.FullPage,
+		Schema: s.Schema, Render: so.Render, Provider: so.Provider, Model: so.Model,
+		Out: s.Out, Format: s.Format, NoCache: !so.UseCache,
+		PageFormat: so.PageFormat, Include: so.Scope.Include, Exclude: so.Scope.Exclude,
+		OnlyMainContent: so.Scope.OnlyMainContent, HeaderProfile: so.Profile, Cookies: so.Cookies,
+		Browser: so.Browser, Vertical: so.Vertical, Viewport: so.Viewport,
+		Actions: so.Actions, Lang: so.Lang, Headers: so.Headers,
+		CaptureXHR: so.CaptureXHR, CDP: so.CDP, SuggestAPI: so.SuggestAPI,
+		BlockAssets: so.BlockAssets, BlockTrackers: so.BlockTrackers, FullPage: so.FullPage,
 	}
 }
 
 func toCrawlOptions(s *recipe.CrawlSpec) crawlCLIOptions {
-	o := crawlCLIOptions{
-		Schema: s.Schema, Format: s.Format, Out: s.Out, SeedsFile: s.SeedsFile,
-		MaxPages: s.MaxPages, MaxDepth: s.MaxDepth, Concurrency: s.Concurrency,
-		SameHost: s.SameHost == nil || *s.SameHost, Rate: s.Rate, IgnoreRobots: s.IgnoreRobots,
-		Provider: s.Provider, Model: s.Model, ExporterCmd: s.ExporterCmd, Corpus: s.Corpus,
-		PathPrefix: s.PathPrefix, Include: s.Include, Exclude: s.Exclude,
-		AllowSubdomains: s.AllowSubdomains, NoSitemap: s.NoSitemap, SitemapOnly: s.SitemapOnly, AutoThrottle: s.AutoThrottle,
-		Browser: s.Browser, Lang: s.Lang, Chunk: s.Chunk, ChunkTokens: s.ChunkTokens, ChunkOverlap: s.ChunkOverlap,
-		Vertical: s.Vertical, Cookies: s.Cookies, Headers: s.Headers, AsProfile: s.As, CDP: s.CDP, Render: s.Render, Actions: s.Actions,
+	co := scrape.RecipeToCrawlOptions(s)
+	return crawlCLIOptions{
+		Schema: s.Schema, Format: co.Format, Out: co.Out, SeedsFile: s.SeedsFile,
+		MaxPages: co.MaxPages, MaxDepth: co.MaxDepth, Concurrency: co.FetchWorkers,
+		SameHost: co.SameHost, Rate: co.Rate, IgnoreRobots: co.IgnoreRobots,
+		Provider: co.Provider, Model: co.Model, ExporterCmd: s.ExporterCmd, Corpus: co.Corpus,
+		PathPrefix: co.PathPrefix, Include: co.Include, Exclude: co.Exclude,
+		AllowSubdomains: co.AllowSubdomains, NoSitemap: co.NoSitemap, SitemapOnly: co.SitemapOnly, AutoThrottle: co.AutoThrottle,
+		Browser: co.Browser, Lang: co.Lang, Chunk: co.Chunk, ChunkTokens: co.ChunkTokens, ChunkOverlap: co.ChunkOverlap,
+		Vertical: co.Vertical, Cookies: co.Cookies, Headers: co.Headers, AsProfile: s.As, CDP: co.CDP, Render: co.Render,
+		BlockAssets: co.BlockAssets, BlockTrackers: co.BlockTrackers, Actions: co.Actions,
 	}
-	if o.Format == "" {
-		o.Format = "jsonl"
-	}
-	if o.MaxPages == 0 {
-		o.MaxPages = 100
-	}
-	if o.MaxDepth == 0 {
-		o.MaxDepth = 3
-	}
-	if o.Concurrency == 0 {
-		o.Concurrency = 8
-	}
-	if o.Rate == 0 {
-		o.Rate = 1
-	}
-	if o.ChunkTokens == 0 {
-		o.ChunkTokens = clean.DefaultChunkTokens
-	}
-	return o
 }
 
 func toBatchOptions(s *recipe.BatchSpec) batchOptions {
-	o := batchOptions{
-		Format: s.Format, Concurrency: s.Concurrency, Out: s.Out,
-		Render: s.Render, Profile: s.Profile, Cookies: s.Cookies, Browser: s.Browser, Lang: s.Lang,
-		Include: s.Include, Exclude: s.Exclude, OnlyMainContent: s.OnlyMainContent,
-		Schema: s.Schema, Vertical: s.Vertical, Headers: s.Headers, AsProfile: s.As, CDP: s.CDP,
-		Provider: s.Provider, Model: s.Model,
+	bo := scrape.RecipeToBatchOptions(s)
+	format := s.Format
+	if format == "" {
+		format = "jsonl"
 	}
-	if o.Format == "" {
-		o.Format = "jsonl"
+	return batchOptions{
+		Format: format, Concurrency: bo.Concurrency, Out: s.Out,
+		Render: bo.Render, Profile: bo.Profile, Cookies: bo.Cookies, Browser: bo.Browser, Lang: bo.Lang,
+		Include: bo.Scope.Include, Exclude: bo.Scope.Exclude, OnlyMainContent: bo.Scope.OnlyMainContent,
+		Schema: s.Schema, Vertical: bo.Vertical, Headers: bo.Headers, AsProfile: s.As, CDP: bo.CDP,
+		Provider: bo.Provider, Model: bo.Model,
 	}
-	if o.Concurrency == 0 {
-		o.Concurrency = scrape.DefaultBatchConcurrency
-	}
-	return o
 }
 
 func toWatchOptions(s *recipe.WatchSpec) watchOptions {

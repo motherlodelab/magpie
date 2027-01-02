@@ -155,4 +155,7 @@ func TestOpenAPI_Golden(t *testing.T) {
 	if !bytes.Equal(want, s.openapi) {
 		t.Errorf("openapi.json differs from the golden; run `go test ./api/ -update` and hunk-review the diff")
 	}
+	if bytes.Contains(s.openapi, []byte("MAGPIE_ALLOW_PRIVATE=1")) {
+		t.Errorf("openapi.json still contains inaccurate MAGPIE_ALLOW_PRIVATE=1 claim (C13)")
+	}
 }

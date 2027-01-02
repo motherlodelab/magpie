@@ -25,6 +25,7 @@ import (
 type ScrapeIn struct {
 	URL             string     `json:"url" jsonschema:"absolute http(s) URL to scrape (file:// works only when MAGPIE_ALLOW_FILE=1; private/loopback hosts are rejected)"`
 	Schema          FlexMap    `json:"schema,omitempty" jsonschema:"JSON Schema object; omit for cleaned markdown only"`
+	SchemaName      string     `json:"schema_name,omitempty" jsonschema:"saved schema-library name (mutually exclusive with schema)"`
 	Render          string     `json:"render,omitempty" jsonschema:"auto, static, or browser"`
 	UseCache        *FlexBool  `json:"use_cache,omitempty" jsonschema:"apply cached selectors when available"`
 	PageFormat      string     `json:"page_format,omitempty" jsonschema:"page output format: markdown, llm, text, json, html, raw, screenshot, tables, links, or highlights"`
@@ -85,6 +86,9 @@ func handleScrape(d Deps) func(context.Context, *sdk.CallToolRequest, ScrapeIn) 
 			}
 		}
 		var sch *extract.Schema
+		if len(in.Schema) > 0 && in.SchemaName != "" {
+			return nil, ScrapeOut{}, fmt.Errorf("mcp: scrape_url: schema and schema_name are mutually exclusive")
+		}
 		if len(in.Schema) > 0 {
 			raw, err := json.Marshal(in.Schema)
 			if err != nil {
@@ -93,6 +97,12 @@ func handleScrape(d Deps) func(context.Context, *sdk.CallToolRequest, ScrapeIn) 
 			sch, err = extract.ParseSchema(raw)
 			if err != nil {
 				return nil, ScrapeOut{}, fmt.Errorf("mcp: scrape_url schema: %w", err)
+			}
+		} else if in.SchemaName != "" {
+			var err error
+			sch, _, err = extract.ResolveSchema(resolveSchemaDir(d), in.SchemaName)
+			if err != nil {
+				return nil, ScrapeOut{}, fmt.Errorf("mcp: scrape_url schema_name %q: %w", in.SchemaName, err)
 			}
 		}
 		useCache := true

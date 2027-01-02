@@ -1,6 +1,99 @@
 {
   "components": {
     "schemas": {
+      "ArchiveSearchRequest": {
+        "type": "object",
+        "properties": {
+          "q": {
+            "type": "string",
+            "description": "full-text or semantic search query"
+          },
+          "kind": {
+            "type": "string",
+            "description": "optional kind filter: snapshot|record|fact"
+          },
+          "run_id": {
+            "type": "string",
+            "description": "optional run_id filter"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "max hits to return (default 20)"
+          },
+          "mode": {
+            "type": "string",
+            "description": "search mode: fts (default), hybrid, or semantic"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ArchiveSearchResponse": {
+        "type": "object",
+        "properties": {
+          "hits": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "aid": {
+                  "type": "integer"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "run_id": {
+                  "type": "string"
+                },
+                "checked_at": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "snippet": {
+                  "type": "string"
+                },
+                "rank": {
+                  "type": "number"
+                },
+                "score": {
+                  "type": "number"
+                },
+                "similarity": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "url",
+                "run_id",
+                "checked_at",
+                "title",
+                "snippet",
+                "rank"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "mode": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "hits",
+          "mode"
+        ],
+        "additionalProperties": false
+      },
       "BatchRequest": {
         "type": "object",
         "properties": {
@@ -166,6 +259,61 @@
         ],
         "additionalProperties": false
       },
+      "BrandRequest": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "absolute http(s) URL to extract brand palette, fonts, logo, and favicon from (zero LLM)"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "additionalProperties": false
+      },
+      "BrandResponse": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "colors": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "fonts": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "logo": {
+            "type": "string"
+          },
+          "favicon": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "title",
+          "colors",
+          "fonts"
+        ],
+        "additionalProperties": false
+      },
       "CrawlRequest": {
         "type": "object",
         "properties": {
@@ -326,6 +474,20 @@
               "boolean"
             ],
             "description": "fetch despite robots.txt"
+          },
+          "block_assets": {
+            "type": [
+              "null",
+              "boolean"
+            ],
+            "description": "refuse image/font/media requests on the browser path (browser rendering only)"
+          },
+          "block_trackers": {
+            "type": [
+              "null",
+              "boolean"
+            ],
+            "description": "refuse known analytics/ad/session-replay tracker requests on the browser path (browser rendering only)"
           }
         },
         "additionalProperties": false
@@ -912,6 +1074,53 @@
         ],
         "additionalProperties": false
       },
+      "RecipeRunRequest": {
+        "type": "object",
+        "properties": {
+          "recipe": {
+            "type": "string",
+            "description": "YAML recipe document (kind: scrape|batch|crawl|research)"
+          },
+          "vars": {
+            "type": "object",
+            "description": "variable overrides for ${NAME} interpolation",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "dry_run": {
+            "type": "boolean",
+            "description": "validate and return {kind, vars, options} without fetching"
+          }
+        },
+        "required": [
+          "recipe"
+        ],
+        "additionalProperties": false
+      },
+      "RecipeRunResponse": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "vars": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "options": true,
+          "result": true
+        },
+        "required": [
+          "kind"
+        ],
+        "additionalProperties": false
+      },
       "RecordsPage": {
         "type": "object",
         "properties": {
@@ -1100,7 +1309,7 @@
         "properties": {
           "url": {
             "type": "string",
-            "description": "absolute http(s) URL to scrape (private/loopback hosts are rejected unless MAGPIE_ALLOW_PRIVATE=1; file:// needs MAGPIE_ALLOW_FILE=1)"
+            "description": "absolute http(s) URL to scrape (private/loopback hosts are rejected; file:// needs MAGPIE_ALLOW_FILE=1)"
           },
           "schema": {
             "description": "inline JSON Schema (draft 2020-12) to extract against; omit for cleaned markdown only. Mutually exclusive with schema_name"
@@ -1116,6 +1325,26 @@
           "page_format": {
             "type": "string",
             "description": "markdown|llm|text|json|html|raw|screenshot|tables|links|highlights (default markdown; screenshot returns base64 PNG in content; tables returns JSON array of extracted tables; links returns deduped Markdown anchor list; highlights returns LLM bullet takeaways)"
+          },
+          "include": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "CSS selectors: scrape only matching subtrees"
+          },
+          "exclude": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "CSS selectors: drop matching nodes"
           },
           "vertical": {
             "type": "string",
@@ -1177,6 +1406,20 @@
               "boolean"
             ],
             "description": "rank the page's XHR/fetch JSON responses and suggest the API endpoints behind it (browser rendering only)"
+          },
+          "block_assets": {
+            "type": [
+              "null",
+              "boolean"
+            ],
+            "description": "refuse image/font/media requests on the browser path (browser rendering only)"
+          },
+          "block_trackers": {
+            "type": [
+              "null",
+              "boolean"
+            ],
+            "description": "refuse known analytics/ad/session-replay tracker requests on the browser path (browser rendering only)"
           },
           "cdp_url": {
             "type": "string",
@@ -1597,6 +1840,226 @@
           "hits"
         ],
         "additionalProperties": false
+      },
+      "StatsSummary": {
+        "type": "object",
+        "properties": {
+          "since": {
+            "type": "string"
+          },
+          "runs": {
+            "type": "integer"
+          },
+          "pages_ok": {
+            "type": "integer"
+          },
+          "pages_err": {
+            "type": "integer"
+          },
+          "cache_hits": {
+            "type": "integer"
+          },
+          "cache_misses": {
+            "type": "integer"
+          },
+          "cache_heals": {
+            "type": "integer"
+          },
+          "challenges": {
+            "type": "integer"
+          },
+          "cache_hit_ratio": {
+            "type": "number"
+          },
+          "usd_total": {
+            "type": "number"
+          },
+          "by_provider": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string"
+                },
+                "calls": {
+                  "type": "integer"
+                },
+                "prompt_tokens": {
+                  "type": "integer"
+                },
+                "completion_tokens": {
+                  "type": "integer"
+                },
+                "usd_estimate": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "provider",
+                "calls",
+                "prompt_tokens",
+                "completion_tokens",
+                "usd_estimate"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "runs",
+          "pages_ok",
+          "pages_err",
+          "cache_hits",
+          "cache_misses",
+          "cache_heals",
+          "challenges",
+          "cache_hit_ratio",
+          "usd_total",
+          "by_provider"
+        ],
+        "additionalProperties": false
+      },
+      "SummarizeRequest": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "absolute http(s) URL to summarize"
+          },
+          "max_sentences": {
+            "type": "integer",
+            "description": "target sentence count (default 3)"
+          },
+          "provider": {
+            "type": "string",
+            "description": "LLM provider override (default: server default)"
+          },
+          "model": {
+            "type": "string",
+            "description": "model name override (default: server default)"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "additionalProperties": false
+      },
+      "SummarizeResponse": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "usage": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "prompt_tokens": {
+                "type": "integer"
+              },
+              "completion_tokens": {
+                "type": "integer"
+              },
+              "usd_estimate": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "provider",
+              "model",
+              "prompt_tokens",
+              "completion_tokens",
+              "usd_estimate"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "url",
+          "title",
+          "summary"
+        ],
+        "additionalProperties": false
+      },
+      "VerticalSchemaResponse": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "required": [
+          "name",
+          "schema"
+        ],
+        "additionalProperties": false
+      },
+      "VerticalsResponse": {
+        "type": "object",
+        "properties": {
+          "verticals": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "desc": {
+                  "type": "string"
+                },
+                "patterns": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "name",
+                "label",
+                "desc",
+                "patterns"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "verticals"
+        ],
+        "additionalProperties": false
       }
     }
   },
@@ -1607,6 +2070,44 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/archive/search": {
+      "post": {
+        "operationId": "post_api_v1_archive_search",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArchiveSearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchiveSearchResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Every non-2xx answer carries the error envelope."
+          }
+        },
+        "summary": "Search the local SQLite FTS5 archive across snapshots, records, and research facts"
+      }
+    },
     "/api/v1/batch": {
       "post": {
         "operationId": "post_api_v1_batch",
@@ -1643,6 +2144,44 @@
           }
         },
         "summary": "Scrape up to 100 URLs with bounded concurrency (markdown, or records with a schema)"
+      }
+    },
+    "/api/v1/brand": {
+      "post": {
+        "operationId": "post_api_v1_brand",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BrandRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrandResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Every non-2xx answer carries the error envelope."
+          }
+        },
+        "summary": "Extract brand palette, fonts, logo, and favicon from a URL (zero LLM)"
       }
     },
     "/api/v1/crawl": {
@@ -1843,6 +2382,54 @@
           }
         },
         "summary": "Pre-flight a URL: quality, challenge vendor, JS score, data islands, robots, sitemap, recommended strategy (zero LLM)"
+      }
+    },
+    "/api/v1/recipes/run": {
+      "post": {
+        "operationId": "post_api_v1_recipes_run",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecipeRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecipeRunResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Every non-2xx answer carries the error envelope."
+          }
+        },
+        "summary": "Validate or execute a YAML recipe (200 for dry_run, scrape, or batch; 202 JobAccepted for crawl or research)"
       }
     },
     "/api/v1/research": {
@@ -2065,6 +2652,128 @@
           }
         },
         "summary": "Search the web via BYOK/no-key SERP providers, optionally scraping the top hits"
+      }
+    },
+    "/api/v1/stats": {
+      "get": {
+        "operationId": "get_api_v1_stats",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatsSummary"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Every non-2xx answer carries the error envelope."
+          }
+        },
+        "summary": "Aggregate run history and LLM spend summary"
+      }
+    },
+    "/api/v1/summarize": {
+      "post": {
+        "operationId": "post_api_v1_summarize",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SummarizeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SummarizeResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Every non-2xx answer carries the error envelope."
+          }
+        },
+        "summary": "Fetch and summarize a URL in up to max_sentences sentences"
+      }
+    },
+    "/api/v1/verticals": {
+      "get": {
+        "operationId": "get_api_v1_verticals",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerticalsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Every non-2xx answer carries the error envelope."
+          }
+        },
+        "summary": "List all built-in zero-LLM vertical extractors"
+      }
+    },
+    "/api/v1/verticals/{name}/schema": {
+      "get": {
+        "operationId": "get_api_v1_verticals__name__schema",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerticalSchemaResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Every non-2xx answer carries the error envelope."
+          }
+        },
+        "summary": "Return the JSON Schema for one built-in vertical extractor"
       }
     },
     "/healthz": {
