@@ -34,6 +34,37 @@ func (c *crawlContext) tryRelocate(st *domainState, domain string, triggered []s
 	}
 	// The list branch runs BEFORE the fingerprint guard: a pure list doc
 	// has no top-level Fields/Fingerprints at all.
+	if len(st.doc.Items) > 0 {
+		listProps := selector.ListProperties(c.opts.Schema)
+		relocatedAll := true
+		updated := make(map[string]*selector.ItemSelector, len(st.doc.Items))
+		for _, lp := range listProps {
+			oldIt := st.doc.Items[lp]
+			if oldIt == nil {
+				relocatedAll = false
+				break
+			}
+			item, ok := selector.RelocateItemsFor(samples, *oldIt, lp, c.opts.Schema)
+			if !ok {
+				relocatedAll = false
+				break
+			}
+			updated[lp] = &item
+		}
+		if relocatedAll && len(updated) > 0 {
+			st.doc.Items = updated
+			if len(listProps) == 1 {
+				st.doc.Item = updated[listProps[0]]
+			}
+			c.persistDoc(st, domain, len(samples))
+			c.recordHeal(domain, "")
+			if !core.JSONLogging() {
+				fmt.Fprintln(os.Stderr, "warning: selector: list container relocated without LLM")
+			}
+			return c.withoutItemKeys(triggered)
+		}
+		return triggered
+	}
 	if st.doc.Item != nil {
 		if item, ok := selector.RelocateItems(samples, *st.doc.Item, c.opts.Schema); ok {
 			st.doc.Item = &item
@@ -89,16 +120,23 @@ func (c *crawlContext) persistDoc(st *domainState, domain string, samples int) {
 	}
 }
 
-// withoutItemKeys drops the list property's item keys ("<name>.<field>")
-// from a triggered list — a relocated item block healed them all.
+// withoutItemKeys drops every list property's item keys ("<name>.<field>")
+// from a triggered list — a relocated/rebuilt item block healed them all.
 func (c *crawlContext) withoutItemKeys(triggered []string) []string {
-	name, ok := selector.ListProperty(c.opts.Schema)
-	if !ok {
+	listProps := selector.ListProperties(c.opts.Schema)
+	if len(listProps) == 0 {
 		return triggered
 	}
 	var out []string
 	for _, k := range triggered {
-		if !strings.HasPrefix(k, name+".") {
+		isItem := false
+		for _, name := range listProps {
+			if strings.HasPrefix(k, name+".") {
+				isItem = true
+				break
+			}
+		}
+		if !isItem {
 			out = append(out, k)
 		}
 	}
@@ -115,18 +153,35 @@ func (c *crawlContext) healField(ctx context.Context, st *domainState, domain, p
 	}
 	// A declined LIST-doc heal never falls through to the single-record
 	// Synthesize (item keys would land in the top-level Fields map): one
-	// heal synth for the triggering page, then the item block is rebuilt
+	// heal synth for the triggering page, then item blocks are rebuilt
 	// from ALL retained samples — replaced, or cleared when nothing
 	// validates. Later pages run at 0 LLM.
-	if name, isList := selector.ListProperty(c.opts.Schema); isList && c.hasItemKeys(triggered, name) {
+	if listProps := selector.ListProperties(c.opts.Schema); len(listProps) > 0 && c.hasAnyItemKeys(triggered, listProps) {
 		if res, err := c.extractOne(ctx, md, sidecar, "synth", "heal sample: "+pageURL); err == nil {
-			if validRequired(res.Record, c.required) && listRetained(res.Record, name) {
+			if validRequired(res.Record, c.required) && listRetainedAll(res.Record, listProps) {
 				st.healer.Retain(selector.SynthSample{URL: pageURL, HTML: html, Sidecar: sidecar, Truth: res.Record})
 			}
 		}
-		item, err := selector.SynthesizeItems(ctx, st.healer.Samples(), c.opts.Schema, c.opts.Propose)
-		if err == nil {
-			st.doc.Item = item // nil clears a block that no longer validates
+		itemsMap := map[string]*selector.ItemSelector{}
+		anyOK := false
+		for _, name := range listProps {
+			item, err := selector.SynthesizeItemsFor(ctx, st.healer.Samples(), c.opts.Schema, name, c.opts.Propose)
+			if err == nil {
+				anyOK = true
+				if item != nil {
+					itemsMap[name] = item
+				}
+			}
+		}
+		if anyOK {
+			if len(itemsMap) > 0 {
+				st.doc.Items = itemsMap
+			} else {
+				st.doc.Items = nil
+			}
+			if len(listProps) == 1 {
+				st.doc.Item = itemsMap[listProps[0]] // nil clears a block that no longer validates
+			}
 			c.recordHeal(domain, pageURL)
 		}
 		c.persistDoc(st, domain, len(st.healer.Samples()))
@@ -185,20 +240,32 @@ func (c *crawlContext) healField(ctx context.Context, st *domainState, domain, p
 	c.recordHeal(domain, pageURL)
 }
 
-// hasItemKeys reports whether any triggered key is an item key.
-func (c *crawlContext) hasItemKeys(triggered []string, name string) bool {
+// hasAnyItemKeys reports whether any triggered key belongs to any list property.
+func (c *crawlContext) hasAnyItemKeys(triggered, listProps []string) bool {
 	for _, k := range triggered {
-		if strings.HasPrefix(k, name+".") {
-			return true
+		for _, name := range listProps {
+			if strings.HasPrefix(k, name+".") {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-// listRetained is the list retention rule (D8): validRequired AND ≥1 item.
+// listRetained is the single-list retention rule (D8): validRequired AND ≥1 item.
 func listRetained(rec map[string]any, name string) bool {
 	items, ok := rec[name].([]any)
 	return ok && len(items) > 0
+}
+
+// listRetainedAll requires ≥1 item for every top-level list property.
+func listRetainedAll(rec map[string]any, listProps []string) bool {
+	for _, name := range listProps {
+		if !listRetained(rec, name) {
+			return false
+		}
+	}
+	return true
 }
 
 // projectItems turns an LLM record's list property into the page's item
@@ -226,36 +293,81 @@ func (c *crawlContext) flushNullRates(st *domainState, domain string) {
 		sel.NullRate = st.healer.NullRate(f)
 		st.doc.Fields[f] = sel
 	}
-	if st.doc.Item != nil { // item-field rates persist too (D11)
-		for f, sel := range st.doc.Item.Fields {
-			sel.NullRate = st.healer.NullRate(f)
-			st.doc.Item.Fields[f] = sel
+	if len(st.doc.Items) > 0 {
+		for _, it := range st.doc.Items {
+			flushItemNullRates(st.healer, it)
 		}
+	} else if st.doc.Item != nil { // item-field rates persist too (D11)
+		flushItemNullRates(st.healer, st.doc.Item)
 	}
 	c.persistDoc(st, domain, st.doc.SamplesUsed)
 }
 
+func flushItemNullRates(h *selector.Healer, it *selector.ItemSelector) {
+	if it == nil {
+		return
+	}
+	for f, sel := range it.Fields {
+		sel.NullRate = h.NullRate(f)
+		it.Fields[f] = sel
+	}
+	for _, sub := range it.SubItems {
+		flushItemNullRates(h, sub)
+	}
+}
+
 // hasNonCacheable reports whether a cached doc leaves any field to the
-// LLM. List-aware: the array property is served by the item block (every
-// item field must be cached there), top-level scalars by Fields.
+// LLM. List-aware: every array property is served by its item block (and
+// nested sub-items), top-level scalars by Fields.
 func hasNonCacheable(docJSON string, sch *extract.Schema) bool {
 	var doc selector.SelectorDoc
 	if err := json.Unmarshal([]byte(docJSON), &doc); err != nil {
 		return true
 	}
-	listProp, isList := selector.ListProperty(sch)
-	if isList {
-		if doc.Item == nil {
+	listProps := selector.ListProperties(sch)
+	listSet := make(map[string]bool, len(listProps))
+	for _, lp := range listProps {
+		listSet[lp] = true
+		var it *selector.ItemSelector
+		if doc.Items != nil {
+			it = doc.Items[lp]
+		}
+		if it == nil && len(listProps) == 1 {
+			it = doc.Item
+		}
+		if it == nil {
 			return true
 		}
-		for _, f := range selector.ItemFields(sch) {
-			if _, ok := doc.Item.Fields[listProp+"."+f]; !ok {
+		subProps := selector.SubListProperties(sch, lp)
+		subSet := make(map[string]bool, len(subProps))
+		for _, sp := range subProps {
+			subSet[sp] = true
+		}
+		for _, f := range selector.ItemFieldsFor(sch, lp) {
+			if subSet[f] {
+				continue
+			}
+			if _, ok := it.Fields[lp+"."+f]; !ok {
 				return true
+			}
+		}
+		for _, sp := range subProps {
+			var sub *selector.ItemSelector
+			if it.SubItems != nil {
+				sub = it.SubItems[sp]
+			}
+			if sub == nil {
+				return true
+			}
+			for _, sf := range selector.ItemFieldsFor(sch, lp+"."+sp) {
+				if _, ok := sub.Fields[lp+"."+sp+"."+sf]; !ok {
+					return true
+				}
 			}
 		}
 	}
 	for _, f := range selector.SchemaFields(sch) {
-		if isList && f == listProp {
+		if listSet[f] {
 			continue
 		}
 		if _, ok := doc.Fields[f]; !ok {

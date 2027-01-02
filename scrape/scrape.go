@@ -333,7 +333,11 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 	if o.UseCache {
 		finalDomain := domainOfURL(cleaned.FinalURL)
 		if doc, found, gerr := d.DB.GetSelectors(finalDomain, selector.SchemaHash(o.Schema)); gerr == nil && found {
-			if isList {
+			if isMultiOrNestedList(o.Schema) {
+				if r, handled, err := applyCachedWithFallback(ctx, d, runID, ex, o, page.HTML, cleaned, finalDomain, doc, base); handled {
+					return finishResult(r, err)
+				}
+			} else if isList {
 				records, nulls := selectorApplyList(doc, o.Schema, snapshots, cleaned.StructuredData)
 				if len(nulls) == 0 {
 					recordScrapeCacheHit(d.DB, runID, cleaned.FinalURL, finalDomain)

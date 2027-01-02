@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -366,13 +367,21 @@ func (d *DB) GetSelectors(domain, schemaHash string) (string, bool, error) {
 	return doc, true, nil
 }
 
-// PutSelectors upserts a selector doc.
+// PutSelectors upserts a selector doc. Parses engine_version from fieldsJSON
+// (defaulting to 1 if absent or zero) without importing selector (store is a leaf).
 func (d *DB) PutSelectors(domain, schemaHash, fieldsJSON string, samplesUsed int) error {
+	engineVer := 1
+	var meta struct {
+		EngineVersion int `json:"engine_version"`
+	}
+	if err := json.Unmarshal([]byte(fieldsJSON), &meta); err == nil && meta.EngineVersion > 0 {
+		engineVer = meta.EngineVersion
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	_, err := d.db.Exec(`INSERT INTO selector_cache(domain, schema_hash, fields_json, samples_used, engine_version, synthesized_at, updated_at)
-		VALUES(?,?,?,?,1,?,?)
-		ON CONFLICT(domain, schema_hash) DO UPDATE SET fields_json=excluded.fields_json, samples_used=excluded.samples_used, updated_at=excluded.updated_at`,
-		domain, schemaHash, fieldsJSON, samplesUsed, now, now)
+		VALUES(?,?,?,?,?,?,?)
+		ON CONFLICT(domain, schema_hash) DO UPDATE SET fields_json=excluded.fields_json, samples_used=excluded.samples_used, engine_version=excluded.engine_version, updated_at=excluded.updated_at`,
+		domain, schemaHash, fieldsJSON, samplesUsed, engineVer, now, now)
 	if err != nil {
 		return fmt.Errorf("store: put selectors: %w", err)
 	}

@@ -79,6 +79,12 @@ func Heal(ctx context.Context, db *store.DB, runID string, o HealOptions) (HealR
 			if len(oldDoc.Fingerprints) > 0 || (oldDoc.Item != nil && oldDoc.Item.ContainerFP.Tag != "") {
 				hasPriorFPs = true
 			}
+			for _, it := range oldDoc.Items {
+				if it != nil && it.ContainerFP.Tag != "" {
+					hasPriorFPs = true
+					break
+				}
+			}
 		}
 	}
 	if o.Extractor == nil && !hasPriorFPs {
@@ -183,11 +189,7 @@ func Heal(ctx context.Context, db *store.DB, runID string, o HealOptions) (HealR
 				Domain: o.Domain,
 				Status: "healed_deterministic",
 			})
-			fields := len(healed.Fields)
-			if healed.Item != nil {
-				fields += len(healed.Item.Fields)
-			}
-			return HealResult{Samples: len(fetched), Fields: fields, Method: "deterministic"}, nil
+			return HealResult{Samples: len(fetched), Fields: countDocFields(healed), Method: "deterministic"}, nil
 		}
 	}
 
@@ -275,23 +277,44 @@ func Heal(ctx context.Context, db *store.DB, runID string, o HealOptions) (HealR
 		Domain: o.Domain,
 		Status: "healed",
 	})
-	fields := len(doc.Fields)
-	if doc.Item != nil {
-		fields += len(doc.Item.Fields)
+	return HealResult{Samples: len(samples), Fields: countDocFields(doc), Method: "llm"}, nil
+}
+
+func countDocFields(doc selector.SelectorDoc) int {
+	n := len(doc.Fields)
+	if len(doc.Items) > 0 {
+		for _, it := range doc.Items {
+			n += countItemFields(it)
+		}
+	} else if doc.Item != nil {
+		n += countItemFields(doc.Item)
 	}
-	return HealResult{Samples: len(samples), Fields: fields, Method: "llm"}, nil
+	return n
+}
+
+func countItemFields(it *selector.ItemSelector) int {
+	if it == nil {
+		return 0
+	}
+	n := len(it.Fields)
+	for _, sub := range it.SubItems {
+		n += countItemFields(sub)
+	}
+	return n
 }
 
 // healRetains is the heal's sample retention rule: every required field
-// non-null, and — for a list schema — at least one item (an empty items
-// array is no evidence; the crawl's D8 rule).
+// non-null, and — for a list schema — at least one item in every top-level
+// list property (an empty items array is no evidence; the crawl's D8 rule).
 func healRetains(rec map[string]any, sch *extract.Schema) bool {
 	if !validRequiredLocal(rec, sch) {
 		return false
 	}
-	if name, isList := selector.ListProperty(sch); isList {
+	for _, name := range selector.ListProperties(sch) {
 		items, ok := rec[name].([]any)
-		return ok && len(items) > 0
+		if !ok || len(items) == 0 {
+			return false
+		}
 	}
 	return true
 }

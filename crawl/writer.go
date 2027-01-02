@@ -27,13 +27,14 @@ import (
 // O(1) RAM, byte-identical to the array a buffered encoder produced;
 // csv per row (csv.Writer's own flush at close); sqlite per insert.
 type writer struct {
-	format string
-	corpus bool
-	out    io.Writer // os.Stdout, or a *lazyOut for --out
-	enc    *json.Encoder
-	csvW   *csv.Writer
-	cols   []string
-	header bool
+	format   string
+	corpus   bool
+	out      io.Writer // os.Stdout, or a *lazyOut for --out
+	enc      *json.Encoder
+	csvW     *csv.Writer
+	cols     []string
+	jsonCols map[string]bool
+	header   bool
 	// started: json wrote its '[' (the first record); close() then owes
 	// the matching ']' — or "[]" for an empty run.
 	started bool
@@ -145,6 +146,7 @@ func newWriterTo(out io.Writer, format string, sch *extract.Schema, db *store.DB
 		// Framed by write/close with json.Marshal per record — see write.
 	case "csv":
 		w.cols = csvColumns(sch)
+		w.jsonCols = jsonColumns(sch)
 		w.csvW = csv.NewWriter(w.out)
 	case "sqlite":
 		// The records table exists from store.Open (the DDL moved there with
@@ -192,6 +194,27 @@ func csvColumns(sch *extract.Schema) []string {
 		return columnsOf(item)
 	}
 	return columnsOf(rootOf(sch))
+}
+
+// jsonColumns returns the set of column names whose schema property has
+// type "array" (multi-array top-level columns or nested sub-array columns),
+// which tabular sinks serialize as JSON strings instead of rejecting.
+func jsonColumns(sch *extract.Schema) map[string]bool {
+	if sch == nil {
+		return nil
+	}
+	obj := rootOf(sch)
+	if name, ok := selector.ListProperty(sch); ok {
+		obj = obj["properties"].(map[string]any)[name].(map[string]any)["items"].(map[string]any) //nolint:forcetypeassert // shape proven by ListProperty
+	}
+	props, _ := obj["properties"].(map[string]any)
+	out := map[string]bool{}
+	for k, p := range props {
+		if m, ok := p.(map[string]any); ok && m["type"] == "array" {
+			out[k] = true
+		}
+	}
+	return out
 }
 
 func rootOf(sch *extract.Schema) map[string]any {
@@ -317,6 +340,14 @@ func (w *writer) write(r core.PageResult) ([]map[string]any, error) {
 			case float64, float32, int, int64, bool:
 				row[i] = fmt.Sprintf("%v", t)
 			default:
+				if w.jsonCols[c] {
+					raw, merr := json.Marshal(v)
+					if merr != nil {
+						return nil, fmt.Errorf("crawl: csv: marshal field %q: %w", c, merr)
+					}
+					row[i] = csvCell(string(raw))
+					continue
+				}
 				// Covers json.Number and any decoded scalar the switch
 				// missed without rejecting nested maps/slices below.
 				if _, isMap := v.(map[string]any); isMap {
