@@ -42,6 +42,13 @@ type Config struct {
 	EmbedModel      string   `yaml:"embed_model,omitempty" json:"embed_model,omitempty"`
 	EmbedBaseURL    string   `yaml:"embed_base_url,omitempty" json:"embed_base_url,omitempty"`
 	RegistryURL     string   `yaml:"registry_url,omitempty" json:"registry_url,omitempty"`
+	CustomBaseURL   string   `yaml:"custom_base_url,omitempty" json:"custom_base_url,omitempty"`
+	AzureEndpoint   string   `yaml:"azure_endpoint,omitempty" json:"azure_endpoint,omitempty"`
+	AzureDeployment string   `yaml:"azure_deployment,omitempty" json:"azure_deployment,omitempty"`
+	AzureAPIVersion string   `yaml:"azure_api_version,omitempty" json:"azure_api_version,omitempty"`
+	BedrockRegion   string   `yaml:"bedrock_region,omitempty" json:"bedrock_region,omitempty"`
+	VertexProject   string   `yaml:"vertex_project,omitempty" json:"vertex_project,omitempty"`
+	VertexLocation  string   `yaml:"vertex_location,omitempty" json:"vertex_location,omitempty"`
 
 	// flag-provided API key (never persisted, never logged)
 	APIKeyFlag string `yaml:"-" json:"-"`
@@ -87,6 +94,18 @@ func DefaultModel(provider string) string {
 		return "kimi-k3.1-pro"
 	case "zai-coding":
 		return "glm-5.4" // every Coding Plan tier serves GLM-5.4, 5.3 and 5.3-Flash
+	case "custom":
+		return "default"
+	case "groq":
+		return "llama-3.3-70b-versatile"
+	case "mistral":
+		return "mistral-large-latest"
+	case "azure-openai":
+		return "gpt-4o-mini"
+	case "bedrock":
+		return "anthropic.claude-3-5-sonnet-20241022-v2:0"
+	case "vertex":
+		return "gemini-2.5-flash"
 	default:
 		return "claude-sonnet-5"
 	}
@@ -122,6 +141,13 @@ var settableKeys = []string{
 	"embed_model",
 	"embed_base_url",
 	"registry_url",
+	"custom_base_url",
+	"azure_endpoint",
+	"azure_deployment",
+	"azure_api_version",
+	"bedrock_region",
+	"vertex_project",
+	"vertex_location",
 }
 
 // SettableKeys returns a copy of the allowlisted config.yaml keys accepted by Set.
@@ -266,10 +292,44 @@ func applyKey(c *Config, key, value string) error {
 			}
 		}
 		c.RegistryURL = v
+	case "custom_base_url":
+		v := strings.TrimSpace(value)
+		if v != "" {
+			u, err := url.Parse(v)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				return fmt.Errorf("%w: custom_base_url %q must be an http:// or https:// URL with a host", ErrInvalid, value)
+			}
+			if u.User != nil {
+				return fmt.Errorf("%w: custom_base_url must not include userinfo credentials", ErrInvalid)
+			}
+		}
+		c.CustomBaseURL = v
+	case "azure_endpoint":
+		v := strings.TrimSpace(value)
+		if v != "" {
+			u, err := url.Parse(v)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				return fmt.Errorf("%w: azure_endpoint %q must be an http:// or https:// URL with a host", ErrInvalid, value)
+			}
+			if u.User != nil {
+				return fmt.Errorf("%w: azure_endpoint must not include userinfo credentials", ErrInvalid)
+			}
+		}
+		c.AzureEndpoint = v
+	case "azure_deployment":
+		c.AzureDeployment = strings.TrimSpace(value)
+	case "azure_api_version":
+		c.AzureAPIVersion = strings.TrimSpace(value)
+	case "bedrock_region":
+		c.BedrockRegion = strings.TrimSpace(value)
+	case "vertex_project":
+		c.VertexProject = strings.TrimSpace(value)
+	case "vertex_location":
+		c.VertexLocation = strings.TrimSpace(value)
 	case "api_key":
 		return fmt.Errorf("%w: api_key cannot be stored in config.yaml; use `magpie config set-key <provider>` or env vars", ErrInvalid)
 	default:
-		if strings.HasSuffix(key, "_api_key") {
+		if isForbiddenSecretKey(key) {
 			return fmt.Errorf("%w: %q cannot be stored in config.yaml; use `magpie config set-key <provider>` or env vars", ErrInvalid, key)
 		}
 		return fmt.Errorf("%w: unknown key %q (allowed: %s)", ErrInvalid, key, strings.Join(settableKeys, ", "))
@@ -367,6 +427,13 @@ func syncMappingFields(root *yaml.Node, before, after Config, forceKey string) {
 	syncStr("embed_model", before.EmbedModel, after.EmbedModel)
 	syncStr("embed_base_url", before.EmbedBaseURL, after.EmbedBaseURL)
 	syncStr("registry_url", before.RegistryURL, after.RegistryURL)
+	syncStr("custom_base_url", before.CustomBaseURL, after.CustomBaseURL)
+	syncStr("azure_endpoint", before.AzureEndpoint, after.AzureEndpoint)
+	syncStr("azure_deployment", before.AzureDeployment, after.AzureDeployment)
+	syncStr("azure_api_version", before.AzureAPIVersion, after.AzureAPIVersion)
+	syncStr("bedrock_region", before.BedrockRegion, after.BedrockRegion)
+	syncStr("vertex_project", before.VertexProject, after.VertexProject)
+	syncStr("vertex_location", before.VertexLocation, after.VertexLocation)
 }
 
 // writeFileAtomic replaces path via a same-dir temp + rename, so a crash
@@ -444,6 +511,14 @@ func Load(path string) (Config, error) {
 		if fi, serr := os.Stat(path); serr == nil && fi.Mode().Perm()&0o077 != 0 && strings.Contains(string(data), "api_key") {
 			fmt.Fprintln(os.Stderr, "warning: config file holds a key and is readable by others; chmod 0600")
 		}
+		var rawKeys map[string]any
+		if err := yaml.Unmarshal(data, &rawKeys); err == nil {
+			for k := range rawKeys {
+				if isForbiddenEnterpriseSecretKey(k) {
+					return cfg, fmt.Errorf("%w: %q must not be stored in config.yaml; use env vars or OS keyring", ErrInvalid, k)
+				}
+			}
+		}
 		var fileCfg Config
 		if err := yaml.Unmarshal(data, &fileCfg); err != nil {
 			return cfg, fmt.Errorf("config: parse %s: %w", path, err)
@@ -490,6 +565,13 @@ func (c *Config) overlay(o Config) {
 	setStr(&c.EmbedModel, o.EmbedModel)
 	setStr(&c.EmbedBaseURL, o.EmbedBaseURL)
 	setStr(&c.RegistryURL, o.RegistryURL)
+	setStr(&c.CustomBaseURL, o.CustomBaseURL)
+	setStr(&c.AzureEndpoint, o.AzureEndpoint)
+	setStr(&c.AzureDeployment, o.AzureDeployment)
+	setStr(&c.AzureAPIVersion, o.AzureAPIVersion)
+	setStr(&c.BedrockRegion, o.BedrockRegion)
+	setStr(&c.VertexProject, o.VertexProject)
+	setStr(&c.VertexLocation, o.VertexLocation)
 }
 
 func (c *Config) overlayEnv() {
@@ -513,6 +595,13 @@ func (c *Config) overlayEnv() {
 	envStr(&c.EmbedModel, "MAGPIE_EMBED_MODEL")
 	envStr(&c.EmbedBaseURL, "MAGPIE_EMBED_BASE_URL")
 	envStr(&c.RegistryURL, "MAGPIE_REGISTRY_URL")
+	envStr(&c.CustomBaseURL, "MAGPIE_CUSTOM_BASE_URL")
+	envStr(&c.AzureEndpoint, "MAGPIE_AZURE_ENDPOINT")
+	envStr(&c.AzureDeployment, "MAGPIE_AZURE_DEPLOYMENT")
+	envStr(&c.AzureAPIVersion, "MAGPIE_AZURE_API_VERSION")
+	envStr(&c.BedrockRegion, "MAGPIE_BEDROCK_REGION")
+	envStr(&c.VertexProject, "MAGPIE_VERTEX_PROJECT")
+	envStr(&c.VertexLocation, "MAGPIE_VERTEX_LOCATION")
 	if v := os.Getenv("MAGPIE_MAX_COST"); v != "" {
 		var f float64
 		if _, err := fmt.Sscanf(v, "%g", &f); err != nil {
@@ -618,7 +707,23 @@ func KeyEnvVar(provider string) string {
 // MAGPIE_API_KEY) may reach — an allowlist, so a new non-LLM slot fails
 // closed. config is a leaf and can't import extract: config_test's
 // TestLLMProvidersMatchExtract keeps this in step with extract.ProviderNames().
-var llmProviders = []string{"anthropic", "openai", "ollama", "openrouter", "codex", "opencode-go", "opencode-zen", "gemini", "google-ai-ultra", "deepseek", "zai", "zai-coding", "kimi"}
+var llmProviders = []string{"anthropic", "openai", "ollama", "openrouter", "codex", "opencode-go", "opencode-zen", "gemini", "google-ai-ultra", "deepseek", "zai", "zai-coding", "kimi", "custom", "groq", "mistral", "azure-openai", "bedrock", "vertex"}
+
+func isForbiddenEnterpriseSecretKey(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "aws_secret_access_key", "aws_session_token", "azure_openai_api_key":
+		return true
+	}
+	return false
+}
+
+func isForbiddenSecretKey(key string) bool {
+	k := strings.ToLower(strings.TrimSpace(key))
+	return isForbiddenEnterpriseSecretKey(k) ||
+		strings.HasSuffix(k, "_api_key") ||
+		strings.HasSuffix(k, "_secret_access_key") ||
+		strings.HasSuffix(k, "_secret_key")
+}
 
 // LLMProviders returns a copy of the generic key's allowlist.
 func LLMProviders() []string { return slices.Clone(llmProviders) }
@@ -659,23 +764,30 @@ func (c Config) Redacted() map[string]any {
 		key = "(not set)"
 	}
 	return map[string]any{
-		"extract_provider": c.ExtractProvider,
-		"model":            c.Model,
-		"render":           c.Render,
-		"format":           c.Format,
-		"cache_db":         c.CacheDB,
-		"max_cost":         c.MaxCost,
-		"no_cache":         c.NoCache,
-		"serve_transport":  c.ServeTransport,
-		"serve_addr":       c.ServeAddr,
-		"exporter_cmd":     c.ExporterCmd,
-		"ollama_host":      c.OllamaHost,
-		"wasm_transforms":  slices.Clone(c.WASMTransforms),
-		"embed_provider":   c.EmbedProvider,
-		"embed_model":      c.EmbedModel,
-		"embed_base_url":   c.EmbedBaseURL,
-		"registry_url":     c.RegistryURL,
-		"api_key":          key,
-		"config_file":      c.filePath,
+		"extract_provider":  c.ExtractProvider,
+		"model":             c.Model,
+		"render":            c.Render,
+		"format":            c.Format,
+		"cache_db":          c.CacheDB,
+		"max_cost":          c.MaxCost,
+		"no_cache":          c.NoCache,
+		"serve_transport":   c.ServeTransport,
+		"serve_addr":        c.ServeAddr,
+		"exporter_cmd":      c.ExporterCmd,
+		"ollama_host":       c.OllamaHost,
+		"wasm_transforms":   slices.Clone(c.WASMTransforms),
+		"embed_provider":    c.EmbedProvider,
+		"embed_model":       c.EmbedModel,
+		"embed_base_url":    c.EmbedBaseURL,
+		"registry_url":      c.RegistryURL,
+		"custom_base_url":   c.CustomBaseURL,
+		"azure_endpoint":    c.AzureEndpoint,
+		"azure_deployment":  c.AzureDeployment,
+		"azure_api_version": c.AzureAPIVersion,
+		"bedrock_region":    c.BedrockRegion,
+		"vertex_project":    c.VertexProject,
+		"vertex_location":   c.VertexLocation,
+		"api_key":           key,
+		"config_file":       c.filePath,
 	}
 }

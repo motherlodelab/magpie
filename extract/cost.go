@@ -31,7 +31,7 @@ func CostFor(provider, model string, u TokenUsage) float64 {
 	if u.USDEstimate != 0 {
 		return u.USDEstimate
 	}
-	if IsFlatRateProvider(provider) || !NeedsAPIKey(provider) {
+	if IsFlatRateProvider(provider) || IsLocalProvider(provider) {
 		return 0
 	}
 	if p, ok := priceTable[model]; ok {
@@ -66,6 +66,16 @@ func costLookup(model string, prompt, completion int) (float64, bool) {
 func IsFlatRateProvider(provider string) bool {
 	switch strings.ToLower(provider) {
 	case "codex", "opencode-go", "zai-coding", "google-ai-ultra":
+		return true
+	}
+	return false
+}
+
+// IsLocalProvider reports local or self-hosted providers where magpie books
+// $0 per call (ollama, custom, or unset provider).
+func IsLocalProvider(provider string) bool {
+	switch strings.ToLower(provider) {
+	case "", "ollama", "custom":
 		return true
 	}
 	return false

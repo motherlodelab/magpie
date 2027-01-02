@@ -171,6 +171,13 @@ func endpointURL(base, path string) string {
 }
 
 func postJSON(ctx context.Context, url string, headers map[string]string, body any) ([]byte, error) {
+	return postJSONWithClient(ctx, httpClient, url, headers, body)
+}
+
+func postJSONWithClient(ctx context.Context, client *http.Client, url string, headers map[string]string, body any) ([]byte, error) {
+	if client == nil {
+		client = httpClient
+	}
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -183,7 +190,7 @@ func postJSON(ctx context.Context, url string, headers map[string]string, body a
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}

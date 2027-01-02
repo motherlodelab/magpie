@@ -231,7 +231,7 @@ func runCacheHeal(cmd *cobra.Command, _ []string) error {
 	// (preserving the provider-specific hint and exit code 7).
 	var ex extract.Extractor
 	if authErr == nil {
-		ex, err = newExtractor(provider, key, model, sch, db, runID, cfg.OllamaHost)
+		ex, err = newExtractor(provider, key, model, sch, db, runID, cfg)
 		if err != nil {
 			return err
 		}

@@ -20,6 +20,12 @@ func TestProviders_CanonicalSet(t *testing.T) {
 		{"deepseek", true, false}, {"zai", true, false},
 		{"zai-coding", true, false}, // the GLM Coding Plan tier — flat-rate sibling of zai
 		{"kimi", true, false},
+		{"custom", false, false},
+		{"groq", true, false},
+		{"mistral", true, false},
+		{"azure-openai", true, false},
+		{"bedrock", false, false},
+		{"vertex", false, false},
 	}
 	got := Providers()
 	if len(got) != len(want) {
@@ -35,7 +41,7 @@ func TestProviders_CanonicalSet(t *testing.T) {
 		}
 	}
 	// The seam Providers feeds (help text) must spell the same set.
-	if help := strings.Join(ProviderNames(), "|"); help != "anthropic|openai|ollama|openrouter|codex|opencode-go|opencode-zen|gemini|google-ai-ultra|deepseek|zai|zai-coding|kimi" {
+	if help := strings.Join(ProviderNames(), "|"); help != "anthropic|openai|ollama|openrouter|codex|opencode-go|opencode-zen|gemini|google-ai-ultra|deepseek|zai|zai-coding|kimi|custom|groq|mistral|azure-openai|bedrock|vertex" {
 		t.Errorf("ProviderNames() = %q", help)
 	}
 	// A copy, not the package's own slice: a caller editing it must not

@@ -202,7 +202,7 @@ func runServe(ctx context.Context, o serveOptions) error {
 		ScrapeDeps: scrape.Deps{
 			DB: db,
 			ExtractorFor: func(p, key, m string, sch *extract.Schema, runID string) (extract.Extractor, error) {
-				return newExtractor(p, key, m, sch, db, runID, cfg.OllamaHost)
+				return newExtractor(p, key, m, sch, db, runID, cfg)
 			},
 			APIKeyFor: cfg.APIKey,
 		},
@@ -218,7 +218,7 @@ func runServe(ctx context.Context, o serveOptions) error {
 				ScrapeDeps: scrape.Deps{
 					DB: db,
 					ExtractorFor: func(p, key, m string, sch *extract.Schema, runID string) (extract.Extractor, error) {
-						return newExtractor(p, key, m, sch, db, runID, cfg.OllamaHost)
+						return newExtractor(p, key, m, sch, db, runID, cfg)
 					},
 					APIKeyFor: cfg.APIKey,
 				},
