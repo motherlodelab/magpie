@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -138,7 +140,10 @@ func TestAPI_ParityEndpoints(t *testing.T) {
 	t.Run("recipes_run_scrape_dryrun_crawl_and_reject_watch", func(t *testing.T) {
 		// 1. Dry-run scrape recipe -> 200 with {kind, vars, options}.
 		scrapeYAML := "version: 1\nkind: scrape\nvars:\n  target: " + f.URL + "/\nurl: ${target}\n"
-		reqBody, _ := json.Marshal(RecipeRunRequest{Recipe: scrapeYAML, DryRun: true})
+		reqBody, err := json.Marshal(RecipeRunRequest{Recipe: scrapeYAML, DryRun: true})
+		if err != nil {
+			t.Fatal(err)
+		}
 		code, body, _ := post(t, ts, "/api/v1/recipes/run", string(reqBody))
 		if code != http.StatusOK {
 			t.Fatalf("dry_run status = %d, body = %s", code, body)
@@ -151,8 +156,33 @@ func TestAPI_ParityEndpoints(t *testing.T) {
 			t.Errorf("dry_run = %+v", dry)
 		}
 
+		// 1b. Dry-run scrape recipe WITH schema -> 200 and valid JSON (regression for Major #1).
+		schemaPath := filepath.Join(s.deps.SchemaDir, "item.json")
+		if err := os.WriteFile(schemaPath, []byte(`{"type":"object","properties":{"title":{"type":"string"},"url":{"type":"string","format":"uri"}},"required":["title"]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		scrapeWithSchemaYAML := "version: 1\nkind: scrape\nurl: " + f.URL + "/\nschema: item\n"
+		reqBody, err = json.Marshal(RecipeRunRequest{Recipe: scrapeWithSchemaYAML, DryRun: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, body, _ = post(t, ts, "/api/v1/recipes/run", string(reqBody))
+		if code != http.StatusOK {
+			t.Fatalf("dry_run with schema status = %d, body = %s", code, body)
+		}
+		var drySch RecipeRunResponse
+		if err := json.Unmarshal([]byte(body), &drySch); err != nil {
+			t.Fatalf("dry_run with schema invalid json: %v (body=%s)", err, body)
+		}
+		if drySch.Kind != "scrape" || !drySch.DryRun || drySch.Options == nil {
+			t.Errorf("dry_run with schema = %+v", drySch)
+		}
+
 		// 2. Sync scrape recipe -> 200 with result.
-		reqBody, _ = json.Marshal(RecipeRunRequest{Recipe: scrapeYAML})
+		reqBody, err = json.Marshal(RecipeRunRequest{Recipe: scrapeYAML})
+		if err != nil {
+			t.Fatal(err)
+		}
 		code, body, _ = post(t, ts, "/api/v1/recipes/run", string(reqBody))
 		if code != http.StatusOK {
 			t.Fatalf("sync scrape recipe status = %d, body = %s", code, body)
@@ -167,7 +197,10 @@ func TestAPI_ParityEndpoints(t *testing.T) {
 
 		// 3. Async crawl recipe -> 202 + poll /api/v1/runs/{id}.
 		crawlYAML := "version: 1\nkind: crawl\nurl: " + f.URL + "/crawl\ncorpus: true\nmax_pages: 2\nignore_robots: true\n"
-		reqBody, _ = json.Marshal(RecipeRunRequest{Recipe: crawlYAML})
+		reqBody, err = json.Marshal(RecipeRunRequest{Recipe: crawlYAML})
+		if err != nil {
+			t.Fatal(err)
+		}
 		code, body, _ = post(t, ts, "/api/v1/recipes/run", string(reqBody))
 		if code != http.StatusAccepted {
 			t.Fatalf("crawl recipe status = %d, body = %s, want 202", code, body)
@@ -200,7 +233,10 @@ func TestAPI_ParityEndpoints(t *testing.T) {
 
 		// 4. Unsupported kind: watch -> 400.
 		watchYAML := "version: 1\nkind: watch\nurl: " + f.URL + "/\nonce: true\n"
-		reqBody, _ = json.Marshal(RecipeRunRequest{Recipe: watchYAML})
+		reqBody, err = json.Marshal(RecipeRunRequest{Recipe: watchYAML})
+		if err != nil {
+			t.Fatal(err)
+		}
 		code, body, _ = post(t, ts, "/api/v1/recipes/run", string(reqBody))
 		if code != http.StatusBadRequest || !strings.Contains(body, "watch") {
 			t.Errorf("watch recipe = %d %s, want 400 mentioning watch", code, body)
@@ -228,7 +264,9 @@ func TestFirecrawlCompat_MetadataFields(t *testing.T) {
 	_, _, _, _, ts := syncServer(t, CompatFirecrawl)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte(`<!doctype html><html><head><title>Linked Article</title></head><body><article><h1>Linked Article</h1><p>This article introduces our platform and explains how developers build fast web scrapers using structured pipelines and deterministic selectors.</p><p>Read more in <a href="https://example.com/docs">the documentation</a> and explore <a href="https://example.com/guide">the user guide</a> for additional details and worked examples.</p><p>A third paragraph ensures the main content extractor retains the entire article body cleanly without falling back to a bare text heuristic.</p></article></body></html>`))
+		if _, err := w.Write([]byte(`<!doctype html><html><head><title>Linked Article</title></head><body><article><h1>Linked Article</h1><p>This article introduces our platform and explains how developers build fast web scrapers using structured pipelines and deterministic selectors.</p><p>Read more in <a href="https://example.com/docs">the documentation</a> and explore <a href="https://example.com/guide">the user guide</a> for additional details and worked examples.</p><p>A third paragraph ensures the main content extractor retains the entire article body cleanly without falling back to a bare text heuristic.</p></article></body></html>`)); err != nil {
+			t.Errorf("write response: %v", err)
+		}
 	}))
 	t.Cleanup(srv.Close)
 
@@ -256,6 +294,24 @@ func TestFirecrawlCompat_MetadataFields(t *testing.T) {
 		t.Errorf("metadata.contentType = %v, want text/html", resp.Data.Metadata["contentType"])
 	}
 	if len(resp.Data.Links) == 0 {
-		t.Errorf("data.links is empty, want links extracted from /crawl page")
+		t.Errorf("data.links is empty, want links extracted when formats includes links")
+	}
+
+	// Without "links" in formats, data.links must be omitted.
+	code, body, _ = post(t, ts, "/v2/scrape", `{"url":"`+srv.URL+`/","formats":["markdown"]}`)
+	if code != http.StatusOK {
+		t.Fatalf("POST /v2/scrape (markdown only) status = %d, body = %s", code, body)
+	}
+	var mdOnly struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Links []string `json:"links"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(body), &mdOnly); err != nil {
+		t.Fatal(err)
+	}
+	if len(mdOnly.Data.Links) != 0 {
+		t.Errorf("data.links = %v, want omitted when formats does not include links", mdOnly.Data.Links)
 	}
 }

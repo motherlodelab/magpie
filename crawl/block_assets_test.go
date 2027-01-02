@@ -14,7 +14,11 @@ func TestCrawl_BlockAssetsAndTrackers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
-	defer func() { _ = db.Close() }()
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("db.Close: %v", err)
+		}
+	})
 
 	var seen fetch.FetchRequest
 	old := browserFetch

@@ -8,6 +8,7 @@ import (
 
 	"github.com/motherlodelab/magpie/clean"
 	"github.com/motherlodelab/magpie/extract"
+	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/selector"
 )
 
@@ -116,6 +117,8 @@ func mergeMissingFields(cached, llmRec map[string]any, missing []string) map[str
 // applyCachedWithFallback runs ApplyAll for multi-array / nested-list schemas:
 // if all fields hit, returns 0-LLM cached result; if some fields are missing,
 // runs LLM fallback and merges only the missing dot-paths into the cached record.
+// For nested single-list schemas (selector.ListProperty ok), it iterates
+// snapshots and populates base.Records and base.Pages to match the uncached path.
 func applyCachedWithFallback(
 	ctx context.Context,
 	d Deps,
@@ -123,11 +126,63 @@ func applyCachedWithFallback(
 	ex extract.Extractor,
 	o Options,
 	html []byte,
+	snapshots []fetch.PageSnapshot,
 	cleaned clean.CleanedPage,
 	finalDomain string,
 	docJSON string,
 	base Result,
 ) (Result, bool, error) {
+	listProp, isSingleList := selector.ListProperty(o.Schema)
+	if isSingleList {
+		pages := snapshots
+		if len(pages) == 0 {
+			pages = []fetch.PageSnapshot{{URL: cleaned.FinalURL, HTML: html}}
+		}
+		var allItems []map[string]any
+		var lastRec map[string]any
+		var lastMissing []string
+		allClean := true
+		for _, snap := range pages {
+			rec, missing := selectorApplyAll(docJSON, o.Schema, snap.HTML, cleaned.StructuredData)
+			lastRec, lastMissing = rec, missing
+			if len(missing) > 0 {
+				allClean = false
+				break
+			}
+			allItems = append(allItems, projectItems(rec, listProp)...)
+		}
+		if allClean {
+			recordScrapeCacheHit(d.DB, runID, cleaned.FinalURL, finalDomain)
+			base.Record = lastRec
+			base.Records = dedupeItems(allItems, o.Schema)
+			base.Pages = len(pages)
+			base.FromCache = true
+			return base, true, nil
+		}
+		if len(pages) > 1 {
+			return base, false, nil
+		}
+		recordScrapeCacheMiss(d.DB, runID)
+		promptText := "Extract structured data.\n" + string(cleaned.StructuredData) + "\n" + cleaned.Markdown
+		if err := CheckCostCeiling(d.DB, runID, o.Provider, o.Model, promptText, o.MaxCost); err != nil {
+			return base, true, err
+		}
+		start := time.Now()
+		res, err := ex.Extract(ctx, extract.ExtractInput{
+			Markdown: cleaned.Markdown, StructuredData: cleaned.StructuredData, Schema: o.Schema,
+		})
+		if err != nil {
+			return base, true, err
+		}
+		logScrapeExtract(runID, cleaned.FinalURL, res.Provider, res.Model, time.Since(start).Milliseconds(), res.Usage.USDEstimate)
+		base.Record = mergeMissingFields(lastRec, res.Record, lastMissing)
+		base.Records = dedupeItems(projectItems(base.Record, listProp), o.Schema)
+		base.Pages = 1
+		base.Usage = res.Usage
+		base.Provider = res.Provider
+		base.Model = res.Model
+		return base, true, nil
+	}
 	rec, missing := selectorApplyAll(docJSON, o.Schema, html, cleaned.StructuredData)
 	if len(missing) == 0 {
 		recordScrapeCacheHit(d.DB, runID, cleaned.FinalURL, finalDomain)

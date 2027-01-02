@@ -64,7 +64,7 @@ func SignRequest(req *http.Request, p Params) {
 	}
 	host = stripDefaultPort(host, req.URL.Scheme)
 
-	canonURI := canonicalURI(req.URL.Path, p.DoubleEncodePath)
+	canonURI := canonicalURIForURL(req.URL, p.DoubleEncodePath)
 	canonQuery := canonicalQueryString(req.URL.RawQuery)
 	canonHeaders, signedHeaders := canonicalHeadersAndSigned(req.Header, host)
 
@@ -104,6 +104,27 @@ func hmacSHA256(key, msg []byte) []byte {
 	mac := hmac.New(sha256.New, key)
 	_, _ = mac.Write(msg)
 	return mac.Sum(nil)
+}
+
+func canonicalURIForURL(u *url.URL, doubleEncode bool) string {
+	if !doubleEncode {
+		return canonicalURI(u.Path, false)
+	}
+	ep := u.EscapedPath()
+	if ep == "" {
+		return "/"
+	}
+	if !strings.HasPrefix(ep, "/") {
+		ep = "/" + ep
+	}
+	segs := strings.Split(ep, "/")
+	for i, seg := range segs {
+		if unesc, err := url.PathUnescape(seg); err == nil {
+			seg = unesc
+		}
+		segs[i] = awsURIEncode(awsURIEncode(seg, true), true)
+	}
+	return strings.Join(segs, "/")
 }
 
 func canonicalURI(p string, doubleEncode bool) string {

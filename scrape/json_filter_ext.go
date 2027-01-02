@@ -231,8 +231,14 @@ func compareJSONOrder(a, b any) int {
 	case 3:
 		return cmp.Compare(a.(string), b.(string))
 	default:
-		ab, _ := json.Marshal(a)
-		bb, _ := json.Marshal(b)
+		ab, err := json.Marshal(a)
+		if err != nil {
+			ab = []byte(fmt.Sprint(a))
+		}
+		bb, err := json.Marshal(b)
+		if err != nil {
+			bb = []byte(fmt.Sprint(b))
+		}
 		return cmp.Compare(string(ab), string(bb))
 	}
 }

@@ -1,7 +1,6 @@
 package scrape
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -144,11 +143,12 @@ func rasterizePDF(ctx context.Context, pdfBytes []byte, maxPages int, rasterCmd 
 	defer cancel()
 
 	cmd := exec.CommandContext(rctx, binPath, args...)
+	cmd.WaitDelay = 5 * time.Second
 	cmd.Env = append(os.Environ(),
 		"MAGPIE_PDF_INPUT="+pdfPath,
 		"MAGPIE_PDF_OUT_DIR="+tmpDir,
 	)
-	var stderr bytes.Buffer
+	stderr := limitedBuffer{max: maxSubprocessStderrBytes}
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		msg := strings.TrimSpace(stderr.String())

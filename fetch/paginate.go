@@ -208,16 +208,6 @@ func measure(page *rod.Page) (string, int, error) {
 	return html, len(els), nil
 }
 
-// snapshot captures the current page (URL + HTML).
-func snapshot(page *rod.Page, out *[]PageSnapshot) error {
-	html, err := page.HTML()
-	if err != nil {
-		return fmt.Errorf("fetch: snapshot html: %w", err)
-	}
-	*out = append(*out, PageSnapshot{URL: mustURL(page), HTML: []byte(html)})
-	return nil
-}
-
 // mustURL is the page's current URL, or "" when it cannot be read.
 func mustURL(page *rod.Page) string {
 	info, err := page.Info()

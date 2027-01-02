@@ -62,7 +62,10 @@ func (s *stubVisionExtractor) Extract(_ context.Context, in extract.ExtractInput
 		}
 		s.logCall(purpose, u)
 	}
-	raw, _ := json.Marshal(s.record)
+	raw, err := json.Marshal(s.record)
+	if err != nil {
+		return extract.ExtractResult{}, err
+	}
 	return extract.ExtractResult{
 		Record:   s.record,
 		Raw:      raw,
@@ -137,10 +140,12 @@ printf '%%s' %q | base64 -d > "${out}-2.png"
 		},
 		ExtractorFor: func(_, _, _ string, _ *extract.Schema, runID string) (extract.Extractor, error) {
 			stubEx.logCall = func(purpose string, u extract.TokenUsage) {
-				_ = db.LogLLMCall(runID, store.LLMCall{
+				if err := db.LogLLMCall(runID, store.LLMCall{
 					Provider: "openai", Model: "gpt-4o-mini", Purpose: purpose,
 					PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens, USDEstimate: u.USDEstimate,
-				})
+				}); err != nil {
+					t.Errorf("LogLLMCall: %v", err)
+				}
 			}
 			return stubEx, nil
 		},

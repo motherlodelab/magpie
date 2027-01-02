@@ -263,7 +263,7 @@ func (s *Server) handleRecipeScrape(w http.ResponseWriter, r *http.Request, rec 
 			Kind:    string(rec.Kind),
 			Vars:    rec.ResolvedVars(),
 			DryRun:  true,
-			Options: opts,
+			Options: rec.Scrape,
 		})
 		return
 	}
@@ -314,7 +314,7 @@ func (s *Server) handleRecipeBatch(w http.ResponseWriter, r *http.Request, rec *
 			Kind:    string(rec.Kind),
 			Vars:    rec.ResolvedVars(),
 			DryRun:  true,
-			Options: opts,
+			Options: rec.Batch,
 		})
 		return
 	}

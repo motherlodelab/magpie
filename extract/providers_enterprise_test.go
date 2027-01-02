@@ -52,7 +52,9 @@ func TestCustomProvider_ScopedBaseURL(t *testing.T) {
 		gotAuth.Store(r.Header.Get("Authorization"))
 		gotPath.Store(r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"title\":\"Custom OK\"}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`))
+		if _, err := w.Write([]byte(`{"choices":[{"message":{"content":"{\"title\":\"Custom OK\"}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`)); err != nil {
+			t.Errorf("write response: %v", err)
+		}
 	}))
 	t.Cleanup(srv.Close)
 
@@ -171,7 +173,9 @@ func TestGroqAndMistral_OpenAICompat(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				gotAuth = r.Header.Get("Authorization")
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"title\":\"OK\"}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":50}}`))
+				if _, err := w.Write([]byte(`{"choices":[{"message":{"content":"{\"title\":\"OK\"}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":50}}`)); err != nil {
+					t.Errorf("write response: %v", err)
+				}
 			}))
 			t.Cleanup(srv.Close)
 
@@ -216,7 +220,9 @@ func TestAzureOpenAI_APIKeyHeaderNoBearer(t *testing.T) {
 		gotAPIKey = r.Header.Get("api-key")
 		gotAuth = r.Header.Get("Authorization")
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"title\":\"Azure OK\"}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":10}}`))
+		if _, err := w.Write([]byte(`{"choices":[{"message":{"content":"{\"title\":\"Azure OK\"}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":10}}`)); err != nil {
+			t.Errorf("write response: %v", err)
+		}
 	}))
 	t.Cleanup(srv.Close)
 
@@ -274,17 +280,23 @@ func TestBedrock_ConverseRoundTrip(t *testing.T) {
 		gotAuth = r.Header.Get("Authorization")
 		gotAmzDate = r.Header.Get("X-Amz-Date")
 		gotSecToken = r.Header.Get("X-Amz-Security-Token")
-		gotBody, _ = io.ReadAll(r.Body)
+		var err error
+		gotBody, err = io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read request body: %v", err)
+		}
 		if failMode.Load() {
 			http.Error(w, "AccessDeniedException", http.StatusForbidden)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{
+		if _, err := w.Write([]byte(`{
 			"output": {"message": {"role": "assistant", "content": [{"text": "{\"title\":\"Bedrock OK\"}"}]}},
 			"stopReason": "end_turn",
 			"usage": {"inputTokens": 120, "outputTokens": 45}
-		}`))
+		}`)); err != nil {
+			t.Errorf("write response: %v", err)
+		}
 	}))
 	t.Cleanup(srv.Close)
 
@@ -353,17 +365,22 @@ func TestVertex_ADCRoundTrip(t *testing.T) {
 	var failVertex atomic.Bool
 	vertexSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		lastAuth.Store(r.Header.Get("Authorization"))
-		b, _ := io.ReadAll(r.Body)
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read request body: %v", err)
+		}
 		lastBody.Store(string(b))
 		if failVertex.Load() {
 			http.Error(w, "PERMISSION_DENIED", http.StatusForbidden)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{
+		if _, err := w.Write([]byte(`{
 			"candidates": [{"content": {"parts": [{"text": "{\"title\":\"Vertex OK\"}"}]}, "finishReason": "STOP"}],
 			"usageMetadata": {"promptTokenCount": 80, "candidatesTokenCount": 25}
-		}`))
+		}`)); err != nil {
+			t.Errorf("write response: %v", err)
+		}
 	}))
 	t.Cleanup(vertexSrv.Close)
 
@@ -432,21 +449,28 @@ func TestVertex_ADCRoundTrip(t *testing.T) {
 
 		var gotGrant, gotAssertion string
 		tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_ = r.ParseForm()
+			if err := r.ParseForm(); err != nil {
+				t.Errorf("ParseForm: %v", err)
+			}
 			gotGrant = r.FormValue("grant_type")
 			gotAssertion = r.FormValue("assertion")
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"access_token":"sa-minted-token","expires_in":3600,"token_type":"Bearer"}`))
+			if _, err := w.Write([]byte(`{"access_token":"sa-minted-token","expires_in":3600,"token_type":"Bearer"}`)); err != nil {
+				t.Errorf("write response: %v", err)
+			}
 		}))
 		t.Cleanup(tokenSrv.Close)
 
 		credPath := filepath.Join(t.TempDir(), "sa.json")
-		saJSON, _ := json.Marshal(map[string]string{
+		saJSON, err := json.Marshal(map[string]string{
 			"type":         "service_account",
 			"client_email": "magpie@demo-proj.iam.gserviceaccount.com",
 			"private_key":  string(pemBytes),
 			"token_uri":    tokenSrv.URL,
 		})
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(credPath, saJSON, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -482,21 +506,28 @@ func TestVertex_ADCRoundTrip(t *testing.T) {
 		t.Setenv("GOOGLE_OAUTH_ACCESS_TOKEN", "")
 		var gotGrant, gotRefresh string
 		tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_ = r.ParseForm()
+			if err := r.ParseForm(); err != nil {
+				t.Errorf("ParseForm: %v", err)
+			}
 			gotGrant = r.FormValue("grant_type")
 			gotRefresh = r.FormValue("refresh_token")
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"access_token":"au-refreshed-token","expires_in":3600,"token_type":"Bearer"}`))
+			if _, err := w.Write([]byte(`{"access_token":"au-refreshed-token","expires_in":3600,"token_type":"Bearer"}`)); err != nil {
+				t.Errorf("write response: %v", err)
+			}
 		}))
 		t.Cleanup(tokenSrv.Close)
 
 		credPath := filepath.Join(t.TempDir(), "adc.json")
-		auJSON, _ := json.Marshal(map[string]string{
+		auJSON, err := json.Marshal(map[string]string{
 			"type":          "authorized_user",
 			"client_id":     "cid-123",
 			"client_secret": "csec-456",
 			"refresh_token": "rtok-789",
 		})
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(credPath, auJSON, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -524,6 +555,54 @@ func TestVertex_ADCRoundTrip(t *testing.T) {
 			t.Errorf("Authorization = %q, want Bearer au-refreshed-token", got)
 		}
 	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestVertex_GlobalLocationEndpoint(t *testing.T) {
+	t.Setenv("GOOGLE_OAUTH_ACCESS_TOKEN", "ya29.global-test")
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+
+	sch := simpleTitleSchema(t)
+	var gotURL string
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			gotURL = r.URL.String()
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body: io.NopCloser(strings.NewReader(`{
+					"candidates": [{"content": {"parts": [{"text": "{\"title\":\"Global OK\"}"}]}, "finishReason": "STOP"}],
+					"usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 5}
+				}`)),
+			}, nil
+		}),
+	}
+
+	ex, err := extract.BuildExtractorWith(extract.BuildOptions{
+		Provider:       "vertex",
+		Model:          "gemini-2.5-flash",
+		Schema:         sch,
+		VertexProject:  "demo-proj",
+		VertexLocation: "global",
+		HTTPClient:     client,
+	})
+	if err != nil {
+		t.Fatalf("BuildExtractorWith(vertex global): %v", err)
+	}
+	res, err := ex.Extract(t.Context(), extract.ExtractInput{Markdown: "hi", Schema: sch})
+	if err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+	if res.Record["title"] != "Global OK" {
+		t.Fatalf("Record = %v, want Global OK", res.Record)
+	}
+	want := "https://aiplatform.googleapis.com/v1/projects/demo-proj/locations/global/publishers/google/models/gemini-2.5-flash:generateContent"
+	if gotURL != want {
+		t.Fatalf("request URL = %q, want %q", gotURL, want)
+	}
 }
 
 func TestExtractPackage_NoDomainImports(t *testing.T) {

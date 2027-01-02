@@ -20,6 +20,28 @@ var ocrTimeout = 60 * time.Second
 // maxOCROutputBytes caps stdout read from the external OCR command (16 MiB).
 var maxOCROutputBytes int64 = 16 << 20
 
+// maxSubprocessStderrBytes caps stderr captured from external OCR / PDF raster
+// subprocesses so noisy tools cannot grow memory without bound.
+const maxSubprocessStderrBytes = 64 << 10
+
+type limitedBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	if rem := l.max - l.buf.Len(); rem > 0 {
+		if len(p) > rem {
+			l.buf.Write(p[:rem])
+		} else {
+			l.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func (l *limitedBuffer) String() string { return l.buf.String() }
+
 // resolveOCRCmd returns the configured OCR command or MAGPIE_OCR_CMD env fallback.
 func resolveOCRCmd(o Options) string {
 	if s := strings.TrimSpace(o.OCRCmd); s != "" {
@@ -67,11 +89,15 @@ func runPDFOCR(ctx context.Context, pdfBytes []byte, ocrCmd string) (string, err
 	tmpPath := tmp.Name()
 	defer func() { _ = os.Remove(tmpPath) }() //nolint:errcheck // best-effort temp cleanup
 	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
+		if cerr := tmp.Close(); cerr != nil {
+			return "", fmt.Errorf("scrape: ocr: chmod temp pdf: %w (close: %v)", err, cerr)
+		}
 		return "", fmt.Errorf("scrape: ocr: chmod temp pdf: %w", err)
 	}
 	if _, err := tmp.Write(pdfBytes); err != nil {
-		_ = tmp.Close()
+		if cerr := tmp.Close(); cerr != nil {
+			return "", fmt.Errorf("scrape: ocr: write temp pdf: %w (close: %v)", err, cerr)
+		}
 		return "", fmt.Errorf("scrape: ocr: write temp pdf: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
@@ -82,9 +108,10 @@ func runPDFOCR(ctx context.Context, pdfBytes []byte, ocrCmd string) (string, err
 	defer cancel()
 
 	cmd := exec.CommandContext(ocrCtx, parts[0], parts[1:]...)
+	cmd.WaitDelay = 5 * time.Second
 	cmd.Env = append(os.Environ(), "MAGPIE_OCR_INPUT="+tmpPath)
 	cmd.Stdin = bytes.NewReader(pdfBytes)
-	var stderr bytes.Buffer
+	stderr := limitedBuffer{max: maxSubprocessStderrBytes}
 	cmd.Stderr = &stderr
 
 	stdout, err := cmd.StdoutPipe()
@@ -97,7 +124,9 @@ func runPDFOCR(ctx context.Context, pdfBytes []byte, ocrCmd string) (string, err
 
 	out, readErr := io.ReadAll(io.LimitReader(stdout, maxOCROutputBytes))
 	// Drain any excess bytes past the cap so the child never blocks on a full pipe.
-	_, _ = io.Copy(io.Discard, stdout)
+	if _, drainErr := io.Copy(io.Discard, stdout); drainErr != nil && readErr == nil {
+		readErr = drainErr
+	}
 	waitErr := cmd.Wait()
 	if readErr != nil {
 		return "", fmt.Errorf("scrape: ocr: read stdout: %w", readErr)

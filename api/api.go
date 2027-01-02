@@ -50,6 +50,10 @@ type Deps struct {
 	Version string
 	// SchemaDir resolves schema_name through the shared schema library.
 	SchemaDir string
+	// OCRCmd and PDFRasterCmd forward configured external PDF OCR / raster
+	// commands into scrape.Options.
+	OCRCmd       string
+	PDFRasterCmd string
 	// ResolveProfile applies a request's `as` (a saved credential
 	// profile) to its cookies/headers — cli's resolver, injected so api
 	// never imports cli. nil = `as` is refused with 400.

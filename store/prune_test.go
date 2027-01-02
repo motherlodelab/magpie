@@ -33,7 +33,11 @@ func openRawSQLite(t *testing.T, path string) *sql.DB {
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}
-	t.Cleanup(func() { _ = raw.Close() })
+	t.Cleanup(func() {
+		if err := raw.Close(); err != nil {
+			t.Errorf("raw.Close: %v", err)
+		}
+	})
 	return raw
 }
 
@@ -75,7 +79,11 @@ func assertForeignKeyCheckClean(t *testing.T, raw *sql.DB) {
 	if err != nil {
 		t.Fatalf("PRAGMA foreign_key_check: %v", err)
 	}
-	defer func() { _ = rows.Close() }()
+	defer func() {
+		if err := rows.Close(); err != nil {
+			t.Errorf("rows.Close: %v", err)
+		}
+	}()
 	if rows.Next() {
 		t.Fatalf("PRAGMA foreign_key_check reported foreign key violations")
 	}
@@ -262,7 +270,9 @@ func TestPrune_CleansArchiveFTSAndEmbeddings(t *testing.T) {
 		}
 		aids = append(aids, aid)
 	}
-	_ = rows.Close()
+	if err := rows.Close(); err != nil {
+		t.Fatalf("rows.Close: %v", err)
+	}
 	if len(aids) != 2 {
 		t.Fatalf("len(aids) = %d, want 2", len(aids))
 	}

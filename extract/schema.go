@@ -35,9 +35,9 @@ type FieldHints struct {
 
 // Schema bundles the compiled validator with its hints.
 type Schema struct {
-	Raw       any
-	Validator *jsonschema.Schema
-	Hints     FieldHints
+	Raw       any                `json:"raw,omitempty"`
+	Validator *jsonschema.Schema `json:"-"`
+	Hints     FieldHints         `json:"hints,omitempty"`
 }
 
 // LoadSchema loads YAML or JSON draft 2020-12, compiles, parses x-magpie.

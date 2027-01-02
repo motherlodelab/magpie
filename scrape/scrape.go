@@ -238,7 +238,8 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 	if err == nil {
 		err = maybeApplyPDFOCR(ctx, &cleaned, page.HTML, page.StatusCode, o)
 	}
-	if err != nil || (cleaned.Quality != clean.IssueNone && !(o.Vision && cleaned.DocKind == "pdf" && cleaned.Quality == clean.IssueEmpty)) {
+	visionScannedPDF := o.Vision && cleaned.DocKind == "pdf" && cleaned.Quality == clean.IssueEmpty
+	if err != nil || (cleaned.Quality != clean.IssueNone && !visionScannedPDF) {
 		if dispatch != nil {
 			return finishResult(runVertical(ctx, vfetch, rawURL, *dispatch, vbase))
 		}
@@ -339,7 +340,7 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 		finalDomain := domainOfURL(cleaned.FinalURL)
 		if doc, found, gerr := d.DB.GetSelectors(finalDomain, selector.SchemaHash(o.Schema)); gerr == nil && found {
 			if isMultiOrNestedList(o.Schema) {
-				if r, handled, err := applyCachedWithFallback(ctx, d, runID, ex, o, page.HTML, cleaned, finalDomain, doc, base); handled {
+				if r, handled, err := applyCachedWithFallback(ctx, d, runID, ex, o, page.HTML, snapshots, cleaned, finalDomain, doc, base); handled {
 					return finishResult(r, err)
 				}
 			} else if isList {

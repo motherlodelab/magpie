@@ -273,8 +273,10 @@ func (s *Server) handleCompatScrape(w http.ResponseWriter, r *http.Request) {
 	data := fireScrapeData{Metadata: fireMetadata(res)}
 	if res.Markdown != "" {
 		data.Markdown = res.Markdown
-		if links := clean.MarkdownLinks(res.Markdown); len(links) > 0 {
-			data.Links = links
+		if want["links"] {
+			if links := clean.MarkdownLinks(res.Markdown); len(links) > 0 {
+				data.Links = links
+			}
 		}
 	}
 	if want["html"] {

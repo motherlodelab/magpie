@@ -208,6 +208,7 @@ func runServe(ctx context.Context, o serveOptions) error {
 		},
 		DefaultProvider: provider, DefaultModel: model, MaxCost: cfg.MaxCost, Jobs: reg,
 		EmbedProvider: embedProvider,
+		OCRCmd:        cfg.OCRCmd, PDFRasterCmd: cfg.PDFRasterCmd,
 	})
 
 	if transport == "http" {
@@ -224,6 +225,7 @@ func runServe(ctx context.Context, o serveOptions) error {
 				},
 				DefaultProvider: provider, DefaultModel: model, MaxCost: cfg.MaxCost,
 				Compat: o.Compat, Version: Version, SchemaDir: config.SchemaDir(),
+				OCRCmd: cfg.OCRCmd, PDFRasterCmd: cfg.PDFRasterCmd,
 				ResolveProfile: resolveProfile,
 			})
 		}

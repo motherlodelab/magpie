@@ -125,6 +125,7 @@ func handleScrape(d Deps) func(context.Context, *sdk.CallToolRequest, ScrapeIn) 
 			CaptureXHR: []string(in.CaptureXHR), CDP: in.CDP,
 			SuggestAPI: suggest, BlockAssets: flexBool(in.BlockAssets, false),
 			Vision: flexBool(in.Vision, false), MaxVisionPages: int(in.VisionPages),
+			OCRCmd: d.OCRCmd, PDFRasterCmd: d.PDFRasterCmd,
 		})
 		if err != nil {
 			tagMCPRun(d.DB, res.RunID)

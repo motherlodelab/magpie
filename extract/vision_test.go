@@ -33,16 +33,23 @@ func TestAnthropicAdapter_VisionPayload(t *testing.T) {
 	var captured []byte
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read request body: %v", err)
+		}
 		if attempts.Add(1) == 1 {
 			captured = body
 			// Malformed first response triggers the repair loop.
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"content":[{"type":"text","text":"{}"}],"stop_reason":"end_turn","usage":{"input_tokens":20,"output_tokens":5}}`))
+			if _, err := w.Write([]byte(`{"content":[{"type":"text","text":"{}"}],"stop_reason":"end_turn","usage":{"input_tokens":20,"output_tokens":5}}`)); err != nil {
+				t.Errorf("write response: %v", err)
+			}
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"content":[{"type":"text","text":"{\"title\":\"Invoice 42\"}"}],"stop_reason":"end_turn","usage":{"input_tokens":25,"output_tokens":8}}`))
+		if _, err := w.Write([]byte(`{"content":[{"type":"text","text":"{\"title\":\"Invoice 42\"}"}],"stop_reason":"end_turn","usage":{"input_tokens":25,"output_tokens":8}}`)); err != nil {
+			t.Errorf("write response: %v", err)
+		}
 	}))
 	t.Cleanup(srv.Close)
 
@@ -104,9 +111,15 @@ func TestOpenAIAdapter_VisionPayload(t *testing.T) {
 	var captured []byte
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		captured, _ = io.ReadAll(r.Body)
+		var err error
+		captured, err = io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read request body: %v", err)
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"title\":\"OpenAI Vision\"}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":15,"completion_tokens":6}}`))
+		if _, err := w.Write([]byte(`{"choices":[{"message":{"content":"{\"title\":\"OpenAI Vision\"}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":15,"completion_tokens":6}}`)); err != nil {
+			t.Errorf("write response: %v", err)
+		}
 	}))
 	t.Cleanup(srv.Close)
 
@@ -167,9 +180,15 @@ func TestBedrockAndVertex_VisionPayload(t *testing.T) {
 
 		var captured []byte
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			captured, _ = io.ReadAll(r.Body)
+			var err error
+			captured, err = io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read request body: %v", err)
+			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"output":{"message":{"content":[{"text":"{\"title\":\"Bedrock Vision\"}"}]}},"stopReason":"end_turn","usage":{"inputTokens":12,"outputTokens":4}}`))
+			if _, err := w.Write([]byte(`{"output":{"message":{"content":[{"text":"{\"title\":\"Bedrock Vision\"}"}]}},"stopReason":"end_turn","usage":{"inputTokens":12,"outputTokens":4}}`)); err != nil {
+				t.Errorf("write response: %v", err)
+			}
 		}))
 		t.Cleanup(srv.Close)
 
@@ -228,9 +247,15 @@ func TestBedrockAndVertex_VisionPayload(t *testing.T) {
 
 		var captured []byte
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			captured, _ = io.ReadAll(r.Body)
+			var err error
+			captured, err = io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read request body: %v", err)
+			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"{\"title\":\"Vertex Vision\"}"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":14,"candidatesTokenCount":5}}`))
+			if _, err := w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"{\"title\":\"Vertex Vision\"}"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":14,"candidatesTokenCount":5}}`)); err != nil {
+				t.Errorf("write response: %v", err)
+			}
 		}))
 		t.Cleanup(srv.Close)
 
@@ -311,9 +336,15 @@ func TestTextOnlyPath_Unchanged(t *testing.T) {
 		t.Parallel()
 		var captured []byte
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			captured, _ = io.ReadAll(r.Body)
+			var err error
+			captured, err = io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read request body: %v", err)
+			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"content":[{"type":"text","text":"{\"title\":\"Plain\"}"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":3}}`))
+			if _, err := w.Write([]byte(`{"content":[{"type":"text","text":"{\"title\":\"Plain\"}"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":3}}`)); err != nil {
+				t.Errorf("write response: %v", err)
+			}
 		}))
 		t.Cleanup(srv.Close)
 
@@ -339,9 +370,15 @@ func TestTextOnlyPath_Unchanged(t *testing.T) {
 		t.Parallel()
 		var captured []byte
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			captured, _ = io.ReadAll(r.Body)
+			var err error
+			captured, err = io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read request body: %v", err)
+			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"title\":\"Plain\"}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":3}}`))
+			if _, err := w.Write([]byte(`{"choices":[{"message":{"content":"{\"title\":\"Plain\"}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":3}}`)); err != nil {
+				t.Errorf("write response: %v", err)
+			}
 		}))
 		t.Cleanup(srv.Close)
 

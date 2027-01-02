@@ -278,13 +278,13 @@ func applyKey(c *Config, key, value string) error {
 		if v != "" {
 			u, err := url.Parse(v)
 			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-				return fmt.Errorf("%w: embed_base_url %q must be an http:// or https:// URL with a host", ErrInvalid, value)
+				return fmt.Errorf("%w: embed_base_url %q must be an http:// or https:// URL with a host", ErrInvalid, redactURL(value))
 			}
 			if u.User != nil {
 				return fmt.Errorf("%w: embed_base_url must not include userinfo credentials", ErrInvalid)
 			}
 			if u.RawQuery != "" || u.Fragment != "" {
-				return fmt.Errorf("%w: embed_base_url %q must not include a query or fragment", ErrInvalid, value)
+				return fmt.Errorf("%w: embed_base_url %q must not include a query or fragment", ErrInvalid, redactURL(value))
 			}
 		}
 		c.EmbedBaseURL = v
@@ -293,7 +293,7 @@ func applyKey(c *Config, key, value string) error {
 		if v != "" {
 			u, err := url.Parse(v)
 			if err != nil || u.Scheme != "https" || u.Host == "" {
-				return fmt.Errorf("%w: registry_url %q must be an https:// URL with a host", ErrInvalid, value)
+				return fmt.Errorf("%w: registry_url %q must be an https:// URL with a host", ErrInvalid, redactURL(value))
 			}
 			if u.User != nil {
 				return fmt.Errorf("%w: registry_url must not include userinfo credentials", ErrInvalid)
@@ -305,7 +305,7 @@ func applyKey(c *Config, key, value string) error {
 		if v != "" {
 			u, err := url.Parse(v)
 			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-				return fmt.Errorf("%w: custom_base_url %q must be an http:// or https:// URL with a host", ErrInvalid, value)
+				return fmt.Errorf("%w: custom_base_url %q must be an http:// or https:// URL with a host", ErrInvalid, redactURL(value))
 			}
 			if u.User != nil {
 				return fmt.Errorf("%w: custom_base_url must not include userinfo credentials", ErrInvalid)
@@ -317,7 +317,7 @@ func applyKey(c *Config, key, value string) error {
 		if v != "" {
 			u, err := url.Parse(v)
 			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-				return fmt.Errorf("%w: azure_endpoint %q must be an http:// or https:// URL with a host", ErrInvalid, value)
+				return fmt.Errorf("%w: azure_endpoint %q must be an http:// or https:// URL with a host", ErrInvalid, redactURL(value))
 			}
 			if u.User != nil {
 				return fmt.Errorf("%w: azure_endpoint must not include userinfo credentials", ErrInvalid)
@@ -343,6 +343,20 @@ func applyKey(c *Config, key, value string) error {
 		return fmt.Errorf("%w: unknown key %q (allowed: %s)", ErrInvalid, key, strings.Join(settableKeys, ", "))
 	}
 	return nil
+}
+
+// redactURL strips userinfo credentials before echoing a URL in an error.
+func redactURL(raw string) string {
+	if u, err := url.Parse(raw); err == nil {
+		return u.Redacted()
+	}
+	if i := strings.Index(raw, "://"); i >= 0 {
+		rest := raw[i+3:]
+		if at := strings.Index(rest, "@"); at >= 0 {
+			return raw[:i+3] + "REDACTED@" + rest[at+1:]
+		}
+	}
+	return raw
 }
 
 func save(path, forceKey string, mutate func(*Config) error) error {

@@ -92,8 +92,12 @@ func (v *VertexAdapter) endpoint() (string, error) {
 	if v.Project == "" {
 		return "", errors.New("vertex: project is required (set vertex_project in config.yaml or GOOGLE_CLOUD_PROJECT)")
 	}
-	return fmt.Sprintf("https://%s-aiplatform.googleapis.com/v1/projects/%s/locations/%s/publishers/google/models/%s:generateContent",
-		url.PathEscape(v.Location), url.PathEscape(v.Project), url.PathEscape(v.Location), url.PathEscape(v.Model)), nil
+	host := fmt.Sprintf("%s-aiplatform.googleapis.com", url.PathEscape(v.Location))
+	if strings.EqualFold(v.Location, "global") {
+		host = "aiplatform.googleapis.com"
+	}
+	return fmt.Sprintf("https://%s/v1/projects/%s/locations/%s/publishers/google/models/%s:generateContent",
+		host, url.PathEscape(v.Project), url.PathEscape(v.Location), url.PathEscape(v.Model)), nil
 }
 
 func (v *VertexAdapter) promptOnce(ctx context.Context, system, user string, doc any, images []ImageInput) (string, TokenUsage, error) {

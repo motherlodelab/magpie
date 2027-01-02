@@ -45,6 +45,7 @@ func (s *Server) handleScrape(w http.ResponseWriter, r *http.Request) {
 		BlockAssets: boolOf(req.BlockAssets), BlockTrackers: boolOf(req.BlockTrackers),
 		CDP: req.CDP, Proxy: req.Proxy, UseCache: true, Timeout: time.Duration(req.TimeoutMS) * time.Millisecond,
 		Vision: req.Vision != nil && *req.Vision, MaxVisionPages: req.VisionPages,
+		OCRCmd: s.deps.OCRCmd, PDFRasterCmd: s.deps.PDFRasterCmd,
 	})
 	if err != nil {
 		writeError(w, r, err)

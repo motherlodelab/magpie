@@ -50,6 +50,10 @@ type Deps struct {
 	// RecipeDir optionally overrides config.PipelinesDir() for the
 	// magpie://recipes resource.
 	RecipeDir string
+	// OCRCmd and PDFRasterCmd forward configured external PDF OCR / raster
+	// commands into scrape.Options.
+	OCRCmd       string
+	PDFRasterCmd string
 }
 
 // NewServer registers the sixteen tools on a fresh server. Every tool goes
@@ -152,7 +156,7 @@ func handleRecipesResource(d Deps) sdk.ResourceHandler {
 		dir := resolveRecipeDir(d)
 		entries := []recipeResourceEntry{}
 		if info, err := os.Stat(dir); err == nil && info.IsDir() {
-			_ = filepath.WalkDir(dir, func(path string, de fs.DirEntry, werr error) error {
+			if err := filepath.WalkDir(dir, func(path string, de fs.DirEntry, werr error) error {
 				if werr != nil || de.IsDir() {
 					return nil
 				}
@@ -176,7 +180,9 @@ func handleRecipesResource(d Deps) sdk.ResourceHandler {
 				}
 				entries = append(entries, ent)
 				return nil
-			})
+			}); err != nil {
+				return nil, err
+			}
 		}
 		sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
 		raw, err := json.Marshal(map[string]any{"recipes": entries})

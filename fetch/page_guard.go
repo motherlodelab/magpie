@@ -100,6 +100,20 @@ func guardPatterns(opts guardOptions) []*proto.FetchRequestPattern {
 	return patterns
 }
 
+// shouldBlockTracker reports whether a paused subresource request should be
+// aborted by --block-trackers. Top-level Document navigations are never
+// aborted so first-party pages on domains that also host trackers remain
+// reachable.
+func shouldBlockTracker(opts guardOptions, ev *proto.FetchRequestPaused) bool {
+	if !opts.BlockTrackers || opts.IsTracker == nil || ev == nil || ev.Request == nil {
+		return false
+	}
+	if ev.ResourceType == proto.NetworkResourceTypeDocument {
+		return false
+	}
+	return opts.IsTracker(ev.Request.URL)
+}
+
 // startPageGuard enables a single unified CDP Fetch session on page covering
 // SSRF document validation, --block-assets, optional tracker blocking, and
 // HTTP/HTTPS proxy authentication (Fetch.authRequired). The returned error
@@ -129,45 +143,49 @@ func startPageGuard(page *rod.Page, opts guardOptions) (<-chan error, func(), er
 	guardPage := page.Context(guardCtx)
 	auth := newAuthTracker(opts.ProxyCreds)
 
+	failReq := func(id proto.FetchRequestID) {
+		if err := (proto.FetchFailRequest{
+			RequestID:   id,
+			ErrorReason: proto.NetworkErrorReasonBlockedByClient,
+		}).Call(guardPage); err != nil {
+			return // best-effort on closing/canceled page
+		}
+	}
+
 	wait := guardPage.EachEvent(
 		func(ev *proto.FetchRequestPaused) {
 			if opts.BlockAssets && slices.Contains(blockedAssetTypes, ev.ResourceType) {
-				_ = (proto.FetchFailRequest{
-					RequestID:   ev.RequestID,
-					ErrorReason: proto.NetworkErrorReasonBlockedByClient,
-				}).Call(guardPage) //nolint:errcheck // best-effort on closing/canceled page
+				failReq(ev.RequestID)
 				return
 			}
-			if opts.BlockTrackers && opts.IsTracker != nil && ev.Request != nil && opts.IsTracker(ev.Request.URL) {
-				_ = (proto.FetchFailRequest{
-					RequestID:   ev.RequestID,
-					ErrorReason: proto.NetworkErrorReasonBlockedByClient,
-				}).Call(guardPage) //nolint:errcheck // best-effort on closing/canceled page
+			if shouldBlockTracker(opts, ev) {
+				failReq(ev.RequestID)
 				return
 			}
 			if ev.ResourceType == proto.NetworkResourceTypeDocument && ev.Request != nil {
 				if verr := ValidateURL(guardCtx, ev.Request.URL, opts.Lookup, opts.SSRF); verr != nil {
 					recordErr(verr)
-					_ = (proto.FetchFailRequest{
-						RequestID:   ev.RequestID,
-						ErrorReason: proto.NetworkErrorReasonBlockedByClient,
-					}).Call(guardPage) //nolint:errcheck // best-effort on closing/canceled page
+					failReq(ev.RequestID)
 					return
 				}
 			}
-			_ = (proto.FetchContinueRequest{
+			if err := (proto.FetchContinueRequest{
 				RequestID: ev.RequestID,
-			}).Call(guardPage) //nolint:errcheck // best-effort on closing/canceled page
+			}).Call(guardPage); err != nil {
+				return // best-effort on closing/canceled page
+			}
 		},
 		func(ev *proto.FetchAuthRequired) {
 			resp, err := auth.decide(ev.RequestID, ev.AuthChallenge)
 			if err != nil {
 				recordErr(err)
 			}
-			_ = (proto.FetchContinueWithAuth{
+			if err := (proto.FetchContinueWithAuth{
 				RequestID:             ev.RequestID,
 				AuthChallengeResponse: resp,
-			}).Call(guardPage) //nolint:errcheck // best-effort on closing/canceled page
+			}).Call(guardPage); err != nil {
+				return // best-effort on closing/canceled page
+			}
 		},
 	)
 

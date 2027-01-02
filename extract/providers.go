@@ -31,6 +31,20 @@ const DefaultOllamaBaseURL = "http://127.0.0.1:11434/v1"
 // ErrInvalidOllamaHost marks a malformed or path-carrying Ollama host URL.
 var ErrInvalidOllamaHost = errors.New("extract: invalid ollama host")
 
+// redactURL strips userinfo credentials before echoing a URL in an error.
+func redactURL(raw string) string {
+	if u, err := url.Parse(raw); err == nil {
+		return u.Redacted()
+	}
+	if i := strings.Index(raw, "://"); i >= 0 {
+		rest := raw[i+3:]
+		if at := strings.Index(rest, "@"); at >= 0 {
+			return raw[:i+3] + "REDACTED@" + rest[at+1:]
+		}
+	}
+	return raw
+}
+
 // NormalizeOllamaHost validates an Ollama host URL and normalises it to end
 // in /v1. Empty input returns "", nil. Allowed paths are "", "/", "/v1",
 // and "/v1/"; any other path is rejected with an error naming the path.
@@ -41,7 +55,7 @@ func NormalizeOllamaHost(raw string) (string, error) {
 	}
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return "", fmt.Errorf("%w %q: must be an http:// or https:// URL with a host", ErrInvalidOllamaHost, raw)
+		return "", fmt.Errorf("%w %q: must be an http:// or https:// URL with a host", ErrInvalidOllamaHost, redactURL(raw))
 	}
 	if u.User != nil {
 		return "", fmt.Errorf("%w: must not include userinfo credentials", ErrInvalidOllamaHost)
@@ -313,7 +327,7 @@ func BuildExtractorWith(opts BuildOptions) (Extractor, error) {
 		}
 		u, err := url.Parse(base)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return nil, fmt.Errorf("extract: invalid custom_base_url %q: must be an http:// or https:// URL with a host", base)
+			return nil, fmt.Errorf("extract: invalid custom_base_url %q: must be an http:// or https:// URL with a host", redactURL(base))
 		}
 		if u.User != nil {
 			return nil, errors.New("extract: custom_base_url must not include userinfo credentials")
@@ -354,7 +368,7 @@ func BuildExtractorWith(opts BuildOptions) (Extractor, error) {
 			}
 			u, err := url.Parse(ep)
 			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-				return nil, fmt.Errorf("extract: invalid azure_endpoint %q: must be an http:// or https:// URL with a host", ep)
+				return nil, fmt.Errorf("extract: invalid azure_endpoint %q: must be an http:// or https:// URL with a host", redactURL(ep))
 			}
 			if u.User != nil {
 				return nil, errors.New("extract: azure_endpoint must not include userinfo credentials")
