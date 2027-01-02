@@ -90,15 +90,15 @@ func TestCacheExportImport_ZeroLLMCrawl(t *testing.T) {
 		t.Fatalf("synthesize scalar: %v", err)
 	}
 	scalarDoc.Domain = scalarHost
-	if scalarDoc.EngineVersion != 3 || len(scalarDoc.Fingerprints) == 0 {
-		t.Fatalf("scalar doc missing v3 or fingerprints: %+v", scalarDoc)
+	if scalarDoc.EngineVersion != 4 || len(scalarDoc.Fingerprints) == 0 {
+		t.Fatalf("scalar doc missing v4 or fingerprints: %+v", scalarDoc)
 	}
 
 	catalogSch := cacheListSchema(t)
 	catalogDoc := cacheCatalogDoc(t)
 	catalogDoc.Domain = catalogHost
-	if catalogDoc.EngineVersion != 3 || catalogDoc.Item == nil || len(catalogDoc.Item.FieldFPs) == 0 {
-		t.Fatalf("catalog doc missing v3/Item/FieldFPs: %+v", catalogDoc)
+	if catalogDoc.EngineVersion != 4 || catalogDoc.Item == nil || len(catalogDoc.Item.FieldFPs) == 0 {
+		t.Fatalf("catalog doc missing v4/Item/FieldFPs: %+v", catalogDoc)
 	}
 
 	// Seed DB A with both docs.
@@ -422,9 +422,9 @@ func TestCacheImport_InvalidAtomic(t *testing.T) {
 	v0.Domain = "v0.example"
 	v0.EngineVersion = 0
 
-	v4 := validDoc
-	v4.Domain = "v4.example"
-	v4.EngineVersion = 4
+	v5 := validDoc
+	v5.Domain = "v5.example"
+	v5.EngineVersion = 5
 
 	badRegex := validDoc
 	badRegex.Domain = "bad-re.example"
@@ -437,7 +437,7 @@ func TestCacheImport_InvalidAtomic(t *testing.T) {
 		{"invalid json", []byte(`{not-json`)},
 		{"bad css after valid entry", mustPack(t, validDoc, badCSS)},
 		{"engine_version 0 after valid entry", mustPack(t, validDoc, v0)},
-		{"engine_version 4 after valid entry", mustPack(t, validDoc, v4)},
+		{"engine_version 5 after valid entry", mustPack(t, validDoc, v5)},
 		{"bad regex after valid entry", mustPack(t, validDoc, badRegex)},
 	}
 

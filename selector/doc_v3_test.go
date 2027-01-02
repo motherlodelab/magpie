@@ -68,15 +68,15 @@ func TestSynth_EngineVersion3(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if doc.EngineVersion != 3 {
-		t.Errorf("EngineVersion = %d, want 3", doc.EngineVersion)
+	if doc.EngineVersion != 4 {
+		t.Errorf("EngineVersion = %d, want 4", doc.EngineVersion)
 	}
 	if doc.Item != nil {
 		t.Errorf("a scalar schema synthesized an item block: %+v", doc.Item)
 	}
 	raw, _ := json.Marshal(doc) //nolint:errcheck // a struct of maps always marshals
-	asV2 := strings.Replace(string(raw), `"engine_version":3`, `"engine_version":2`, 1)
+	asV2 := strings.Replace(string(raw), `"engine_version":4`, `"engine_version":2`, 1)
 	if asV2 == string(raw) {
-		t.Error("could not find engine_version 3 on the wire")
+		t.Error("could not find engine_version 4 on the wire")
 	}
 }

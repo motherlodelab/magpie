@@ -43,6 +43,7 @@ func newCrawlCmd() *cobra.Command {
 	var corpus bool
 	var chunk bool
 	var chunkTokens, chunkOverlap int
+	var blockAssets, blockTrackers bool
 	var wasmPaths []string
 	var noWASM bool
 	cmd := &cobra.Command{
@@ -91,6 +92,7 @@ func newCrawlCmd() *cobra.Command {
 				Lang: lang, Corpus: corpus, SitemapOnly: sitemapOnly, AutoThrottle: autoThrottle,
 				Chunk: chunk, ChunkTokens: chunkTokens, ChunkOverlap: chunkOverlap,
 				Vertical: verticalName, Cookies: cookies, Headers: headers, AsProfile: asProfile, Session: sessionDomain, CDP: cdpURL, Render: render,
+				BlockAssets: blockAssets, BlockTrackers: blockTrackers,
 				Actions: actionLines, ActionsFile: actionsFile,
 				WASMTransforms: wasmPaths, NoWASM: noWASM,
 			})
@@ -124,6 +126,8 @@ func newCrawlCmd() *cobra.Command {
 	cmd.Flags().StringVar(&asProfile, "as", "", "use a saved credential profile (magpie profile save); explicit --cookies/--header win field-by-field")
 	cmd.Flags().StringVar(&sessionDomain, "session", "", "use a saved login session domain (see `magpie session ls`); host-scoped, explicit --cookies wins")
 	cmd.Flags().StringVar(&cdpURL, "cdp-url", "", "remote browser CDP endpoint (ws://, wss://, http(s)://); overrides MAGPIE_CDP_URL — never launches a local browser")
+	cmd.Flags().BoolVar(&blockAssets, "block-assets", false, "refuse image/font/media requests on the browser path (faster renders; browser rendering only)")
+	cmd.Flags().BoolVar(&blockTrackers, "block-trackers", false, "refuse known analytics/ad/session-replay tracker requests on the browser path (browser rendering only)")
 	cmd.Flags().StringSliceVar(&actionLines, "action", nil, "browser action line, repeatable: "+fetch.ActionVerbsHelp)
 	cmd.Flags().StringVar(&actionsFile, "actions", "", "action file: one action per line, # comments, rest-of-line args need no quoting")
 	cmd.Flags().StringVar(&status, "status", "", "print a run's status row + pending/inflight/done/errors counts instead of crawling")
@@ -178,6 +182,8 @@ type crawlCLIOptions struct {
 	Session        string
 	CDP            string
 	Render         string
+	BlockAssets    bool
+	BlockTrackers  bool
 	Actions        []string
 	ActionsFile    string
 	WASMTransforms []string
@@ -379,6 +385,7 @@ func validateCrawl(o crawlCLIOptions) (crawlInputs, error) {
 	// Pre-I/O, ONE validation site (scrape owns the switches): fingerprint,
 	// lang, vertical, actions, headers, CDP, render — exit 2, never a fetch.
 	if err := scrape.ValidateOptions(scrape.Options{Browser: o.Browser, Lang: o.Lang, Vertical: o.Vertical, Render: o.Render,
+		BlockAssets: o.BlockAssets, BlockTrackers: o.BlockTrackers,
 		Actions: actions, Headers: headers, CDP: o.CDP}); err != nil {
 		return in, err
 	}
@@ -440,7 +447,7 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 	var ex extract.Extractor
 	var propose selector.ProposeFunc
 	if !keyless {
-		ex, propose, err = wireExtractor(provider, key, model, sch, db, runID, cfg.MaxCost, cfg.OllamaHost)
+		ex, propose, err = wireExtractor(provider, key, model, sch, db, runID, cfg)
 		if err != nil {
 			return err
 		}
@@ -476,7 +483,8 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 		Resume: resuming, ResumeID: o.Resume, IgnoreRobots: o.IgnoreRobots,
 		Browser: o.Browser, Lang: o.Lang, Corpus: o.Corpus,
 		Chunk: o.Chunk, ChunkTokens: o.ChunkTokens, ChunkOverlap: o.ChunkOverlap,
-		Vertical: o.Vertical, Cookies: cookies, Session: o.Session, Headers: headers, CDP: o.CDP, Render: o.Render, Actions: actions,
+		Vertical: o.Vertical, Cookies: cookies, Session: o.Session, Headers: headers, CDP: o.CDP, Render: o.Render,
+		BlockAssets: o.BlockAssets, BlockTrackers: o.BlockTrackers, Actions: actions,
 		Provider: provider, Model: model, MaxCost: cfg.MaxCost,
 		DB: db, Extractor: ex, Propose: propose, OnRecord: onRecord,
 		WASMTransforms: resolveWASMTransforms(cfg.WASMTransforms, o.WASMTransforms, o.NoWASM),
@@ -517,8 +525,8 @@ func runCrawl(ctx context.Context, seedURL string, o crawlCLIOptions) error {
 // wireExtractor builds the per-run LLM extractor and the selector-proposal
 // step (synthesis) — one cohesive unit: both exist only in extracted mode,
 // and corpus mode passes nil/nil all the way to crawl.Run.
-func wireExtractor(provider, key, model string, sch *extract.Schema, db *store.DB, runID string, maxCost float64, ollamaHost string) (extract.Extractor, selector.ProposeFunc, error) {
-	ex, err := newExtractor(provider, key, model, sch, db, runID, ollamaHost)
+func wireExtractor(provider, key, model string, sch *extract.Schema, db *store.DB, runID string, cfg config.Config) (extract.Extractor, selector.ProposeFunc, error) {
+	ex, err := newExtractor(provider, key, model, sch, db, runID, cfg)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -538,11 +546,11 @@ func wireExtractor(provider, key, model string, sch *extract.Schema, db *store.D
 		if merr != nil {
 			return nil, merr
 		}
-		pex, err := newExtractor(provider, key, model, asch, db, runID, ollamaHost)
+		pex, err := newExtractor(provider, key, model, asch, db, runID, cfg)
 		if err != nil {
 			return nil, err
 		}
-		if cerr := scrape.CheckCostCeiling(db, runID, provider, model, trimmed, maxCost); cerr != nil {
+		if cerr := scrape.CheckCostCeiling(db, runID, provider, model, trimmed, cfg.MaxCost); cerr != nil {
 			return nil, cerr
 		}
 		res, xerr := pex.Extract(pctx, extract.ExtractInput{

@@ -7,7 +7,9 @@ import (
 	"io"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/scrape"
@@ -18,7 +20,7 @@ import (
 )
 
 func newCacheCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "cache", Short: "Inspect and manage cached selectors"}
+	cmd := &cobra.Command{Use: "cache", Short: "Inspect, prune, and manage cache & selectors"}
 	inspect := &cobra.Command{Use: "inspect", Short: "Show cached selectors + null rates", RunE: runCacheInspect}
 	inspect.Flags().String("domain", "", "filter by domain")
 	inspect.Flags().String("schema-hash", "", "filter by schema hash")
@@ -62,7 +64,24 @@ func newCacheCmd() *cobra.Command {
 	importCmd.Flags().StringVar(&onConflict, "on-conflict", store.ConflictSkip, "conflict policy: skip|overwrite")
 	importCmd.Flags().BoolVar(&dryRun, "dry-run", false, "validate pack and report counts without writing")
 
-	cmd.AddCommand(inspect, clear, heal, exportCmd, importCmd)
+	var pruneKeep int
+	var pruneOlderThan string
+	var pruneVacuum, pruneDryRun, pruneJSON bool
+	pruneCmd := &cobra.Command{
+		Use:   "prune",
+		Short: "Prune old snapshots and compact cache.db",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runCachePrune(cmd, pruneKeep, pruneOlderThan, pruneVacuum, pruneDryRun, pruneJSON)
+		},
+	}
+	pruneCmd.Flags().IntVar(&pruneKeep, "keep-snapshots", 0, "keep at least N newest snapshots per URL")
+	pruneCmd.Flags().StringVar(&pruneOlderThan, "older-than", "", "prune snapshots older than duration (e.g. 90d, 24h)")
+	pruneCmd.Flags().BoolVar(&pruneVacuum, "vacuum", false, "reclaim disk space via WAL checkpoint and VACUUM")
+	pruneCmd.Flags().BoolVar(&pruneDryRun, "dry-run", false, "report what would be pruned without modifying cache.db")
+	pruneCmd.Flags().BoolVar(&pruneJSON, "json", false, "output result as JSON")
+
+	cmd.AddCommand(inspect, clear, heal, exportCmd, importCmd, pruneCmd)
 	return cmd
 }
 
@@ -231,7 +250,7 @@ func runCacheHeal(cmd *cobra.Command, _ []string) error {
 	// (preserving the provider-specific hint and exit code 7).
 	var ex extract.Extractor
 	if authErr == nil {
-		ex, err = newExtractor(provider, key, model, sch, db, runID, cfg.OllamaHost)
+		ex, err = newExtractor(provider, key, model, sch, db, runID, cfg)
 		if err != nil {
 			return err
 		}
@@ -384,4 +403,85 @@ func readPackInput(cmd *cobra.Command, src string) ([]byte, error) {
 		return nil, fmt.Errorf("cache import: read %s: %w", src, err)
 	}
 	return data, nil
+}
+
+func parsePruneDuration(raw string) (time.Duration, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, nil
+	}
+	if strings.HasSuffix(s, "d") && len(s) > 1 {
+		days, err := strconv.Atoi(s[:len(s)-1])
+		if err != nil || days <= 0 || days > 36500 {
+			return 0, fail(2, "cache prune: invalid --older-than %q (use e.g. 90d, 24h)", raw)
+		}
+		return time.Duration(days) * 24 * time.Hour, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 {
+		return 0, fail(2, "cache prune: invalid --older-than %q (use e.g. 90d, 24h)", raw)
+	}
+	return d, nil
+}
+
+func runCachePrune(cmd *cobra.Command, keepSnapshots int, olderThanRaw string, vacuum, dryRun, jsonOut bool) error {
+	if keepSnapshots < 0 {
+		return fail(2, "cache prune: --keep-snapshots must not be negative")
+	}
+	olderThan, err := parsePruneDuration(olderThanRaw)
+	if err != nil {
+		return err
+	}
+	if keepSnapshots == 0 && olderThan == 0 && !vacuum {
+		return fail(2, "cache prune: specify at least one of --keep-snapshots, --older-than, or --vacuum")
+	}
+
+	_, db, err := openConfigDB()
+	if err != nil {
+		return err
+	}
+	defer closeDB(db)
+
+	res, err := db.Prune(cmd.Context(), store.PruneConfig{
+		KeepSnapshots: keepSnapshots,
+		OlderThan:     olderThan,
+		Vacuum:        vacuum,
+		DryRun:        dryRun,
+	})
+	if err != nil {
+		return err
+	}
+
+	if jsonOut {
+		raw, err := json.MarshalIndent(res, "", "  ")
+		if err != nil {
+			return fmt.Errorf("cache prune: marshal json: %w", err)
+		}
+		if _, err := cmd.OutOrStdout().Write(append(raw, '\n')); err != nil {
+			return fmt.Errorf("cache prune: write output: %w", err)
+		}
+		return nil
+	}
+
+	prefix := "cache prune"
+	if res.DryRun {
+		prefix = "cache prune (dry-run)"
+	}
+	if _, err := fmt.Fprintf(
+		cmd.OutOrStdout(),
+		"%s: snapshots_deleted=%d pinned=%d protected_latest=%d archive_docs=%d embeddings=%d run_snapshots=%d vacuumed=%t size=%s->%s\n",
+		prefix,
+		res.SnapshotsDeleted,
+		res.SnapshotsPinned,
+		res.SnapshotsProtectedLatest,
+		res.ArchiveDocsDeleted,
+		res.EmbeddingsDeleted,
+		res.RunSnapshotsDeleted,
+		res.Vacuumed,
+		fmtDoctorBytes(res.BytesBefore),
+		fmtDoctorBytes(res.BytesAfter),
+	); err != nil {
+		return fmt.Errorf("cache prune: write output: %w", err)
+	}
+	return nil
 }

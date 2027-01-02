@@ -57,8 +57,8 @@ func TestRelocate_RenamesIDKeepsStructure(t *testing.T) {
 	if !ok {
 		t.Fatal("no fingerprint for price after synth")
 	}
-	if base.EngineVersion != 3 {
-		t.Errorf("EngineVersion = %d, want 3", base.EngineVersion)
+	if base.EngineVersion != 4 {
+		t.Errorf("EngineVersion = %d, want 4", base.EngineVersion)
 	}
 
 	sel, newFP, ok := selector.Relocate(aabbSamples(t), "price", base.Fields["price"], fp, sch)
@@ -139,8 +139,8 @@ func TestRelocate_Declines_Ambiguous(t *testing.T) {
 func TestFingerprint_SynthesizeWritesParity(t *testing.T) {
 	var calls int
 	doc := synthADoc(t, &calls)
-	if doc.EngineVersion != 3 {
-		t.Errorf("EngineVersion = %d, want 3", doc.EngineVersion)
+	if doc.EngineVersion != 4 {
+		t.Errorf("EngineVersion = %d, want 4", doc.EngineVersion)
 	}
 	if len(doc.Fingerprints) == 0 {
 		t.Fatal("no fingerprints written")

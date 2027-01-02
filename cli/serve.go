@@ -202,12 +202,13 @@ func runServe(ctx context.Context, o serveOptions) error {
 		ScrapeDeps: scrape.Deps{
 			DB: db,
 			ExtractorFor: func(p, key, m string, sch *extract.Schema, runID string) (extract.Extractor, error) {
-				return newExtractor(p, key, m, sch, db, runID, cfg.OllamaHost)
+				return newExtractor(p, key, m, sch, db, runID, cfg)
 			},
 			APIKeyFor: cfg.APIKey,
 		},
 		DefaultProvider: provider, DefaultModel: model, MaxCost: cfg.MaxCost, Jobs: reg,
 		EmbedProvider: embedProvider,
+		OCRCmd:        cfg.OCRCmd, PDFRasterCmd: cfg.PDFRasterCmd,
 	})
 
 	if transport == "http" {
@@ -218,12 +219,13 @@ func runServe(ctx context.Context, o serveOptions) error {
 				ScrapeDeps: scrape.Deps{
 					DB: db,
 					ExtractorFor: func(p, key, m string, sch *extract.Schema, runID string) (extract.Extractor, error) {
-						return newExtractor(p, key, m, sch, db, runID, cfg.OllamaHost)
+						return newExtractor(p, key, m, sch, db, runID, cfg)
 					},
 					APIKeyFor: cfg.APIKey,
 				},
 				DefaultProvider: provider, DefaultModel: model, MaxCost: cfg.MaxCost,
 				Compat: o.Compat, Version: Version, SchemaDir: config.SchemaDir(),
+				OCRCmd: cfg.OCRCmd, PDFRasterCmd: cfg.PDFRasterCmd,
 				ResolveProfile: resolveProfile,
 			})
 		}

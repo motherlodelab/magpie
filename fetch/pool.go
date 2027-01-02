@@ -48,9 +48,10 @@ const DefaultPoolSize = 2
 var ErrPoolClosed = errors.New("fetch: browser pool is closed")
 
 type pooledBrowser struct {
-	b    *rod.Browser
-	l    *launcher.Launcher // nil with CDP: nothing to kill or clean up
-	busy int                // sessions currently borrowed against it
+	b     *rod.Browser
+	l     *launcher.Launcher // nil with CDP: nothing to kill or clean up
+	creds *proxyCreds        // optional HTTP/HTTPS proxy credentials for CDP auth
+	busy  int                // sessions currently borrowed against it
 }
 
 func (o PoolOptions) size() int {
@@ -94,11 +95,11 @@ func (p *Pool) acquire() (*pooledBrowser, error) {
 		best.busy++
 		return best, nil
 	}
-	b, l, err := startBrowser(p.cfg.CDP, p.cfg.Proxy, nil)
+	b, l, creds, err := startBrowser(p.cfg.CDP, p.cfg.Proxy, nil)
 	if err != nil {
 		return nil, err
 	}
-	pb := &pooledBrowser{b: b, l: l, busy: 1}
+	pb := &pooledBrowser{b: b, l: l, creds: creds, busy: 1}
 	p.live = append(p.live, pb)
 	return pb, nil
 }

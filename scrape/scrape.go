@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/motherlodelab/magpie/clean"
-	"github.com/motherlodelab/magpie/crawl"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/plugin/wasm"
@@ -236,7 +235,11 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 		Scope: o.Scope, StatusCode: page.StatusCode,
 		ContentType: page.Headers.Get("Content-Type"),
 	})
-	if err != nil || cleaned.Quality != clean.IssueNone {
+	if err == nil {
+		err = maybeApplyPDFOCR(ctx, &cleaned, page.HTML, page.StatusCode, o)
+	}
+	visionScannedPDF := o.Vision && cleaned.DocKind == "pdf" && cleaned.Quality == clean.IssueEmpty
+	if err != nil || (cleaned.Quality != clean.IssueNone && !visionScannedPDF) {
 		if dispatch != nil {
 			return finishResult(runVertical(ctx, vfetch, rawURL, *dispatch, vbase))
 		}
@@ -271,7 +274,7 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 			return Result{}, err
 		}
 	}
-	base := Result{RunID: runID, URL: page.URL, FinalURL: cleaned.FinalURL, Title: cleaned.Title,
+	base := Result{RunID: runID, URL: page.URL, FinalURL: cleaned.FinalURL, StatusCode: page.StatusCode, ContentType: page.Headers.Get("Content-Type"), Title: cleaned.Title,
 		Markdown: cleaned.Markdown, StructuredData: cleaned.StructuredData, XHR: xhr,
 		SuggestedEndpoints: suggested, Cleaned: cleaned}
 	if herr := renderPageFormat(ctx, d, runID, page.HTML, cleaned, o, &base); herr != nil {
@@ -316,6 +319,9 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 	if err != nil {
 		return base, err
 	}
+	if o.Vision {
+		return finishResult(runVisionExtract(ctx, d, runID, rawURL, page, cleaned, ex, o, base))
+	}
 
 	// List schema (D10): extract EVERY snapshot and concatenate; a scalar
 	// schema extracts only the final page. Snapshots are the pagination
@@ -333,7 +339,11 @@ func run(ctx context.Context, d Deps, rawURL string, o Options, explicit *vertic
 	if o.UseCache {
 		finalDomain := domainOfURL(cleaned.FinalURL)
 		if doc, found, gerr := d.DB.GetSelectors(finalDomain, selector.SchemaHash(o.Schema)); gerr == nil && found {
-			if isList {
+			if isMultiOrNestedList(o.Schema) {
+				if r, handled, err := applyCachedWithFallback(ctx, d, runID, ex, o, page.HTML, snapshots, cleaned, finalDomain, doc, base); handled {
+					return finishResult(r, err)
+				}
+			} else if isList {
 				records, nulls := selectorApplyList(doc, o.Schema, snapshots, cleaned.StructuredData)
 				if len(nulls) == 0 {
 					recordScrapeCacheHit(d.DB, runID, cleaned.FinalURL, finalDomain)
@@ -467,26 +477,4 @@ func selectorApply(docJSON string, sch *extract.Schema, html []byte, sidecar jso
 		return nil, []string{"*"}
 	}
 	return selector.NewApplier(doc, sch).Apply(string(html), sidecar)
-}
-
-// CheckCostCeiling reuses crawl.ErrCostCeiling — no second sentinel.
-// Exported so the CLI (crawl/extract/heal) and the desktop app share this
-// one guard and the fail-closed semantics can't drift between surfaces.
-// The message carries no package prefix — callers add context when wrapping.
-func CheckCostCeiling(db *store.DB, runID, provider, model, promptText string, maxCost float64) error {
-	if maxCost <= 0 {
-		return nil
-	}
-	if extract.IsFlatRateProvider(provider) {
-		return nil
-	}
-	running, err := db.RunCost(runID)
-	if err != nil {
-		return err
-	}
-	proj := extract.ProjectedCostWithFallback(model, promptText)
-	if running+proj > maxCost {
-		return fmt.Errorf("running %.6f + projected %.6f > max %.6f: %w", running, proj, maxCost, crawl.ErrCostCeiling)
-	}
-	return nil
 }

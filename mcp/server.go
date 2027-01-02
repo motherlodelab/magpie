@@ -10,9 +10,18 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 
+	"github.com/motherlodelab/magpie/config"
 	"github.com/motherlodelab/magpie/embed"
+	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/jobs"
+	"github.com/motherlodelab/magpie/recipe"
 	"github.com/motherlodelab/magpie/scrape"
 	"github.com/motherlodelab/magpie/store"
 	"github.com/motherlodelab/magpie/vertical"
@@ -35,6 +44,16 @@ type Deps struct {
 	// EmbedProvider optionally supplies the embedding client for
 	// archive_search hybrid/semantic modes; when nil, resolved from config.
 	EmbedProvider embed.Provider
+	// SchemaDir optionally overrides config.SchemaDir() for schema_name
+	// resolution and the magpie://schemas resource.
+	SchemaDir string
+	// RecipeDir optionally overrides config.PipelinesDir() for the
+	// magpie://recipes resource.
+	RecipeDir string
+	// OCRCmd and PDFRasterCmd forward configured external PDF OCR / raster
+	// commands into scrape.Options.
+	OCRCmd       string
+	PDFRasterCmd string
 }
 
 // NewServer registers the sixteen tools on a fresh server. Every tool goes
@@ -47,7 +66,7 @@ func NewServer(d Deps) *sdk.Server {
 	sdk.AddTool(server, widenedTool[CrawlIn]("crawl_site", "Crawl a site (synchronous by default; async:true starts it in the background and returns at once), or poll a previous run by run_id"), handleCrawl(d))
 	sdk.AddTool(server, widenedTool[ExtractIn]("extract_structured", "Extract structured data from HTML or markdown (no fetch)"), handleExtract(d))
 	sdk.AddTool(server, widenedTool[SelectorsIn]("get_cached_selectors", "List cached selectors for a domain"), handleSelectors(d))
-	sdk.AddTool(server, widenedTool[BatchIn]("batch", "Scrape up to 100 URLs with bounded concurrency (markdown only, zero LLM)"), handleBatch(d))
+	sdk.AddTool(server, widenedTool[BatchIn]("batch", "Scrape up to 100 URLs with bounded concurrency (markdown, or structured extraction with schema/vertical)"), handleBatch(d))
 	sdk.AddTool(server, widenedTool[MapIn]("map", "List sitemap-derived URLs for a site"), handleMap(d))
 	sdk.AddTool(server, widenedTool[SummarizeIn]("summarize", "Summarize one URL in at most N sentences"), handleSummarize(d))
 	sdk.AddTool(server, widenedTool[DiffIn]("diff", "Word-level diff of a URL against a previous markdown snapshot"), handleDiff(d))
@@ -66,7 +85,118 @@ func NewServer(d Deps) *sdk.Server {
 		Description: "Agent-readable Markdown catalog of all built-in zero-LLM vertical extractors, URL patterns, and schema fields.",
 		MIMEType:    "text/markdown",
 	}, handleVerticalsCatalog)
+	server.AddResource(&sdk.Resource{
+		URI:         "magpie://schemas",
+		Name:        "schemas-library",
+		Title:       "Magpie Saved Schemas Library",
+		Description: "JSON catalog of saved extraction schemas in the shared schema library.",
+		MIMEType:    "application/json",
+	}, handleSchemasResource(d))
+	server.AddResource(&sdk.Resource{
+		URI:         "magpie://recipes",
+		Name:        "recipes-library",
+		Title:       "Magpie Saved Recipes Library",
+		Description: "JSON catalog of saved YAML recipes in the local recipes/pipelines directory.",
+		MIMEType:    "application/json",
+	}, handleRecipesResource(d))
 	return server
+}
+
+func resolveSchemaDir(d Deps) string {
+	if d.SchemaDir != "" {
+		return d.SchemaDir
+	}
+	return config.SchemaDir()
+}
+
+func resolveRecipeDir(d Deps) string {
+	if d.RecipeDir != "" {
+		return d.RecipeDir
+	}
+	return config.PipelinesDir()
+}
+
+func handleSchemasResource(d Deps) sdk.ResourceHandler {
+	return func(_ context.Context, req *sdk.ReadResourceRequest) (*sdk.ReadResourceResult, error) {
+		uri := "magpie://schemas"
+		if req != nil && req.Params != nil && req.Params.URI != "" {
+			uri = req.Params.URI
+		}
+		entries, err := extract.ListSchemas(resolveSchemaDir(d))
+		if err != nil {
+			return nil, err
+		}
+		raw, err := json.Marshal(map[string]any{"schemas": entries})
+		if err != nil {
+			return nil, err
+		}
+		return &sdk.ReadResourceResult{
+			Contents: []*sdk.ResourceContents{{
+				URI:      uri,
+				MIMEType: "application/json",
+				Text:     string(raw),
+			}},
+		}, nil
+	}
+}
+
+type recipeResourceEntry struct {
+	Name      string `json:"name"`
+	Kind      string `json:"kind,omitempty"`
+	Path      string `json:"path"`
+	SizeBytes int64  `json:"size_bytes"`
+}
+
+func handleRecipesResource(d Deps) sdk.ResourceHandler {
+	return func(_ context.Context, req *sdk.ReadResourceRequest) (*sdk.ReadResourceResult, error) {
+		uri := "magpie://recipes"
+		if req != nil && req.Params != nil && req.Params.URI != "" {
+			uri = req.Params.URI
+		}
+		dir := resolveRecipeDir(d)
+		entries := []recipeResourceEntry{}
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			if err := filepath.WalkDir(dir, func(path string, de fs.DirEntry, werr error) error {
+				if werr != nil || de.IsDir() {
+					return nil
+				}
+				lower := strings.ToLower(de.Name())
+				if !strings.HasSuffix(lower, ".yaml") && !strings.HasSuffix(lower, ".yml") {
+					return nil
+				}
+				fi, ferr := de.Info()
+				if ferr != nil {
+					return nil
+				}
+				ent := recipeResourceEntry{
+					Name:      strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(de.Name(), ".magpie.yaml"), ".yaml"), ".yml"),
+					Path:      path,
+					SizeBytes: fi.Size(),
+				}
+				if data, rerr := os.ReadFile(path); rerr == nil {
+					if rec, perr := recipe.Parse(data); perr == nil {
+						ent.Kind = string(rec.Kind)
+					}
+				}
+				entries = append(entries, ent)
+				return nil
+			}); err != nil {
+				return nil, err
+			}
+		}
+		sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
+		raw, err := json.Marshal(map[string]any{"recipes": entries})
+		if err != nil {
+			return nil, err
+		}
+		return &sdk.ReadResourceResult{
+			Contents: []*sdk.ResourceContents{{
+				URI:      uri,
+				MIMEType: "application/json",
+				Text:     string(raw),
+			}},
+		}, nil
+	}
 }
 
 func handleVerticalsCatalog(_ context.Context, req *sdk.ReadResourceRequest) (*sdk.ReadResourceResult, error) {

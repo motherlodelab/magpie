@@ -53,6 +53,9 @@ func NewGoogleUltra(baseURL, model string, sch *Schema, tokens *GoogleUltraToken
 func (g *GoogleUltraAdapter) Name() string { return googleUltraProviderID }
 
 func (g *GoogleUltraAdapter) Extract(ctx context.Context, in ExtractInput) (ExtractResult, error) {
+	if len(in.Images) > 0 {
+		return ExtractResult{}, fmt.Errorf("extract: provider %s: %w", g.Name(), ErrVisionUnsupported)
+	}
 	if in.Schema == nil {
 		in.Schema = g.schema
 	}

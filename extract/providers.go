@@ -3,7 +3,9 @@ package extract
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
+	"os"
 	"strings"
 )
 
@@ -29,6 +31,20 @@ const DefaultOllamaBaseURL = "http://127.0.0.1:11434/v1"
 // ErrInvalidOllamaHost marks a malformed or path-carrying Ollama host URL.
 var ErrInvalidOllamaHost = errors.New("extract: invalid ollama host")
 
+// redactURL strips userinfo credentials before echoing a URL in an error.
+func redactURL(raw string) string {
+	if u, err := url.Parse(raw); err == nil {
+		return u.Redacted()
+	}
+	if i := strings.Index(raw, "://"); i >= 0 {
+		rest := raw[i+3:]
+		if at := strings.Index(rest, "@"); at >= 0 {
+			return raw[:i+3] + "REDACTED@" + rest[at+1:]
+		}
+	}
+	return raw
+}
+
 // NormalizeOllamaHost validates an Ollama host URL and normalises it to end
 // in /v1. Empty input returns "", nil. Allowed paths are "", "/", "/v1",
 // and "/v1/"; any other path is rejected with an error naming the path.
@@ -39,7 +55,7 @@ func NormalizeOllamaHost(raw string) (string, error) {
 	}
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return "", fmt.Errorf("%w %q: must be an http:// or https:// URL with a host", ErrInvalidOllamaHost, raw)
+		return "", fmt.Errorf("%w %q: must be an http:// or https:// URL with a host", ErrInvalidOllamaHost, redactURL(raw))
 	}
 	if u.User != nil {
 		return "", fmt.Errorf("%w: must not include userinfo credentials", ErrInvalidOllamaHost)
@@ -81,6 +97,12 @@ var providers = []Provider{
 	// adjacent to it and named so nobody lands on a plan-bound key by accident.
 	{Name: "zai-coding", NeedsKey: true},
 	{Name: "kimi", NeedsKey: true},
+	{Name: "custom", NeedsKey: false},
+	{Name: "groq", NeedsKey: true},
+	{Name: "mistral", NeedsKey: true},
+	{Name: "azure-openai", NeedsKey: true},
+	{Name: "bedrock", NeedsKey: false},
+	{Name: "vertex", NeedsKey: false},
 }
 
 // UsageMap shapes one TokenUsage for the JSON envelopes the CLI and MCP
@@ -160,6 +182,20 @@ type BuildOptions struct {
 	UltraClient GoogleUltraClient
 	UserAgent   string
 	OllamaHost  string
+
+	// Enterprise & custom OpenAI-compatible provider settings.
+	CustomBaseURL   string
+	AzureEndpoint   string
+	AzureDeployment string
+	AzureAPIVersion string
+	BedrockRegion   string
+	VertexProject   string
+	VertexLocation  string
+
+	// Hermetic test seams (never populated from user config).
+	EndpointOverride string
+	TokenURL         string
+	HTTPClient       *http.Client
 }
 
 // BuildExtractor constructs the provider adapter for provider (case-
@@ -279,6 +315,88 @@ func BuildExtractorWith(opts BuildOptions) (Extractor, error) {
 		a := NewCodexExec(model, sch, log)
 		if err := a.Preflight(); err != nil {
 			return nil, err
+		}
+		return a, nil
+	case "custom":
+		base := strings.TrimSpace(opts.CustomBaseURL)
+		if base == "" {
+			base = strings.TrimSpace(os.Getenv("MAGPIE_CUSTOM_BASE_URL"))
+		}
+		if base == "" {
+			return nil, errors.New("extract: custom provider requires custom_base_url (set via `magpie config set custom_base_url <url>` or MAGPIE_CUSTOM_BASE_URL)")
+		}
+		u, err := url.Parse(base)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return nil, fmt.Errorf("extract: invalid custom_base_url %q: must be an http:// or https:// URL with a host", redactURL(base))
+		}
+		if u.User != nil {
+			return nil, errors.New("extract: custom_base_url must not include userinfo credentials")
+		}
+		a := NewOpenAI("", apiKey, model, sch)
+		// Set after NewOpenAI so MAGPIE_BASE_URL never clobbers custom_base_url.
+		a.BaseURL = strings.TrimRight(base, "/")
+		a.Provider, a.Log, a.HTTPClient = provider, log, opts.HTTPClient
+		return a, nil
+	case "groq":
+		a := NewOpenAI("https://api.groq.com/openai/v1", apiKey, model, sch)
+		a.Provider, a.Log, a.HTTPClient = provider, log, opts.HTTPClient
+		return a, nil
+	case "mistral":
+		a := NewOpenAI("https://api.mistral.ai/v1", apiKey, model, sch)
+		a.Provider, a.Log, a.HTTPClient = provider, log, opts.HTTPClient
+		return a, nil
+	case "azure-openai":
+		targetURL := strings.TrimSpace(opts.EndpointOverride)
+		if targetURL == "" {
+			ep := strings.TrimSpace(opts.AzureEndpoint)
+			if ep == "" {
+				ep = strings.TrimSpace(os.Getenv("MAGPIE_AZURE_ENDPOINT"))
+			}
+			dep := strings.TrimSpace(opts.AzureDeployment)
+			if dep == "" {
+				dep = strings.TrimSpace(os.Getenv("MAGPIE_AZURE_DEPLOYMENT"))
+			}
+			ver := strings.TrimSpace(opts.AzureAPIVersion)
+			if ver == "" {
+				ver = strings.TrimSpace(os.Getenv("MAGPIE_AZURE_API_VERSION"))
+			}
+			if ver == "" {
+				ver = "2024-10-21"
+			}
+			if ep == "" || dep == "" {
+				return nil, errors.New("extract: azure-openai requires azure_endpoint and azure_deployment (set in config.yaml or MAGPIE_AZURE_ENDPOINT / MAGPIE_AZURE_DEPLOYMENT)")
+			}
+			u, err := url.Parse(ep)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				return nil, fmt.Errorf("extract: invalid azure_endpoint %q: must be an http:// or https:// URL with a host", redactURL(ep))
+			}
+			if u.User != nil {
+				return nil, errors.New("extract: azure_endpoint must not include userinfo credentials")
+			}
+			targetURL = fmt.Sprintf("%s/openai/deployments/%s/chat/completions?api-version=%s",
+				strings.TrimRight(ep, "/"), url.PathEscape(dep), url.QueryEscape(ver))
+		}
+		a := NewOpenAI("", apiKey, model, sch)
+		a.Provider = provider
+		a.Log = log
+		a.AuthHeader = "api-key"
+		a.EndpointURL = targetURL
+		a.HTTPClient = opts.HTTPClient
+		return a, nil
+	case "bedrock":
+		a := NewBedrock(opts.BedrockRegion, model, sch)
+		a.Log = log
+		a.EndpointOverride = opts.EndpointOverride
+		a.HTTPClient = opts.HTTPClient
+		return a, nil
+	case "vertex":
+		tokens := newVertexTokenSource(apiKey, opts.TokenURL, opts.HTTPClient)
+		a := NewVertex(opts.VertexProject, opts.VertexLocation, model, sch, tokens)
+		a.Log = log
+		a.EndpointOverride = opts.EndpointOverride
+		a.HTTPClient = opts.HTTPClient
+		if a.EndpointOverride == "" && a.Project == "" {
+			return nil, errors.New("extract: vertex requires vertex_project (set in config.yaml or GOOGLE_CLOUD_PROJECT)")
 		}
 		return a, nil
 	default:

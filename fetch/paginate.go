@@ -2,16 +2,20 @@ package fetch
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/proto"
+	"golang.org/x/net/html"
 )
 
-// Pagination verbs (LIST.10, D9): one browser fetch yields several page
-// snapshots that the selector engine turns into deduplicated items.
-// paginate follows a "next" control; scroll-until-stable drains an
+// Pagination verbs (LIST.10, D9, H10-D-D): one browser fetch yields several
+// page snapshots that the selector engine turns into deduplicated items.
+// paginate follows a "next" control (supporting both full-page navigations
+// and in-place AJAX DOM mutations); scroll-until-stable drains an
 // infinite-scroll list. Both settle on network quiet after each step
 // (wait-idle, F-12) and leave the FINAL page in FetchResponse.HTML so
 // non-paginated output is byte-identical.
@@ -25,20 +29,82 @@ type PageSnapshot struct {
 	HTML []byte
 }
 
-const defaultPaginateMax = 10
+const (
+	defaultPaginateMax = 10
+	paginatePollStep   = 100 * time.Millisecond
+)
 
-// paginate snapshots the page, then follows next-sel until it is absent
-// or max snapshots were taken. Snapshots always include the page the loop
-// started on.
+// domTextHash computes a SHA-256 hash of normalized visible body text
+// (ignoring script, style, noscript, and head subtrees). Pure function
+// used by paginate to detect in-place AJAX SPA mutations and wrap-around loops.
+func domTextHash(rawHTML string) [32]byte {
+	root, err := html.Parse(strings.NewReader(rawHTML))
+	if err != nil {
+		return sha256.Sum256([]byte(strings.Join(strings.Fields(rawHTML), " ")))
+	}
+	h := sha256.New()
+	first := true
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode {
+			switch strings.ToLower(n.Data) {
+			case "script", "style", "noscript", "head":
+				return
+			}
+		}
+		if n.Type == html.TextNode {
+			for _, tok := range strings.Fields(n.Data) {
+				if !first {
+					_, _ = h.Write([]byte{' '})
+				}
+				_, _ = h.Write([]byte(tok))
+				first = false
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(root)
+	var sum [32]byte
+	h.Sum(sum[:0])
+	return sum
+}
+
+// isDisabled reports whether el carries a disabled attribute or
+// aria-disabled="true".
+func isDisabled(el *rod.Element) bool {
+	if v, err := el.Attribute("disabled"); err == nil && v != nil {
+		return true
+	}
+	if v, err := el.Attribute("aria-disabled"); err == nil && v != nil && strings.EqualFold(strings.TrimSpace(*v), "true") {
+		return true
+	}
+	return false
+}
+
+// paginate snapshots the page, then follows next-sel until max snapshots were
+// taken, next-sel is absent or disabled/aria-disabled="true", neither URL nor
+// domTextHash changes within DefaultIdleWait, or domTextHash was already seen
+// (wrap-around loop guard). Snapshots always include the starting page.
 func paginate(ctx context.Context, page *rod.Page, idle *netIdle, a Action, out *[]PageSnapshot) error {
 	max := a.Ms
 	if max <= 0 {
 		max = defaultPaginateMax
 	}
+	seen := map[[32]byte]bool{}
 	for {
-		if err := snapshot(page, out); err != nil {
-			return err
+		curHTML, err := page.HTML()
+		if err != nil {
+			return fmt.Errorf("fetch: snapshot html: %w", err)
 		}
+		curURL := mustURL(page)
+		curHash := domTextHash(curHTML)
+		if seen[curHash] {
+			return nil
+		}
+		seen[curHash] = true
+		*out = append(*out, PageSnapshot{URL: curURL, HTML: []byte(curHTML)})
 		if len(*out) >= max {
 			return nil
 		}
@@ -49,11 +115,37 @@ func paginate(ctx context.Context, page *rod.Page, idle *netIdle, a Action, out 
 		if len(next) == 0 {
 			return nil
 		}
-		if err := next.First().Click(proto.InputMouseButtonLeft, 1); err != nil {
+		btn := next.First()
+		if isDisabled(btn) {
+			return nil
+		}
+		if err := btn.Click(proto.InputMouseButtonLeft, 1); err != nil {
 			return err
 		}
 		if err := stepSettle(ctx, idle); err != nil {
 			return err
+		}
+		// Poll every 100ms up to DefaultIdleWait until URL or domTextHash changes.
+		changed := false
+		deadline := time.Now().Add(time.Duration(DefaultIdleWait) * time.Millisecond)
+		for {
+			nextHTML, err := page.HTML()
+			if err != nil {
+				return fmt.Errorf("fetch: paginate html: %w", err)
+			}
+			if mustURL(page) != curURL || domTextHash(nextHTML) != curHash {
+				changed = true
+				break
+			}
+			if time.Now().After(deadline) {
+				break
+			}
+			if err := sleepCtx(ctx, paginatePollStep); err != nil {
+				return err
+			}
+		}
+		if !changed {
+			return nil
 		}
 	}
 }
@@ -114,16 +206,6 @@ func measure(page *rod.Page) (string, int, error) {
 		return "", 0, err
 	}
 	return html, len(els), nil
-}
-
-// snapshot captures the current page (URL + HTML).
-func snapshot(page *rod.Page, out *[]PageSnapshot) error {
-	html, err := page.HTML()
-	if err != nil {
-		return fmt.Errorf("fetch: snapshot html: %w", err)
-	}
-	*out = append(*out, PageSnapshot{URL: mustURL(page), HTML: []byte(html)})
-	return nil
 }
 
 // mustURL is the page's current URL, or "" when it cannot be read.

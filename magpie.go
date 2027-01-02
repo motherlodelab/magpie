@@ -129,15 +129,22 @@ func (c *Client) extractorFor(provider, key, model string, sch *extract.Schema, 
 		oauthStore = config.KeyringOAuthStore{}
 	}
 	return extract.BuildExtractorWith(extract.BuildOptions{
-		Provider:   provider,
-		APIKey:     key,
-		Model:      model,
-		SessionID:  runID,
-		Schema:     sch,
-		Log:        logFn,
-		OAuthStore: oauthStore,
-		UserAgent:  extract.MagpieUA,
-		OllamaHost: ollamaHost,
+		Provider:        provider,
+		APIKey:          key,
+		Model:           model,
+		SessionID:       runID,
+		Schema:          sch,
+		Log:             logFn,
+		OAuthStore:      oauthStore,
+		UserAgent:       extract.MagpieUA,
+		OllamaHost:      ollamaHost,
+		CustomBaseURL:   c.cfg.CustomBaseURL,
+		AzureEndpoint:   c.cfg.AzureEndpoint,
+		AzureDeployment: c.cfg.AzureDeployment,
+		AzureAPIVersion: c.cfg.AzureAPIVersion,
+		BedrockRegion:   c.cfg.BedrockRegion,
+		VertexProject:   c.cfg.VertexProject,
+		VertexLocation:  c.cfg.VertexLocation,
 	})
 }
 

@@ -621,7 +621,7 @@ func TestDoctor_CacheDBWarn(t *testing.T) {
 	if cWarn.Status != "warn" {
 		t.Errorf("above threshold status = %q, want warn (check=%+v)", cWarn.Status, cWarn)
 	}
-	if !strings.Contains(cWarn.Detail, "266.0 MiB") || !strings.Contains(cWarn.Fix, "A28-T06") {
-		t.Errorf("warn check = %+v, want size and A28-T06 mention", cWarn)
+	if !strings.Contains(cWarn.Detail, "266.0 MiB") || !strings.Contains(cWarn.Fix, "magpie cache prune --older-than 90d --vacuum") {
+		t.Errorf("warn check = %+v, want size and magpie cache prune recommendation", cWarn)
 	}
 }

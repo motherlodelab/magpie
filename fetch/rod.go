@@ -41,9 +41,19 @@ type RodFetcher struct {
 	// pool is non-nil for a pooled session: browser is an incognito
 	// context on slot's warm browser, and Close returns the slot instead
 	// of shutting anything down — unless ownPool is set (a per-run pool).
-	pool    *Pool
-	ownPool *Pool
-	slot    *pooledBrowser
+	pool       *Pool
+	ownPool    *Pool
+	slot       *pooledBrowser
+	proxyCreds *proxyCreds // HTTP/HTTPS proxy credentials for CDP Fetch.authRequired; never passed on CLI
+}
+
+// proxyCreds holds authenticated HTTP/HTTPS proxy credentials in memory so
+// CDP Fetch.authRequired can answer 407 challenges without placing secrets
+// on Chromium's --proxy-server flag or leaking them into errors.
+type proxyCreds struct {
+	User         string
+	Pass         string
+	RedactedHost string
 }
 
 // lookPath finds an installed Chrome/Edge (a test seam over rod's list).
@@ -136,7 +146,7 @@ func (r *RodFetcher) Close() error {
 		return r.closePooled()
 	}
 	err := shutdownBrowser(r.browser, r.launcher)
-	r.browser, r.launcher = nil, nil
+	r.browser, r.launcher, r.proxyCreds = nil, nil, nil
 	return err
 }
 
@@ -155,6 +165,7 @@ func (r *RodFetcher) closePooled() error {
 		r.pool.release(r.slot)
 		r.slot = nil
 	}
+	r.proxyCreds = nil
 	if r.ownPool != nil {
 		r.ownPool = nil
 		err = errors.Join(err, r.pool.Close())
@@ -173,11 +184,11 @@ func (r *RodFetcher) ensureBrowser() error {
 	if r.pool != nil {
 		return r.borrow()
 	}
-	b, l, err := startBrowser(r.CDP, r.Proxy, r.launch)
+	b, l, creds, err := startBrowser(r.CDP, r.Proxy, r.launch)
 	if err != nil {
 		return err
 	}
-	r.browser, r.launcher = b, l
+	r.browser, r.launcher, r.proxyCreds = b, l, creds
 	return nil
 }
 
@@ -197,23 +208,54 @@ func (r *RodFetcher) borrow() error {
 		r.pool.release(pb)
 		return fmt.Errorf("fetch: open incognito context: %w", err)
 	}
-	r.browser, r.slot = inc, pb
+	r.browser, r.slot, r.proxyCreds = inc, pb, pb.creds
 	return nil
 }
 
+// parseBrowserProxy validates a per-run browser proxy and splits it into
+// the credential-free --proxy-server flag value and optional in-memory
+// HTTP/HTTPS credentials for CDP Fetch.authRequired. Authenticated SOCKS5
+// proxies are refused pre-launch because Chromium cannot authenticate them.
+func parseBrowserProxy(proxy string) (string, *proxyCreds, error) {
+	u, err := ValidateRequestProxy(proxy)
+	if err != nil || u == nil {
+		return "", nil, err
+	}
+	var creds *proxyCreds
+	if u.User != nil {
+		switch u.Scheme {
+		case "socks5", "socks5h":
+			return "", nil, fmt.Errorf("%w: Chromium does not support authenticated SOCKS5 proxy %s — use an HTTP/HTTPS proxy, an IP-allowlisted SOCKS5 proxy, or static render", ErrProxyConfig, RedactProxy(u))
+		case "http", "https":
+			pass, _ := u.User.Password()
+			creds = &proxyCreds{
+				User:         u.User.Username(),
+				Pass:         pass,
+				RedactedHost: RedactProxy(u),
+			}
+		}
+	}
+	scheme := u.Scheme
+	if scheme == "socks5h" {
+		scheme = "socks5" // Chromium's flag grammar has no socks5h
+	}
+	return scheme + "://" + u.Host, creds, nil
+}
+
 // startBrowser launches (or, with CDP, connects to) a browser and returns
-// it with its launcher (nil with CDP). prep, when non-nil, adds launch
-// flags before Launch (the test seam).
-func startBrowser(cdp, proxy string, prep func(*launcher.Launcher)) (*rod.Browser, *launcher.Launcher, error) {
+// it with its launcher (nil with CDP) and optional HTTP/HTTPS proxy
+// credentials. prep, when non-nil, adds launch flags before Launch (the
+// test seam).
+func startBrowser(cdp, proxy string, prep func(*launcher.Launcher)) (*rod.Browser, *launcher.Launcher, *proxyCreds, error) {
 	if cdp != "" {
 		if proxy != "" { // S2b N4: the remote browser owns its egress — refuse, never silently drop
-			return nil, nil, fmt.Errorf("%w: a per-run proxy can't apply to a CDP browser — set the proxy on that browser, or drop the per-run proxy", ErrProxyConfig)
+			return nil, nil, nil, fmt.Errorf("%w: a per-run proxy can't apply to a CDP browser — set the proxy on that browser, or drop the per-run proxy", ErrProxyConfig)
 		}
 		b := rod.New().ControlURL(cdp)
 		if err := b.Connect(); err != nil {
-			return nil, nil, fmt.Errorf("fetch: connect remote browser %s: %w", RedactCDP(cdp), err)
+			return nil, nil, nil, fmt.Errorf("fetch: connect remote browser %s: %w", RedactCDP(cdp), err)
 		}
-		return b, nil, nil
+		return b, nil, nil, nil
 	}
 	l := launcher.New()
 	// QA §4: an installed Chrome/Edge first (Windows always has Edge) — rod's
@@ -227,7 +269,7 @@ func startBrowser(cdp, proxy string, prep func(*launcher.Launcher)) (*rod.Browse
 		b := launcher.NewBrowser()
 		if b.Validate() != nil {
 			AskBeforeDownload()
-			return nil, nil, ErrNoBrowser
+			return nil, nil, nil, ErrNoBrowser
 		}
 		l = l.Bin(b.BinPath()) // validated: Launch needn't validate it again
 	}
@@ -236,38 +278,28 @@ func startBrowser(cdp, proxy string, prep func(*launcher.Launcher)) (*rod.Browse
 	if os.Getenv("MAGPIE_CHROME_NO_SANDBOX") == "1" {
 		l.NoSandbox(true)
 	}
+	var creds *proxyCreds
 	if proxy != "" {
-		u, err := ValidateRequestProxy(proxy)
+		proxyFlag, c, err := parseBrowserProxy(proxy)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
-		// QA S8: --proxy-server has no credential grammar, so an auth proxy
-		// would only fail later as a 407 — refuse it before any launch.
-		// ponytail: refused, not supported. Upgrade: a Fetch-domain auth
-		// loop merged with guardNavigation's router (http(s) proxies only —
-		// Chromium can't authenticate SOCKS5 at all).
-		if u.User != nil {
-			return nil, nil, fmt.Errorf("%w: the browser can't sign in to proxy %s (user:pass) — use an IP-allowlisted proxy for browser renders, or render static", ErrProxyConfig, RedactProxy(u))
-		}
-		scheme := u.Scheme
-		if scheme == "socks5h" {
-			scheme = "socks5" // Chromium's flag grammar has no socks5h
-		}
-		l = l.Proxy(scheme + "://" + u.Host)
+		creds = c
+		l = l.Proxy(proxyFlag)
 	}
 	if prep != nil {
 		prep(l)
 	}
 	controlURL, err := launchBrowser(l)
 	if err != nil {
-		return nil, nil, fmt.Errorf("fetch: launch browser: %w", err)
+		return nil, nil, nil, fmt.Errorf("fetch: launch browser: %w", err)
 	}
 	b := rod.New().ControlURL(controlURL)
 	if err := b.Connect(); err != nil {
 		_ = shutdownBrowser(nil, l) //nolint:errcheck // launched: kill it and remove its profile
-		return nil, nil, fmt.Errorf("fetch: connect browser: %w", err)
+		return nil, nil, nil, fmt.Errorf("fetch: connect browser: %w", err)
 	}
-	return b, l, nil
+	return b, l, creds, nil
 }
 
 // screenshotBudget is the per-capture attempt ceiling — larger than the

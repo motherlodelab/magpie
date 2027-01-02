@@ -115,6 +115,8 @@ var priceGroups = []priceGroup{
 		{"gemini-3.1-pro-preview", 2.00, 12.00}, // ≤200K-token prompts
 		{"gemini-3.1-flash-lite", 0.25, 1.50},
 		{"gemini-3-flash-preview", 0.50, 3.00},
+		{"gemini-2.5-pro", 1.25, 10.00},
+		{"gemini-2.5-flash", 0.30, 2.50},
 		{"gemini-2.5-flash-lite", 0.10, 0.40},
 	}},
 	// DeepSeek — peak rates (off-peak is half).
@@ -166,6 +168,21 @@ var priceGroups = []priceGroup{
 		{"qwen3.8-max", 2.00, 6.00},
 		{"qwen3.8-omni-flash", 0.113, 0.382},
 		{"amazon-ergo-1.0", 1.10, 3.30},
+	}},
+	// Groq — hosted open-weights inference.
+	{name: "groq", models: []pricedModel{
+		{"llama-3.3-70b-versatile", 0.59, 0.79},
+		{"llama-3.1-8b-instant", 0.05, 0.08},
+	}},
+	// Mistral AI — La Plateforme API.
+	{name: "mistral", models: []pricedModel{
+		{"mistral-large-latest", 2.00, 6.00},
+		{"mistral-small-latest", 0.10, 0.30},
+	}},
+	// AWS Bedrock — Converse API model IDs.
+	{name: "bedrock", models: []pricedModel{
+		{"anthropic.claude-3-5-sonnet-20241022-v2:0", 3.00, 15.00},
+		{"anthropic.claude-3-5-haiku-20241022-v1:0", 0.80, 4.00},
 	}},
 }
 
@@ -248,6 +265,24 @@ var providerPricing = map[string]Pricing{
 	"codex":       {Billing: BillingFlat, Note: "Your Codex CLI subscription — nothing is booked per call and cost caps don't apply. Models are whatever the logged-in CLI serves."},
 	"opencode-go": {Billing: BillingFlat, Note: "The OpenCode Go plan — nothing is booked per call and cost caps don't apply."},
 	"ollama":      {Billing: BillingLocal, Note: "The local daemon — free. Models are whatever it has pulled."},
+	"custom":      {Billing: BillingLocal, Note: "Your own OpenAI-compatible gateway (vLLM, LiteLLM, LM Studio, etc.) — nothing is booked per call."},
+	"groq":        {Billing: BillingMetered, Note: "API key, metered per token at the rates below.", Models: groupModels("groq")},
+	"mistral":     {Billing: BillingMetered, Note: "API key, metered per token at the rates below.", Models: groupModels("mistral")},
+	"azure-openai": {
+		Billing: BillingMetered,
+		Note:    "Azure OpenAI deployment (api-key header), metered per token at OpenAI Standard rates.",
+		Models:  groupModels("openai"),
+	},
+	"bedrock": {
+		Billing: BillingMetered,
+		Note:    "AWS Bedrock Converse API (SigV4 via AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY), metered per token at the rates below.",
+		Models:  groupModels("bedrock"),
+	},
+	"vertex": {
+		Billing: BillingMetered,
+		Note:    "Google Cloud Vertex AI Gemini (ADC OAuth2 bearer token), metered per token at the rates below.",
+		Models:  groupModels("google"),
+	},
 }
 
 // ProviderPricing returns the pricing view for a registry provider

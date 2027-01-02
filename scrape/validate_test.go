@@ -346,8 +346,12 @@ func TestValidate_ListShape(t *testing.T) {
 		t.Errorf("bare array err = %q, want %q", bare.Error(), want)
 	}
 	two := ValidateOptions(Options{Schema: parse(`{"type":"object","properties":{"a":{"type":"array","items":{"type":"object","properties":{"x":{"type":"string"}}}},"b":{"type":"array","items":{"type":"object","properties":{"y":{"type":"string"}}}}}}`)})
-	if !errors.As(two, &oe) || !strings.Contains(two.Error(), "scrape: extract: a list schema may declare one array of objects (found 2)") {
-		t.Errorf("two arrays err = %v, want the found-2 OptionsError", two)
+	if two != nil {
+		t.Errorf("two arrays err = %v, want nil (multi-array schemas allowed)", two)
+	}
+	depth3 := ValidateOptions(Options{Schema: parse(`{"type":"object","properties":{"a":{"type":"array","items":{"type":"object","properties":{"b":{"type":"array","items":{"type":"object","properties":{"c":{"type":"array","items":{"type":"object","properties":{"x":{"type":"string"}}}}}}}}}}}}`)})
+	if !errors.As(depth3, &oe) || !strings.Contains(depth3.Error(), "scrape: extract: nested list depth exceeds maximum of 2") {
+		t.Errorf("depth-3 err = %v, want *OptionsError for nested list depth", depth3)
 	}
 	for _, j := range []string{
 		`{"type":"object","required":["items"],"properties":{"items":{"type":"array","items":{"type":"object","properties":{"a":{"type":"string"}}}}}}`,

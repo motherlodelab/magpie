@@ -222,7 +222,7 @@ func toFloat(v any) (float64, bool) {
 
 func splitTopLevel(s string, sep byte) ([]string, error) {
 	var parts []string
-	depthParen, depthBrack := 0, 0
+	depthParen, depthBrack, depthBrace := 0, 0, 0
 	inStr, esc := false, false
 	start := 0
 	for i := 0; i < len(s); i++ {
@@ -257,8 +257,15 @@ func splitTopLevel(s string, sep byte) ([]string, error) {
 			if depthBrack < 0 {
 				return nil, fmt.Errorf("unmatched ']'")
 			}
+		case '{':
+			depthBrace++
+		case '}':
+			depthBrace--
+			if depthBrace < 0 {
+				return nil, fmt.Errorf("unmatched '}'")
+			}
 		default:
-			if c == sep && depthParen == 0 && depthBrack == 0 {
+			if c == sep && depthParen == 0 && depthBrack == 0 && depthBrace == 0 {
 				parts = append(parts, s[start:i])
 				start = i + 1
 			}
@@ -272,6 +279,9 @@ func splitTopLevel(s string, sep byte) ([]string, error) {
 	}
 	if depthBrack != 0 {
 		return nil, fmt.Errorf("unclosed '['")
+	}
+	if depthBrace != 0 {
+		return nil, fmt.Errorf("unclosed '{'")
 	}
 	parts = append(parts, s[start:])
 	return parts, nil

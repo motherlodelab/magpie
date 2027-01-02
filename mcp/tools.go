@@ -25,6 +25,7 @@ import (
 type ScrapeIn struct {
 	URL             string     `json:"url" jsonschema:"absolute http(s) URL to scrape (file:// works only when MAGPIE_ALLOW_FILE=1; private/loopback hosts are rejected)"`
 	Schema          FlexMap    `json:"schema,omitempty" jsonschema:"JSON Schema object; omit for cleaned markdown only"`
+	SchemaName      string     `json:"schema_name,omitempty" jsonschema:"saved schema-library name (mutually exclusive with schema)"`
 	Render          string     `json:"render,omitempty" jsonschema:"auto, static, or browser"`
 	UseCache        *FlexBool  `json:"use_cache,omitempty" jsonschema:"apply cached selectors when available"`
 	PageFormat      string     `json:"page_format,omitempty" jsonschema:"page output format: markdown, llm, text, json, html, raw, screenshot, tables, links, or highlights"`
@@ -42,6 +43,8 @@ type ScrapeIn struct {
 	SuggestAPI      *FlexBool  `json:"suggest_api,omitempty" jsonschema:"rank the page's XHR/fetch JSON responses and suggest the API endpoints behind it (browser rendering only; output key suggested_api)"`
 	CDP             string     `json:"cdp_url,omitempty" jsonschema:"remote browser CDP endpoint (ws://, wss://, http(s)://); overrides MAGPIE_CDP_URL"`
 	BlockAssets     *FlexBool  `json:"block_assets,omitempty" jsonschema:"refuse image/font/media requests on the browser path (faster renders; browser rendering only)"`
+	Vision          *FlexBool  `json:"vision,omitempty" jsonschema:"opt-in multimodal vision extraction (captures screenshot for web pages or rasterizes PDF pages; requires schema)"`
+	VisionPages     FlexInt    `json:"vision_pages,omitempty" jsonschema:"max PDF pages to rasterize under vision (default 5, range 1..20)"`
 }
 
 // ScrapeOut is the scrape_url output.
@@ -83,6 +86,9 @@ func handleScrape(d Deps) func(context.Context, *sdk.CallToolRequest, ScrapeIn) 
 			}
 		}
 		var sch *extract.Schema
+		if len(in.Schema) > 0 && in.SchemaName != "" {
+			return nil, ScrapeOut{}, fmt.Errorf("mcp: scrape_url: schema and schema_name are mutually exclusive")
+		}
 		if len(in.Schema) > 0 {
 			raw, err := json.Marshal(in.Schema)
 			if err != nil {
@@ -91,6 +97,12 @@ func handleScrape(d Deps) func(context.Context, *sdk.CallToolRequest, ScrapeIn) 
 			sch, err = extract.ParseSchema(raw)
 			if err != nil {
 				return nil, ScrapeOut{}, fmt.Errorf("mcp: scrape_url schema: %w", err)
+			}
+		} else if in.SchemaName != "" {
+			var err error
+			sch, _, err = extract.ResolveSchema(resolveSchemaDir(d), in.SchemaName)
+			if err != nil {
+				return nil, ScrapeOut{}, fmt.Errorf("mcp: scrape_url schema_name %q: %w", in.SchemaName, err)
 			}
 		}
 		useCache := true
@@ -112,6 +124,8 @@ func handleScrape(d Deps) func(context.Context, *sdk.CallToolRequest, ScrapeIn) 
 			Headers:    []string(in.Headers),
 			CaptureXHR: []string(in.CaptureXHR), CDP: in.CDP,
 			SuggestAPI: suggest, BlockAssets: flexBool(in.BlockAssets, false),
+			Vision: flexBool(in.Vision, false), MaxVisionPages: int(in.VisionPages),
+			OCRCmd: d.OCRCmd, PDFRasterCmd: d.PDFRasterCmd,
 		})
 		if err != nil {
 			tagMCPRun(d.DB, res.RunID)

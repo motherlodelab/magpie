@@ -36,17 +36,19 @@ type FieldSelector struct {
 // ItemSelector is the cached list path (D3): the repeating container plus
 // the per-item field selectors, each keyed "<arrayprop>.<field>" and
 // resolved INSIDE a container. FieldFPs is kept in sync with Fields (same
-// key set) for relocation.
+// key set) for relocation. SubItems holds depth-2 nested array-of-objects
+// selectors keyed by sub-property name (EngineVersion 4).
 type ItemSelector struct {
 	Container   string                   `json:"container"`
 	ContainerFP ElementFP                `json:"container_fp"`
 	Fields      map[string]FieldSelector `json:"fields"`
 	FieldFPs    map[string]ElementFP     `json:"field_fps"`
+	SubItems    map[string]*ItemSelector `json:"sub_items,omitempty"`
 }
 
 // SelectorDoc is the cached §4.4 document. EngineVersion 3 added Item;
-// v2 docs load unchanged (Item nil — a list schema has its own schema_hash,
-// so there is no collision and no migration).
+// EngineVersion 4 added Items (multi-array) and ItemSelector.SubItems (depth-2).
+// v1–v3 docs load unchanged.
 type SelectorDoc struct {
 	SchemaHash    string                   `json:"schema_hash"`
 	Domain        string                   `json:"domain"`
@@ -56,6 +58,7 @@ type SelectorDoc struct {
 	SamplesUsed   int                      `json:"samples_used"`
 	EngineVersion int                      `json:"engine_version"`
 	Item          *ItemSelector            `json:"item,omitempty"`
+	Items         map[string]*ItemSelector `json:"items,omitempty"`
 }
 
 // SchemaHash is hex(SHA-256(json.Marshal(sch.Raw))). json.Marshal sorts map
@@ -76,41 +79,112 @@ func SchemaFields(sch *extract.Schema) []string {
 	return extract.SchemaFields(sch)
 }
 
-// ListProperty names the schema's list property: exactly one property of
-// type array whose items is an object with properties. The ONLY list-
-// detection home — the bare-array and >1-array rejections live in
-// extract.ValidateListShape, never here.
-func ListProperty(sch *extract.Schema) (string, bool) {
+// ListProperties returns all top-level array-of-objects property names,
+// sorted. Nil when sch is nil or declares no array-of-objects properties.
+func ListProperties(sch *extract.Schema) []string {
+	if sch == nil {
+		return nil
+	}
 	obj, ok := sch.Raw.(map[string]any)
 	if !ok {
-		return "", false
+		return nil
 	}
 	props, _ := obj["properties"].(map[string]any)
-	name := ""
+	var out []string
 	for pname, p := range props {
-		m, ok := p.(map[string]any)
-		if !ok || m["type"] != "array" {
-			continue
-		}
-		if item, ok := m["items"].(map[string]any); ok && item["properties"] != nil {
-			if name != "" {
-				return "", false // more than one: not a well-formed list (ValidateListShape rejects it)
-			}
-			name = pname
+		if isObjectArrayProp(p) {
+			out = append(out, pname)
 		}
 	}
-	return name, name != ""
+	sort.Strings(out)
+	return out
 }
 
-// ItemFields returns the list property's item property names, sorted —
-// nil when the schema is not a list.
+func isObjectArrayProp(p any) bool {
+	m, ok := p.(map[string]any)
+	if !ok || m["type"] != "array" {
+		return false
+	}
+	item, ok := m["items"].(map[string]any)
+	return ok && item["properties"] != nil
+}
+
+// ListProperty names the schema's single list property: true ONLY when the
+// schema has exactly one top-level array-of-objects property. Multi-array
+// callers use ListProperties.
+func ListProperty(sch *extract.Schema) (string, bool) {
+	props := ListProperties(sch)
+	if len(props) != 1 {
+		return "", false
+	}
+	return props[0], true
+}
+
+// ItemFields returns the single list property's item property names, sorted —
+// nil when the schema is not a single-list schema.
 func ItemFields(sch *extract.Schema) []string {
 	name, ok := ListProperty(sch)
 	if !ok {
 		return nil
 	}
-	item := sch.Raw.(map[string]any)["properties"].(map[string]any)[name].(map[string]any)["items"].(map[string]any) //nolint:forcetypeassert // shape proven by ListProperty
-	return sortedKeysOf(item["properties"].(map[string]any))                                                         //nolint:forcetypeassert // shape proven by ListProperty
+	return ItemFieldsFor(sch, name)
+}
+
+// ItemFieldsFor returns the sorted item property names for an array-of-objects
+// property path (e.g. "products" or "products.variants"), or nil if not found.
+func ItemFieldsFor(sch *extract.Schema, prop string) []string {
+	props := itemPropsMap(sch, prop)
+	if props == nil {
+		return nil
+	}
+	return sortedKeysOf(props)
+}
+
+// SubListProperties returns the sorted names of nested array-of-objects
+// properties inside the given array property's items.properties.
+func SubListProperties(sch *extract.Schema, prop string) []string {
+	props := itemPropsMap(sch, prop)
+	if props == nil {
+		return nil
+	}
+	var out []string
+	for name, p := range props {
+		if isObjectArrayProp(p) {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func itemPropsMap(sch *extract.Schema, prop string) map[string]any {
+	if sch == nil || prop == "" {
+		return nil
+	}
+	obj, ok := sch.Raw.(map[string]any)
+	if !ok {
+		return nil
+	}
+	cur, _ := obj["properties"].(map[string]any)
+	for _, seg := range strings.Split(prop, ".") {
+		if cur == nil {
+			return nil
+		}
+		m, ok := cur[seg].(map[string]any)
+		if !ok || m["type"] != "array" {
+			return nil
+		}
+		item, ok := m["items"].(map[string]any)
+		if !ok {
+			return nil
+		}
+		sub, ok := item["properties"].(map[string]any)
+		if !ok {
+			return nil
+		}
+		cur = sub
+	}
+	return cur
 }
 
 func sortedKeysOf(m map[string]any) []string {

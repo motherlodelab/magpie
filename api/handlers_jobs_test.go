@@ -341,7 +341,7 @@ func TestJobs_Validation(t *testing.T) {
 		{"both", `{"url":"` + f.URL + `/crawl","seeds":["` + f.URL + `/page1"]}`, "mutually exclusive"},
 		{"bad render", `{"url":"` + f.URL + `/crawl","render":"bogus"}`, "render"},
 		{"sitemap contradiction", `{"url":"` + f.URL + `/crawl","sitemap_only":true,"no_sitemap":true}`, "contradictory"},
-		{"unknown field", `{"url":"` + f.URL + `/crawl","block_assets":true}`, "block_assets"},
+		{"unknown field", `{"url":"` + f.URL + `/crawl","unknown_field":true}`, "unknown_field"},
 		{"bad schema_name", `{"url":"` + f.URL + `/crawl","schema_name":"nope"}`, "schema_name"},
 	} {
 		code, body, _ := post(t, ts, "/api/v1/crawl", tc.body)

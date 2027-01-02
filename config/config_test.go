@@ -124,7 +124,7 @@ func TestDefaultModels_Priced(t *testing.T) {
 		if m == "claude-sonnet-5" && p != "anthropic" {
 			t.Errorf("DefaultModel(%q) fell through to the anthropic default %q", p, m)
 		}
-		if extract.IsFlatRateProvider(p) || !extract.NeedsAPIKey(p) {
+		if extract.IsFlatRateProvider(p) || extract.IsLocalProvider(p) {
 			continue
 		}
 		if extract.InputPrice(m) <= 0 {
@@ -993,5 +993,136 @@ func TestSet_RegistryURL(t *testing.T) {
 	cfg, err = config.Load(path)
 	if err != nil || cfg.RegistryURL != "" {
 		t.Errorf("after clear: RegistryURL=%q err=%v, want empty", cfg.RegistryURL, err)
+	}
+}
+
+func TestConfig_RejectsEnterpriseSecretsInYAML(t *testing.T) {
+	dir := isolatedXDG(t)
+	path := writeInitial(t, dir, "extract_provider: bedrock\n")
+	before := mustRead(t, path)
+
+	for _, secretKey := range []string{"aws_secret_access_key", "azure_openai_api_key"} {
+		// config.Set must reject and leave file untouched.
+		err := config.Set(path, secretKey, "super-secret-value")
+		if !errors.Is(err, config.ErrInvalid) {
+			t.Errorf("Set(%q) err = %v, want ErrInvalid", secretKey, err)
+		}
+		if got := mustRead(t, path); got != before {
+			t.Fatalf("Set(%q) mutated config.yaml", secretKey)
+		}
+
+		// Hand-editing the secret into config.yaml must be rejected by config.Load.
+		badPath := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(badPath, []byte("extract_provider: bedrock\n"+secretKey+": super-secret-value\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := config.Load(badPath); !errors.Is(err, config.ErrInvalid) {
+			t.Errorf("Load(%s in YAML) err = %v, want ErrInvalid", secretKey, err)
+		}
+	}
+}
+
+func TestConfig_EnterpriseProviderFields(t *testing.T) {
+	dir := isolatedXDG(t)
+	path := writeInitial(t, dir, "# enterprise config\nextract_provider: custom\n")
+
+	pairs := map[string]string{
+		"custom_base_url":   "https://gateway.internal/v1",
+		"azure_endpoint":    "https://my-res.openai.azure.com",
+		"azure_deployment":  "gpt4o-prod",
+		"azure_api_version": "2024-10-21",
+		"bedrock_region":    "eu-west-1",
+		"vertex_project":    "acme-prod-123",
+		"vertex_location":   "europe-west4",
+	}
+	for k, v := range pairs {
+		if err := config.Set(path, k, v); err != nil {
+			t.Fatalf("Set(%s, %s): %v", k, v, err)
+		}
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.CustomBaseURL != pairs["custom_base_url"] ||
+		cfg.AzureEndpoint != pairs["azure_endpoint"] ||
+		cfg.AzureDeployment != pairs["azure_deployment"] ||
+		cfg.AzureAPIVersion != pairs["azure_api_version"] ||
+		cfg.BedrockRegion != pairs["bedrock_region"] ||
+		cfg.VertexProject != pairs["vertex_project"] ||
+		cfg.VertexLocation != pairs["vertex_location"] {
+		t.Fatalf("Load round-trip mismatch: %+v", cfg)
+	}
+	red := cfg.Redacted()
+	for k, v := range pairs {
+		if red[k] != v {
+			t.Errorf("Redacted()[%s] = %v, want %q", k, red[k], v)
+		}
+	}
+
+	// Env overlays beat YAML file values.
+	t.Setenv("MAGPIE_CUSTOM_BASE_URL", "http://127.0.0.1:8000/v1")
+	t.Setenv("MAGPIE_AZURE_ENDPOINT", "https://env.openai.azure.com")
+	t.Setenv("MAGPIE_AZURE_DEPLOYMENT", "env-dep")
+	t.Setenv("MAGPIE_AZURE_API_VERSION", "2025-01-01")
+	t.Setenv("MAGPIE_BEDROCK_REGION", "ap-southeast-1")
+	t.Setenv("MAGPIE_VERTEX_PROJECT", "env-proj")
+	t.Setenv("MAGPIE_VERTEX_LOCATION", "asia-east1")
+
+	envCfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load with env: %v", err)
+	}
+	if envCfg.CustomBaseURL != "http://127.0.0.1:8000/v1" ||
+		envCfg.AzureEndpoint != "https://env.openai.azure.com" ||
+		envCfg.AzureDeployment != "env-dep" ||
+		envCfg.AzureAPIVersion != "2025-01-01" ||
+		envCfg.BedrockRegion != "ap-southeast-1" ||
+		envCfg.VertexProject != "env-proj" ||
+		envCfg.VertexLocation != "asia-east1" {
+		t.Fatalf("env overlay mismatch: %+v", envCfg)
+	}
+}
+
+func TestConfig_OCRCmdAndPDFRasterCmd(t *testing.T) {
+	dir := isolatedXDG(t)
+	path := filepath.Join(dir, "config.yaml")
+
+	if err := config.Set(path, "ocr_cmd", "tesseract stdin stdout"); err != nil {
+		t.Fatalf("Set(ocr_cmd): %v", err)
+	}
+	if err := config.Set(path, "pdf_raster_cmd", "pdftoppm -png -r 200"); err != nil {
+		t.Fatalf("Set(pdf_raster_cmd): %v", err)
+	}
+
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.OCRCmd != "tesseract stdin stdout" {
+		t.Errorf("OCRCmd = %q, want %q", cfg.OCRCmd, "tesseract stdin stdout")
+	}
+	if cfg.PDFRasterCmd != "pdftoppm -png -r 200" {
+		t.Errorf("PDFRasterCmd = %q, want %q", cfg.PDFRasterCmd, "pdftoppm -png -r 200")
+	}
+	red := cfg.Redacted()
+	if red["ocr_cmd"] != "tesseract stdin stdout" {
+		t.Errorf("Redacted()[ocr_cmd] = %v, want %q", red["ocr_cmd"], "tesseract stdin stdout")
+	}
+	if red["pdf_raster_cmd"] != "pdftoppm -png -r 200" {
+		t.Errorf("Redacted()[pdf_raster_cmd] = %v, want %q", red["pdf_raster_cmd"], "pdftoppm -png -r 200")
+	}
+
+	t.Setenv("MAGPIE_OCR_CMD", "paddleocr --stdin")
+	t.Setenv("MAGPIE_PDF_RASTER_CMD", "mutool draw -o out.png")
+	envCfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load with env: %v", err)
+	}
+	if envCfg.OCRCmd != "paddleocr --stdin" {
+		t.Errorf("env OCRCmd = %q, want %q", envCfg.OCRCmd, "paddleocr --stdin")
+	}
+	if envCfg.PDFRasterCmd != "mutool draw -o out.png" {
+		t.Errorf("env PDFRasterCmd = %q, want %q", envCfg.PDFRasterCmd, "mutool draw -o out.png")
 	}
 }

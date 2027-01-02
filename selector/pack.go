@@ -20,7 +20,7 @@ const MaxPackBytes = 10 << 20
 
 const (
 	minEngineVersion = 1
-	maxEngineVersion = 3
+	maxEngineVersion = 4
 )
 
 // ErrInvalidPack marks a malformed, unsupported, oversized, or uncompilable
@@ -93,14 +93,53 @@ func validatePackEntry(idx int, doc SelectorDoc) error {
 		return err
 	}
 	if doc.Item != nil {
-		if strings.TrimSpace(doc.Item.Container) == "" {
-			return fmt.Errorf("%w: entry %d (%s): empty item.container", ErrInvalidPack, idx, doc.Domain)
-		}
-		if _, err := cascadia.Compile(doc.Item.Container); err != nil {
-			return fmt.Errorf("%w: entry %d (%s): invalid item.container CSS %q: %v", ErrInvalidPack, idx, doc.Domain, doc.Item.Container, err)
-		}
-		if err := validateFieldSelectors(idx, doc.Domain, "item.fields", doc.Item.Fields); err != nil {
+		if err := validateItemSelector(idx, doc.Domain, "item", doc.Item); err != nil {
 			return err
+		}
+	}
+	if len(doc.Items) > 0 {
+		names := make([]string, 0, len(doc.Items))
+		for k := range doc.Items {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		for _, k := range names {
+			it := doc.Items[k]
+			if it == nil {
+				return fmt.Errorf("%w: entry %d (%s): nil items.%s", ErrInvalidPack, idx, doc.Domain, k)
+			}
+			if err := validateItemSelector(idx, doc.Domain, "items."+k, it); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateItemSelector(idx int, domain, section string, item *ItemSelector) error {
+	if strings.TrimSpace(item.Container) == "" {
+		return fmt.Errorf("%w: entry %d (%s): empty %s.container", ErrInvalidPack, idx, domain, section)
+	}
+	if _, err := cascadia.Compile(item.Container); err != nil {
+		return fmt.Errorf("%w: entry %d (%s): invalid %s.container CSS %q: %v", ErrInvalidPack, idx, domain, section, item.Container, err)
+	}
+	if err := validateFieldSelectors(idx, domain, section+".fields", item.Fields); err != nil {
+		return err
+	}
+	if len(item.SubItems) > 0 {
+		names := make([]string, 0, len(item.SubItems))
+		for k := range item.SubItems {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		for _, k := range names {
+			sub := item.SubItems[k]
+			if sub == nil {
+				return fmt.Errorf("%w: entry %d (%s): nil %s.sub_items.%s", ErrInvalidPack, idx, domain, section, k)
+			}
+			if err := validateItemSelector(idx, domain, section+".sub_items."+k, sub); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

@@ -51,7 +51,10 @@ func (c *crawlContext) fetchPage(ctx context.Context, task core.FetchTask) (core
 	// its own incognito context), actions run in order, pagination
 	// snapshots riding the response. One path for the two cases.
 	if c.opts.Render == "browser" || len(c.actions) > 0 {
-		bresp, berr := browserFetch(ctx, c.opts.CDP, c.opts.Proxy, fetch.FetchRequest{URL: task.URL, Lang: c.opts.Lang, Cookies: c.opts.Cookies, Session: c.session, Headers: c.opts.Headers}, c.actions)
+		bresp, berr := browserFetch(ctx, c.opts.CDP, c.opts.Proxy, fetch.FetchRequest{
+			URL: task.URL, Lang: c.opts.Lang, Cookies: c.opts.Cookies, Session: c.session, Headers: c.opts.Headers,
+			BlockAssets: c.opts.BlockAssets, BlockTrackers: c.opts.BlockTrackers,
+		}, c.actions)
 		fetchMS := time.Since(fetchStart).Milliseconds()
 		if berr != nil {
 			var ce *fetch.ChallengeError
@@ -124,7 +127,10 @@ func (c *crawlContext) fetchPage(ctx context.Context, task core.FetchTask) (core
 				// the old throwaway's isolation at none of its launch cost.
 				rod := fetch.Session("", c.opts.Proxy)
 				defer func() { _ = rod.Close() }() //nolint:errcheck // teardown unactionable
-				return rod.Fetch(ctx, fetch.FetchRequest{URL: task.URL, Lang: c.opts.Lang, Cookies: c.opts.Cookies, Session: c.session, Headers: c.opts.Headers})
+				return rod.Fetch(ctx, fetch.FetchRequest{
+					URL: task.URL, Lang: c.opts.Lang, Cookies: c.opts.Cookies, Session: c.session, Headers: c.opts.Headers,
+					BlockAssets: c.opts.BlockAssets, BlockTrackers: c.opts.BlockTrackers,
+				})
 			}()
 			if berr != nil {
 				return core.FetchedPage{Task: task, Err: berr}, nil
@@ -272,11 +278,17 @@ func (c *crawlContext) extractPage(ctx context.Context, cl core.Cleaned) (core.P
 		}
 		st.loaded = true
 	}
-	hasDoc := len(st.doc.Fields) > 0 || st.doc.Item != nil
+	hasDoc := len(st.doc.Fields) > 0 || st.doc.Item != nil || len(st.doc.Items) > 0
+	listProps := selector.ListProperties(c.opts.Schema)
 	listProp, isList := selector.ListProperty(c.opts.Schema)
+	isMultiOrNested := len(listProps) > 1 || (isList && len(selector.SubListProperties(c.opts.Schema, listProp)) > 0)
 	// T05 (F-11) lands the crawl-level --actions pagination loop here:
 	// core.FetchedPage.Resp.Pages → one extractPage pass per snapshot →
 	// items → the sink's dedup (the D10 integration contract).
+
+	if hasDoc && isMultiOrNested {
+		return c.extractMultiOrNested(ctx, st, cl, domain, finalURL, html, listProps, listProp)
+	}
 
 	if hasDoc && isList {
 		applier := selector.NewApplier(st.doc, c.opts.Schema)
@@ -426,7 +438,7 @@ func (c *crawlContext) extractPage(ctx context.Context, cl core.Cleaned) (core.P
 		}
 		return core.PageResult{Task: cl.Task, Err: err}, nil
 	}
-	if validRequired(res.Record, c.required) && (!isList || listRetained(res.Record, listProp)) {
+	if validRequired(res.Record, c.required) && (len(listProps) == 0 || listRetainedAll(res.Record, listProps)) {
 		st.healer.Retain(selector.SynthSample{URL: finalURL, HTML: html, Sidecar: cl.Sidecar, Truth: res.Record})
 		if len(st.healer.Samples()) >= 3 {
 			doc, serr := selector.Synthesize(ctx, st.healer.Samples(), c.opts.Schema, c.opts.Propose, nil)

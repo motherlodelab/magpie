@@ -12,10 +12,12 @@ import (
 	"unicode"
 
 	"github.com/motherlodelab/magpie/clean"
+	"github.com/motherlodelab/magpie/crawl"
 	"github.com/motherlodelab/magpie/extract"
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/plugin/wasm"
 	"github.com/motherlodelab/magpie/session"
+	"github.com/motherlodelab/magpie/store"
 	"github.com/motherlodelab/magpie/vertical"
 )
 
@@ -98,6 +100,9 @@ type Options struct {
 	// BlockAssets refuses image/font/media requests on the browser path
 	// (rod-only; render=static rejected here like CaptureXHR).
 	BlockAssets bool
+	// BlockTrackers refuses known analytics/ad/session-replay tracker
+	// requests on the browser path (rod-only; render=static rejected).
+	BlockTrackers bool
 	// FullPage makes the `screenshot <path>` action verb capture the whole
 	// page instead of the viewport. --page-format screenshot is always
 	// full-page regardless.
@@ -116,6 +121,21 @@ type Options struct {
 	// WASMChain is an optional caller-owned precompiled WASM chain applied
 	// before any per-call WASMTransforms paths. Run does not close WASMChain.
 	WASMChain *wasm.Chain
+	// Vision opts into multimodal image-based LLM extraction (screenshots
+	// for web pages, rasterized page PNGs for PDFs). Requires Schema;
+	// refuses PageFormat == "screenshot"; bypasses selector cache.
+	Vision bool
+	// MaxVisionPages caps rasterized PDF pages sent to vision extraction
+	// (0 defaults to 5; valid range 1..20).
+	MaxVisionPages int
+	// OCRCmd is an optional external zero-LLM OCR command (tokenized via
+	// strings.Fields, no sh -c) invoked when a PDF yields IssueEmpty.
+	// Falls back to MAGPIE_OCR_CMD when empty.
+	OCRCmd string
+	// PDFRasterCmd overrides the default `pdftoppm -png -r 150 -f 1 -l <N>`
+	// rasterizer for --vision on PDFs (tokenized via strings.Fields).
+	// Falls back to MAGPIE_PDF_RASTER_CMD when empty.
+	PDFRasterCmd string
 }
 
 // Result is one scraped page.
@@ -123,6 +143,8 @@ type Result struct {
 	RunID          string
 	URL            string
 	FinalURL       string
+	StatusCode     int    `json:",omitempty"`
+	ContentType    string `json:",omitempty"`
 	Title          string
 	Markdown       string          `json:",omitempty"`
 	StructuredData json.RawMessage `json:",omitempty"`
@@ -188,6 +210,17 @@ func ValidateOptions(o Options) error {
 	if o.PageFormat == "screenshot" && render == "static" {
 		return &OptionsError{"scrape: page format \"screenshot\" requires browser rendering (render auto|browser, not static)"}
 	}
+	if o.MaxVisionPages < 0 || o.MaxVisionPages > MaxAllowedVisionPages {
+		return &OptionsError{fmt.Sprintf("scrape: vision-pages %d must be between 1 and %d", o.MaxVisionPages, MaxAllowedVisionPages)}
+	}
+	if o.Vision {
+		if o.PageFormat == "screenshot" {
+			return &OptionsError{"scrape: vision cannot be combined with page format \"screenshot\""}
+		}
+		if o.Schema == nil {
+			return &OptionsError{"scrape: vision requires a schema"}
+		}
+	}
 	if len(o.CaptureXHR) > 0 {
 		if render == "static" {
 			return &OptionsError{"scrape: capture-xhr requires browser rendering (render auto|browser, not static)"}
@@ -201,6 +234,9 @@ func ValidateOptions(o Options) error {
 	}
 	if o.BlockAssets && render == "static" {
 		return &OptionsError{"scrape: block-assets requires browser rendering (render auto|browser, not static)"}
+	}
+	if o.BlockTrackers && render == "static" {
+		return &OptionsError{"scrape: block-trackers requires browser rendering (render auto|browser, not static)"}
 	}
 	if cdp := resolveCDP(o); cdp != "" {
 		u, err := url.Parse(cdp)
@@ -341,4 +377,26 @@ func EffectiveOllamaURL(configured string) (string, error) {
 		return v, nil
 	}
 	return extract.DefaultOllamaBaseURL, nil
+}
+
+// CheckCostCeiling reuses crawl.ErrCostCeiling — no second sentinel.
+// Exported so the CLI (crawl/extract/heal) and the desktop app share this
+// one guard and the fail-closed semantics can't drift between surfaces.
+// The message carries no package prefix — callers add context when wrapping.
+func CheckCostCeiling(db *store.DB, runID, provider, model, promptText string, maxCost float64) error {
+	if maxCost <= 0 {
+		return nil
+	}
+	if extract.IsFlatRateProvider(provider) {
+		return nil
+	}
+	running, err := db.RunCost(runID)
+	if err != nil {
+		return err
+	}
+	proj := extract.ProjectedCostWithFallback(model, promptText)
+	if running+proj > maxCost {
+		return fmt.Errorf("running %.6f + projected %.6f > max %.6f: %w", running, proj, maxCost, crawl.ErrCostCeiling)
+	}
+	return nil
 }

@@ -200,8 +200,6 @@ func buildResearchToolOut(d Deps, rep research.Report) (*sdk.CallToolResult, Res
 }
 
 // pollResearch reads a run back from the store: no LLM, no fetch.
-// ponytail: cited facts aren't stored per run, so a poll returns the
-// report (its Sources footnotes carry the citations) without Cited.
 func pollResearch(d Deps, runID string) (*sdk.CallToolResult, ResearchOut, error) {
 	rr, err := d.DB.GetResearchRun(runID)
 	if err != nil {
@@ -223,6 +221,14 @@ func pollResearch(d Deps, runID string) (*sdk.CallToolResult, ResearchOut, error
 		}
 	}
 	out := researchOut(runID, rr.Status, rr.Report, facts, unreadable)
+	for _, f := range facts {
+		if f.Status == "verified" || f.Status == "softened" || f.Status == "contested" {
+			out.Cited = append(out.Cited, FactOut{
+				ID: f.FactID, Claim: f.Claim, Quote: f.Quote, URL: f.URL,
+				CheckedAt: f.CheckedAt.UTC().Format(time.RFC3339Nano), Status: f.Status, Note: f.Note,
+			})
+		}
+	}
 	if rr.Matrix != "" {
 		var m research.Matrix
 		if err := json.Unmarshal([]byte(rr.Matrix), &m); err == nil {

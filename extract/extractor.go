@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,13 +12,24 @@ import (
 	"time"
 )
 
+// ErrVisionUnsupported marks a provider that cannot accept multimodal image
+// inputs in ExtractInput.Images (mapped to exit 2 in scrape.ExitCode).
+var ErrVisionUnsupported = errors.New("extract: provider does not support vision images")
+
+// ImageInput is one inline image attached to an extraction request.
+type ImageInput struct {
+	MediaType string // e.g. "image/png", "image/jpeg", "image/webp", "image/gif"
+	Data      []byte
+}
+
 // ExtractInput is one LLM extraction job.
 type ExtractInput struct {
 	Markdown       string
 	StructuredData json.RawMessage
 	Schema         *Schema
-	PromptExtra    string // repair context appended on retries
-	Purpose        string // first-attempt log purpose; "" defaults to "extract"
+	PromptExtra    string       // repair context appended on retries
+	Purpose        string       // first-attempt log purpose; "" defaults to "extract"
+	Images         []ImageInput // optional multimodal images (opt-in --vision)
 }
 
 // ExtractResult is validated, coerced output.
@@ -171,6 +183,13 @@ func endpointURL(base, path string) string {
 }
 
 func postJSON(ctx context.Context, url string, headers map[string]string, body any) ([]byte, error) {
+	return postJSONWithClient(ctx, httpClient, url, headers, body)
+}
+
+func postJSONWithClient(ctx context.Context, client *http.Client, url string, headers map[string]string, body any) ([]byte, error) {
+	if client == nil {
+		client = httpClient
+	}
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -183,7 +202,7 @@ func postJSON(ctx context.Context, url string, headers map[string]string, body a
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
