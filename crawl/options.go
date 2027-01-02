@@ -118,23 +118,28 @@ type Options struct {
 	// Render is auto|static|browser for page fetches: browser forces the
 	// browser path for every page, static forbids escalation, auto (the
 	// default) escalates on the JS-required score.
-	Render       string
-	MaxPages     int
-	MaxDepth     int
-	SameHost     bool
-	FetchWorkers int
-	Rate         float64 // per-host rps; <=0 = 1
-	Format       string  // jsonl|json|csv|sqlite
-	Out          string
-	RunID        string // fresh id (cmd-generated); ignored when Resume is set
-	Resume       bool
-	ResumeID     string // id to resume (set iff Resume)
-	IgnoreRobots bool
-	Provider     string
-	Model        string
-	MaxCost      float64
-	Browser      string // TLS fingerprint: chrome|firefox|random ("" = stock)
-	Lang         string // verbatim Accept-Language override (control chars rejected by scrape.ValidateOptions)
+	Render string
+	// BlockAssets refuses image/font/media requests on the browser path.
+	BlockAssets bool
+	// BlockTrackers refuses known analytics/ad/session-replay tracker
+	// requests on the browser path.
+	BlockTrackers bool
+	MaxPages      int
+	MaxDepth      int
+	SameHost      bool
+	FetchWorkers  int
+	Rate          float64 // per-host rps; <=0 = 1
+	Format        string  // jsonl|json|csv|sqlite
+	Out           string
+	RunID         string // fresh id (cmd-generated); ignored when Resume is set
+	Resume        bool
+	ResumeID      string // id to resume (set iff Resume)
+	IgnoreRobots  bool
+	Provider      string
+	Model         string
+	MaxCost       float64
+	Browser       string // TLS fingerprint: chrome|firefox|random ("" = stock)
+	Lang          string // verbatim Accept-Language override (control chars rejected by scrape.ValidateOptions)
 	// Proxy is a per-run egress override (pool-line grammar) for every
 	// page fetch (static + rod escalation); beats the env pool. Validated
 	// pre-I/O by the caller via fetch.ValidateRequestProxy.

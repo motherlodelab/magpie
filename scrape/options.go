@@ -98,6 +98,9 @@ type Options struct {
 	// BlockAssets refuses image/font/media requests on the browser path
 	// (rod-only; render=static rejected here like CaptureXHR).
 	BlockAssets bool
+	// BlockTrackers refuses known analytics/ad/session-replay tracker
+	// requests on the browser path (rod-only; render=static rejected).
+	BlockTrackers bool
 	// FullPage makes the `screenshot <path>` action verb capture the whole
 	// page instead of the viewport. --page-format screenshot is always
 	// full-page regardless.
@@ -123,6 +126,8 @@ type Result struct {
 	RunID          string
 	URL            string
 	FinalURL       string
+	StatusCode     int    `json:",omitempty"`
+	ContentType    string `json:",omitempty"`
 	Title          string
 	Markdown       string          `json:",omitempty"`
 	StructuredData json.RawMessage `json:",omitempty"`
@@ -201,6 +206,9 @@ func ValidateOptions(o Options) error {
 	}
 	if o.BlockAssets && render == "static" {
 		return &OptionsError{"scrape: block-assets requires browser rendering (render auto|browser, not static)"}
+	}
+	if o.BlockTrackers && render == "static" {
+		return &OptionsError{"scrape: block-trackers requires browser rendering (render auto|browser, not static)"}
 	}
 	if cdp := resolveCDP(o); cdp != "" {
 		u, err := url.Parse(cdp)

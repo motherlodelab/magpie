@@ -101,7 +101,11 @@ func (s *Server) validateCrawl(r *http.Request, req CrawlRequest) (*extract.Sche
 	if err := session.CheckHeadless(req.Session); err != nil {
 		return nil, validation(err)
 	}
-	if err := scrape.ValidateOptions(scrape.Options{Browser: req.Browser, Lang: req.Lang, Vertical: req.Vertical, Render: req.Render, Actions: req.Actions, Headers: req.Headers, CDP: req.CDP}); err != nil {
+	if err := scrape.ValidateOptions(scrape.Options{
+		Browser: req.Browser, Lang: req.Lang, Vertical: req.Vertical, Render: req.Render,
+		BlockAssets: boolOf(req.BlockAssets), BlockTrackers: boolOf(req.BlockTrackers),
+		Actions: req.Actions, Headers: req.Headers, CDP: req.CDP,
+	}); err != nil {
 		return nil, err
 	}
 	if err := crawl.ValidateSitemapOnly(boolOf(req.SitemapOnly), boolOf(req.NoSitemap)); err != nil {
@@ -164,7 +168,8 @@ func (s *Server) runCrawlJob(ctx context.Context, job store.Job, req CrawlReques
 		SitemapOnly: boolOf(req.SitemapOnly), AutoThrottle: boolOf(req.AutoThrottle),
 		Format: format, Out: out, RunID: job.RunID, IgnoreRobots: boolOf(req.IgnoreRobots),
 		Browser: req.Browser, Lang: req.Lang, Vertical: req.Vertical, Cookies: req.Cookies, Session: req.Session,
-		Headers: req.Headers, CDP: req.CDP, Render: req.Render, Actions: req.Actions,
+		Headers: req.Headers, CDP: req.CDP, Render: req.Render,
+		BlockAssets: boolOf(req.BlockAssets), BlockTrackers: boolOf(req.BlockTrackers), Actions: req.Actions,
 		Provider: provider, Model: model, MaxCost: s.deps.MaxCost,
 		DB: s.deps.DB, Extractor: ex, OnRecord: onRecord,
 		Progress: func(done int) { s.bus.publish(job.ID, event{evProgress, ProgressEvent{Done: done}}) },

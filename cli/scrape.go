@@ -31,7 +31,7 @@ func newScrapeCmd() *cobra.Command {
 	var cdpURL string
 	var headers []string
 	var asProfile, sessionDomain string
-	var blockAssets, fullPage bool
+	var blockAssets, blockTrackers, fullPage bool
 	var wasmPaths []string
 	var noWASM bool
 	cmd := &cobra.Command{
@@ -64,7 +64,7 @@ func newScrapeCmd() *cobra.Command {
 				Headers:    headers,
 				CaptureXHR: captureXHR, CDP: cdpURL,
 				SuggestAPI:  suggestAPI,
-				BlockAssets: blockAssets, FullPage: fullPage,
+				BlockAssets: blockAssets, BlockTrackers: blockTrackers, FullPage: fullPage,
 				WASMTransforms: wasmPaths, NoWASM: noWASM,
 			})
 		},
@@ -95,6 +95,7 @@ func newScrapeCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&suggestAPI, "suggest-api", false, "rank XHR/fetch responses and suggest the JSON API endpoints behind the page (browser rendering only)")
 	cmd.Flags().StringVar(&cdpURL, "cdp-url", "", "remote browser CDP endpoint (ws://, wss://, http(s)://); overrides MAGPIE_CDP_URL — never launches a local browser")
 	cmd.Flags().BoolVar(&blockAssets, "block-assets", false, "refuse image/font/media requests on the browser path (faster, lighter renders; browser rendering only)")
+	cmd.Flags().BoolVar(&blockTrackers, "block-trackers", false, "refuse known analytics/ad/session-replay tracker requests on the browser path (browser rendering only)")
 	cmd.Flags().BoolVar(&fullPage, "full-page", false, "the screenshot action verb captures the whole scrollable page, not the viewport (--page-format screenshot is always full-page)")
 	cmd.Flags().StringArrayVar(&wasmPaths, "wasm", nil, "WASM transform plugin .wasm path (repeatable; appends after config.yaml wasm_transforms)")
 	cmd.Flags().BoolVar(&noWASM, "no-wasm", false, "disable wasm_transforms configured in config.yaml")
@@ -151,6 +152,7 @@ type scrapeOptions struct {
 	// BlockAssets and FullPage ride the browser path (scrape.ValidateOptions
 	// rejects block-assets under render=static).
 	BlockAssets    bool
+	BlockTrackers  bool
 	FullPage       bool
 	WASMTransforms []string
 	NoWASM         bool
@@ -183,7 +185,7 @@ func validateScrape(o scrapeOptions) (config.Config, error) {
 		Actions: o.Actions, Lang: o.Lang,
 		Headers:    o.Headers,
 		CaptureXHR: o.CaptureXHR, CDP: o.CDP,
-		SuggestAPI: o.SuggestAPI, BlockAssets: o.BlockAssets,
+		SuggestAPI: o.SuggestAPI, BlockAssets: o.BlockAssets, BlockTrackers: o.BlockTrackers,
 	}); err != nil {
 		return config.Config{}, err
 	}
@@ -231,7 +233,7 @@ func runScrape(ctx context.Context, rawURL string, o scrapeOptions) error {
 		Headers:    o.Headers,
 		CaptureXHR: o.CaptureXHR, CDP: o.CDP,
 		SuggestAPI:  o.SuggestAPI,
-		BlockAssets: o.BlockAssets, FullPage: o.FullPage,
+		BlockAssets: o.BlockAssets, BlockTrackers: o.BlockTrackers, FullPage: o.FullPage,
 		WASMTransforms: resolveWASMTransforms(cfg.WASMTransforms, o.WASMTransforms, o.NoWASM),
 	})
 	tagRunProject(db, res.RunID)

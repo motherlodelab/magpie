@@ -63,9 +63,64 @@ func TestJSONFilter_PathsAndSelect(t *testing.T) {
 	}
 
 	// Invalid expressions must fail loudly pre-I/O.
-	for _, bad := range []string{"", "invalid[[[", ".a | map(.x)", ".a | select()", `.a | select(.x == unquoted)`} {
+	for _, bad := range []string{"", "invalid[[[", ".a | unknown_stage(.x)", ".a | select()", `.a | select(.x == unquoted)`} {
 		if _, err := scrape.ParseJSONFilter(bad); err == nil {
 			t.Errorf("ParseJSONFilter(%q) = nil error, want parse error", bad)
 		}
+	}
+}
+
+func TestJSONFilter_ExtendedSubset(t *testing.T) {
+	t.Parallel()
+	const sample = `{
+		"meta": {"b": 2, "a": 1, "c": 3},
+		"items": [
+			{"title": "gamma", "price": 40},
+			{"title": "alpha", "price": 25},
+			{"title": "beta",  "price": 75},
+			{"title": "delta", "price": 10}
+		]
+	}`
+	var doc any
+	if err := json.Unmarshal([]byte(sample), &doc); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name string
+		expr string
+		want string
+	}{
+		{"map", `.items | map(.price)`, `[40,25,75,10]`},
+		{"slice_bounded", `.items[0:3] | map(.title)`, `["gamma","alpha","beta"]`},
+		{"slice_from_root", `.items | .[1:3] | map(.title)`, `["alpha","beta"]`},
+		{"slice_open_end", `.items[2:] | map(.title)`, `["beta","delta"]`},
+		{"projection_single", `.items[0] | {name: .title, price: .price}`, `{"name":"gamma","price":40}`},
+		{"projection_array", `.items[] | {name: .title, price: .price}`, `[{"name":"gamma","price":40},{"name":"alpha","price":25},{"name":"beta","price":75},{"name":"delta","price":10}]`},
+		{"length_array", `.items | length`, `4`},
+		{"length_object", `.meta | length`, `3`},
+		{"keys_sorted", `.meta | keys`, `["a","b","c"]`},
+		{"sort_by_numeric", `.items | sort_by(.price) | map(.title)`, `["delta","alpha","gamma","beta"]`},
+		{"sort_by_string", `.items | sort_by(.title) | map(.title)`, `["alpha","beta","delta","gamma"]`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f, err := scrape.ParseJSONFilter(tc.expr)
+			if err != nil {
+				t.Fatalf("ParseJSONFilter(%q): %v", tc.expr, err)
+			}
+			got, err := f.Eval(doc)
+			if err != nil {
+				t.Fatalf("Eval(%q): %v", tc.expr, err)
+			}
+			b, err := json.Marshal(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(b) != tc.want {
+				t.Errorf("Eval(%q) = %s, want %s", tc.expr, string(b), tc.want)
+			}
+		})
 	}
 }

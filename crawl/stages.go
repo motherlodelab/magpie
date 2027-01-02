@@ -51,7 +51,10 @@ func (c *crawlContext) fetchPage(ctx context.Context, task core.FetchTask) (core
 	// its own incognito context), actions run in order, pagination
 	// snapshots riding the response. One path for the two cases.
 	if c.opts.Render == "browser" || len(c.actions) > 0 {
-		bresp, berr := browserFetch(ctx, c.opts.CDP, c.opts.Proxy, fetch.FetchRequest{URL: task.URL, Lang: c.opts.Lang, Cookies: c.opts.Cookies, Session: c.session, Headers: c.opts.Headers}, c.actions)
+		bresp, berr := browserFetch(ctx, c.opts.CDP, c.opts.Proxy, fetch.FetchRequest{
+			URL: task.URL, Lang: c.opts.Lang, Cookies: c.opts.Cookies, Session: c.session, Headers: c.opts.Headers,
+			BlockAssets: c.opts.BlockAssets, BlockTrackers: c.opts.BlockTrackers,
+		}, c.actions)
 		fetchMS := time.Since(fetchStart).Milliseconds()
 		if berr != nil {
 			var ce *fetch.ChallengeError
@@ -124,7 +127,10 @@ func (c *crawlContext) fetchPage(ctx context.Context, task core.FetchTask) (core
 				// the old throwaway's isolation at none of its launch cost.
 				rod := fetch.Session("", c.opts.Proxy)
 				defer func() { _ = rod.Close() }() //nolint:errcheck // teardown unactionable
-				return rod.Fetch(ctx, fetch.FetchRequest{URL: task.URL, Lang: c.opts.Lang, Cookies: c.opts.Cookies, Session: c.session, Headers: c.opts.Headers})
+				return rod.Fetch(ctx, fetch.FetchRequest{
+					URL: task.URL, Lang: c.opts.Lang, Cookies: c.opts.Cookies, Session: c.session, Headers: c.opts.Headers,
+					BlockAssets: c.opts.BlockAssets, BlockTrackers: c.opts.BlockTrackers,
+				})
 			}()
 			if berr != nil {
 				return core.FetchedPage{Task: task, Err: berr}, nil

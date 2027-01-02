@@ -8,6 +8,7 @@ package mcp
 // never whole-tool aborts.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"github.com/motherlodelab/magpie/crawl"
 	"github.com/motherlodelab/magpie/embed"
 	"github.com/motherlodelab/magpie/extract"
+	"github.com/motherlodelab/magpie/recdiff"
 	"github.com/motherlodelab/magpie/scrape"
 	"github.com/motherlodelab/magpie/session"
 	"github.com/motherlodelab/magpie/store"
@@ -183,21 +185,48 @@ func handleSummarize(d Deps) func(context.Context, *sdk.CallToolRequest, Summari
 
 // --- diff ---
 
-// DiffIn is the diff input: current page vs an inline previous snapshot.
+// DiffIn is the diff input: either a live URL vs an inline previous snapshot,
+// or two stored crawl run IDs (run_a, run_b) for structured record diffing.
 type DiffIn struct {
-	URL              string `json:"url" jsonschema:"absolute http(s) or file URL to diff"`
-	PreviousSnapshot string `json:"previous_snapshot" jsonschema:"previous markdown snapshot to diff against"`
+	URL              string `json:"url,omitempty" jsonschema:"absolute http(s) or file URL to diff (omit when using run_a/run_b)"`
+	PreviousSnapshot string `json:"previous_snapshot,omitempty" jsonschema:"previous markdown snapshot to diff against"`
+	RunA             string `json:"run_a,omitempty" jsonschema:"baseline stored run_id for structured record diffing"`
+	RunB             string `json:"run_b,omitempty" jsonschema:"current stored run_id for structured record diffing"`
+	Key              string `json:"key,omitempty" jsonschema:"record key path for run_a/run_b diff (default: url)"`
 }
 
 // DiffOut is the diff output: empty diff means identical.
 type DiffOut struct {
-	URL     string `json:"url" jsonschema:"requested URL"`
-	Diff    string `json:"diff" jsonschema:"word-level -old +new stream (empty when identical)"`
-	Changed bool   `json:"changed" jsonschema:"false when the page matches the snapshot"`
+	URL     string          `json:"url,omitempty" jsonschema:"requested URL"`
+	Diff    string          `json:"diff" jsonschema:"word-level -old +new stream (empty when identical)"`
+	Changed bool            `json:"changed" jsonschema:"false when identical"`
+	RecDiff *recdiff.Result `json:"recdiff,omitempty" jsonschema:"structured record diff when run_a/run_b are supplied"`
 }
 
 func handleDiff(d Deps) func(context.Context, *sdk.CallToolRequest, DiffIn) (*sdk.CallToolResult, DiffOut, error) {
 	return func(ctx context.Context, _ *sdk.CallToolRequest, in DiffIn) (*sdk.CallToolResult, DiffOut, error) {
+		if in.RunA != "" || in.RunB != "" {
+			if in.RunA == "" || in.RunB == "" {
+				return nil, DiffOut{}, fmt.Errorf("mcp: diff: both run_a and run_b are required for record diffing")
+			}
+			if d.DB == nil {
+				return nil, DiffOut{}, fmt.Errorf("mcp: diff: store not configured")
+			}
+			opts := recdiff.Options{Key: in.Key}
+			setA, err := loadRunRecordSet(d.DB, in.RunA, opts)
+			if err != nil {
+				return nil, DiffOut{}, fmt.Errorf("mcp: diff run_a %q: %w", in.RunA, err)
+			}
+			setB, err := loadRunRecordSet(d.DB, in.RunB, opts)
+			if err != nil {
+				return nil, DiffOut{}, fmt.Errorf("mcp: diff run_b %q: %w", in.RunB, err)
+			}
+			res := recdiff.Diff(setA, setB, opts)
+			return nil, DiffOut{
+				Changed: res.Added > 0 || res.Changed > 0 || res.Gone > 0,
+				RecDiff: &res,
+			}, nil
+		}
 		res, err := scrape.Run(ctx, d.ScrapeDeps, in.URL, scrape.Options{})
 		if err != nil {
 			tagMCPRun(d.DB, res.RunID)
@@ -210,6 +239,25 @@ func handleDiff(d Deps) func(context.Context, *sdk.CallToolRequest, DiffIn) (*sd
 		}
 		return nil, DiffOut{URL: res.URL, Diff: diff, Changed: diff != ""}, nil
 	}
+}
+
+func loadRunRecordSet(db *store.DB, runID string, opts recdiff.Options) (recdiff.Set, error) {
+	var buf bytes.Buffer
+	const pageSize = 1000
+	for offset := 0; ; offset += pageSize {
+		recs, err := db.ListRecords(runID, offset, pageSize)
+		if err != nil {
+			return recdiff.Set{}, err
+		}
+		for _, r := range recs {
+			buf.WriteString(r.RecordJSON)
+			buf.WriteByte('\n')
+		}
+		if len(recs) < pageSize {
+			break
+		}
+	}
+	return recdiff.Load(&buf, opts)
 }
 
 // --- brand ---

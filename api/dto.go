@@ -11,30 +11,36 @@ import (
 	"github.com/motherlodelab/magpie/fetch"
 	"github.com/motherlodelab/magpie/research"
 	"github.com/motherlodelab/magpie/scrape"
+	"github.com/motherlodelab/magpie/store"
+	"github.com/motherlodelab/magpie/vertical"
 )
 
 // --- scrape ---
 
 // ScrapeRequest is POST /api/v1/scrape.
 type ScrapeRequest struct {
-	URL        string   `json:"url" jsonschema:"absolute http(s) URL to scrape (private/loopback hosts are rejected unless MAGPIE_ALLOW_PRIVATE=1; file:// needs MAGPIE_ALLOW_FILE=1)"`
-	Schema     any      `json:"schema,omitempty" jsonschema:"inline JSON Schema (draft 2020-12) to extract against; omit for cleaned markdown only. Mutually exclusive with schema_name"`
-	SchemaName string   `json:"schema_name,omitempty" jsonschema:"a shared schema-library name (magpie schema ls); ignored when schema is set"`
-	Render     string   `json:"render,omitempty" jsonschema:"auto|static|browser (default auto)"`
-	PageFormat string   `json:"page_format,omitempty" jsonschema:"markdown|llm|text|json|html|raw|screenshot|tables|links|highlights (default markdown; screenshot returns base64 PNG in content; tables returns JSON array of extracted tables; links returns deduped Markdown anchor list; highlights returns LLM bullet takeaways)"`
-	Vertical   string   `json:"vertical,omitempty" jsonschema:"zero-LLM typed extractor: auto or a name (magpie vertical --list); replaces the schema path"`
-	Actions    []string `json:"actions,omitempty" jsonschema:"browser action lines, one per element: click <sel> | type <sel> <text> | scroll <n|top|bottom> | wait <ms> | wait-for <sel> | select <sel> <value> | press <key> | hover <sel> | wait-idle [ms] | eval-js <expr> | screenshot (forces browser rendering)"`
-	Lang       string   `json:"lang,omitempty" jsonschema:"Accept-Language header value, e.g. fr-CA,fr;q=0.9 (no control characters)"`
-	Headers    []string `json:"headers,omitempty" jsonschema:"raw request headers \"Name: value\" (no control characters; wins over profile defaults)"`
-	Cookies    string   `json:"cookies,omitempty" jsonschema:"raw Cookie header value, e.g. \"a=b; c=d\""`
-	Session    string   `json:"session,omitempty" jsonschema:"saved login session domain (refused unless MAGPIE_ALLOW_SESSIONS=1)"`
-	Browser    string   `json:"browser,omitempty" jsonschema:"TLS-impersonating browser fingerprint: chrome, firefox, safari, edge, ios, chrome_android, random"`
-	Profile    string   `json:"profile,omitempty" jsonschema:"request header bundle: default, chrome, firefox, safari, edge, ios, chrome_android"`
-	CaptureXHR []string `json:"capture_xhr,omitempty" jsonschema:"Go regexps: capture matching XHR/fetch response bodies (browser rendering only)"`
-	SuggestAPI *bool    `json:"suggest_api,omitempty" jsonschema:"rank the page's XHR/fetch JSON responses and suggest the API endpoints behind it (browser rendering only)"`
-	CDP        string   `json:"cdp_url,omitempty" jsonschema:"remote browser CDP endpoint (ws://, wss://, http(s)://); never launches a local browser"`
-	Proxy      string   `json:"proxy,omitempty" jsonschema:"per-run egress proxy: http|https|socks5://host:port or host:port:user:pass"`
-	TimeoutMS  int      `json:"timeout_ms,omitempty" jsonschema:"per-request fetch budget in ms (0 = 20s default; max 120000)"`
+	URL           string   `json:"url" jsonschema:"absolute http(s) URL to scrape (private/loopback hosts are rejected; file:// needs MAGPIE_ALLOW_FILE=1)"`
+	Schema        any      `json:"schema,omitempty" jsonschema:"inline JSON Schema (draft 2020-12) to extract against; omit for cleaned markdown only. Mutually exclusive with schema_name"`
+	SchemaName    string   `json:"schema_name,omitempty" jsonschema:"a shared schema-library name (magpie schema ls); ignored when schema is set"`
+	Render        string   `json:"render,omitempty" jsonschema:"auto|static|browser (default auto)"`
+	PageFormat    string   `json:"page_format,omitempty" jsonschema:"markdown|llm|text|json|html|raw|screenshot|tables|links|highlights (default markdown; screenshot returns base64 PNG in content; tables returns JSON array of extracted tables; links returns deduped Markdown anchor list; highlights returns LLM bullet takeaways)"`
+	Include       []string `json:"include,omitempty" jsonschema:"CSS selectors: scrape only matching subtrees"`
+	Exclude       []string `json:"exclude,omitempty" jsonschema:"CSS selectors: drop matching nodes"`
+	Vertical      string   `json:"vertical,omitempty" jsonschema:"zero-LLM typed extractor: auto or a name (magpie vertical --list); replaces the schema path"`
+	Actions       []string `json:"actions,omitempty" jsonschema:"browser action lines, one per element: click <sel> | type <sel> <text> | scroll <n|top|bottom> | wait <ms> | wait-for <sel> | select <sel> <value> | press <key> | hover <sel> | wait-idle [ms] | eval-js <expr> | screenshot (forces browser rendering)"`
+	Lang          string   `json:"lang,omitempty" jsonschema:"Accept-Language header value, e.g. fr-CA,fr;q=0.9 (no control characters)"`
+	Headers       []string `json:"headers,omitempty" jsonschema:"raw request headers \"Name: value\" (no control characters; wins over profile defaults)"`
+	Cookies       string   `json:"cookies,omitempty" jsonschema:"raw Cookie header value, e.g. \"a=b; c=d\""`
+	Session       string   `json:"session,omitempty" jsonschema:"saved login session domain (refused unless MAGPIE_ALLOW_SESSIONS=1)"`
+	Browser       string   `json:"browser,omitempty" jsonschema:"TLS-impersonating browser fingerprint: chrome, firefox, safari, edge, ios, chrome_android, random"`
+	Profile       string   `json:"profile,omitempty" jsonschema:"request header bundle: default, chrome, firefox, safari, edge, ios, chrome_android"`
+	CaptureXHR    []string `json:"capture_xhr,omitempty" jsonschema:"Go regexps: capture matching XHR/fetch response bodies (browser rendering only)"`
+	SuggestAPI    *bool    `json:"suggest_api,omitempty" jsonschema:"rank the page's XHR/fetch JSON responses and suggest the API endpoints behind it (browser rendering only)"`
+	BlockAssets   *bool    `json:"block_assets,omitempty" jsonschema:"refuse image/font/media requests on the browser path (browser rendering only)"`
+	BlockTrackers *bool    `json:"block_trackers,omitempty" jsonschema:"refuse known analytics/ad/session-replay tracker requests on the browser path (browser rendering only)"`
+	CDP           string   `json:"cdp_url,omitempty" jsonschema:"remote browser CDP endpoint (ws://, wss://, http(s)://); never launches a local browser"`
+	Proxy         string   `json:"proxy,omitempty" jsonschema:"per-run egress proxy: http|https|socks5://host:port or host:port:user:pass"`
+	TimeoutMS     int      `json:"timeout_ms,omitempty" jsonschema:"per-request fetch budget in ms (0 = 20s default; max 120000)"`
 }
 
 // UsageOut is the LLM spend of an extraction (present exactly when the
@@ -235,16 +241,18 @@ type CrawlRequest struct {
 	Actions         []string `json:"actions,omitempty" jsonschema:"browser action lines (forces the browser path for every page)"`
 	Wait            *bool    `json:"wait,omitempty" jsonschema:"run inline: respond 200 with the finished Job instead of 202"`
 	// D-B parity with the CLI crawl flags.
-	Vertical     string   `json:"vertical,omitempty" jsonschema:"zero-LLM typed extractor for every page: auto or a name"`
-	Render       string   `json:"render,omitempty" jsonschema:"auto|static|browser page fetches"`
-	Cookies      string   `json:"cookies,omitempty" jsonschema:"raw Cookie header value riding every page fetch"`
-	Session      string   `json:"session,omitempty" jsonschema:"saved login session domain (refused unless MAGPIE_ALLOW_SESSIONS=1)"`
-	Headers      []string `json:"headers,omitempty" jsonschema:"raw request headers \"Name: value\""`
-	CDP          string   `json:"cdp_url,omitempty" jsonschema:"remote browser CDP endpoint (ws://, wss://, http(s)://)"`
-	Lang         string   `json:"lang,omitempty" jsonschema:"Accept-Language header value (no control characters)"`
-	Rate         float64  `json:"rate,omitempty" jsonschema:"per-host requests/sec (default 1)"`
-	Concurrency  int      `json:"concurrency,omitempty" jsonschema:"fetch workers (default 8)"`
-	IgnoreRobots *bool    `json:"ignore_robots,omitempty" jsonschema:"fetch despite robots.txt"`
+	Vertical      string   `json:"vertical,omitempty" jsonschema:"zero-LLM typed extractor for every page: auto or a name"`
+	Render        string   `json:"render,omitempty" jsonschema:"auto|static|browser page fetches"`
+	Cookies       string   `json:"cookies,omitempty" jsonschema:"raw Cookie header value riding every page fetch"`
+	Session       string   `json:"session,omitempty" jsonschema:"saved login session domain (refused unless MAGPIE_ALLOW_SESSIONS=1)"`
+	Headers       []string `json:"headers,omitempty" jsonschema:"raw request headers \"Name: value\""`
+	CDP           string   `json:"cdp_url,omitempty" jsonschema:"remote browser CDP endpoint (ws://, wss://, http(s)://)"`
+	Lang          string   `json:"lang,omitempty" jsonschema:"Accept-Language header value (no control characters)"`
+	Rate          float64  `json:"rate,omitempty" jsonschema:"per-host requests/sec (default 1)"`
+	Concurrency   int      `json:"concurrency,omitempty" jsonschema:"fetch workers (default 8)"`
+	IgnoreRobots  *bool    `json:"ignore_robots,omitempty" jsonschema:"fetch despite robots.txt"`
+	BlockAssets   *bool    `json:"block_assets,omitempty" jsonschema:"refuse image/font/media requests on the browser path (browser rendering only)"`
+	BlockTrackers *bool    `json:"block_trackers,omitempty" jsonschema:"refuse known analytics/ad/session-replay tracker requests on the browser path (browser rendering only)"`
 }
 
 // JobAccepted is the 202 body of an async route.
@@ -328,4 +336,85 @@ type researchSummary struct {
 	RunID    string  `json:"run_id"`
 	Status   string  `json:"status"`
 	SpentUSD float64 `json:"spent_usd"`
+}
+
+// --- parity routes (F-76) ---
+
+// ArchiveSearchRequest is POST /api/v1/archive/search.
+type ArchiveSearchRequest struct {
+	Q     string `json:"q,omitempty" jsonschema:"full-text or semantic search query"`
+	Kind  string `json:"kind,omitempty" jsonschema:"optional kind filter: snapshot|record|fact"`
+	RunID string `json:"run_id,omitempty" jsonschema:"optional run_id filter"`
+	Limit int    `json:"limit,omitempty" jsonschema:"max hits to return (default 20)"`
+	Mode  string `json:"mode,omitempty" jsonschema:"search mode: fts (default), hybrid, or semantic"`
+}
+
+// ArchiveSearchResponse is the POST /api/v1/archive/search response.
+type ArchiveSearchResponse struct {
+	Hits []store.ArchiveHit `json:"hits"`
+	Mode string             `json:"mode"`
+	Note string             `json:"note,omitempty"`
+}
+
+// VerticalsResponse is GET /api/v1/verticals.
+type VerticalsResponse struct {
+	Verticals []vertical.Info `json:"verticals"`
+}
+
+// VerticalSchemaResponse is GET /api/v1/verticals/{name}/schema.
+type VerticalSchemaResponse struct {
+	Name   string         `json:"name"`
+	Schema map[string]any `json:"schema"`
+}
+
+// BrandRequest is POST /api/v1/brand.
+type BrandRequest struct {
+	URL string `json:"url" jsonschema:"absolute http(s) URL to extract brand palette, fonts, logo, and favicon from (zero LLM)"`
+}
+
+// BrandResponse is the POST /api/v1/brand response.
+type BrandResponse struct {
+	URL     string   `json:"url"`
+	Title   string   `json:"title"`
+	Colors  []string `json:"colors"`
+	Fonts   []string `json:"fonts"`
+	Logo    string   `json:"logo,omitempty"`
+	Favicon string   `json:"favicon,omitempty"`
+}
+
+// SummarizeRequest is POST /api/v1/summarize.
+type SummarizeRequest struct {
+	URL          string `json:"url" jsonschema:"absolute http(s) URL to summarize"`
+	MaxSentences int    `json:"max_sentences,omitempty" jsonschema:"target sentence count (default 3)"`
+	Provider     string `json:"provider,omitempty" jsonschema:"LLM provider override (default: server default)"`
+	Model        string `json:"model,omitempty" jsonschema:"model name override (default: server default)"`
+}
+
+// SummarizeResponse is the POST /api/v1/summarize response.
+type SummarizeResponse struct {
+	URL     string    `json:"url"`
+	Title   string    `json:"title"`
+	Summary string    `json:"summary"`
+	Usage   *UsageOut `json:"usage,omitempty"`
+}
+
+// StatsResponse is GET /api/v1/stats.
+type StatsResponse = store.StatsSummary
+
+// RecipeRunRequest is POST /api/v1/recipes/run.
+type RecipeRunRequest struct {
+	Recipe string            `json:"recipe" jsonschema:"YAML recipe document (kind: scrape|batch|crawl|research)"`
+	Vars   map[string]string `json:"vars,omitempty" jsonschema:"variable overrides for ${NAME} interpolation"`
+	DryRun bool              `json:"dry_run,omitempty" jsonschema:"validate and return {kind, vars, options} without fetching"`
+}
+
+// RecipeRunResponse is the 200 response of POST /api/v1/recipes/run (sync
+// scrape/batch or dry_run:true). Async crawl/research recipes return 202
+// JobAccepted.
+type RecipeRunResponse struct {
+	Kind    string            `json:"kind"`
+	Vars    map[string]string `json:"vars,omitempty"`
+	DryRun  bool              `json:"dry_run,omitempty"`
+	Options any               `json:"options,omitempty"`
+	Result  any               `json:"result,omitempty"`
 }

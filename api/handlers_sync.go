@@ -37,10 +37,12 @@ func (s *Server) handleScrape(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := scrape.Run(r.Context(), s.deps.ScrapeDeps, req.URL, scrape.Options{
 		Schema: sch, Render: req.Render, PageFormat: req.PageFormat,
+		Scope:    clean.Scope{Include: req.Include, Exclude: req.Exclude},
 		Provider: s.deps.DefaultProvider, Model: s.deps.DefaultModel, MaxCost: s.deps.MaxCost,
 		Vertical: req.Vertical, Actions: req.Actions, Lang: req.Lang,
 		Headers: req.Headers, Cookies: req.Cookies, Session: req.Session, Browser: req.Browser, Profile: req.Profile,
 		CaptureXHR: req.CaptureXHR, SuggestAPI: req.SuggestAPI != nil && *req.SuggestAPI,
+		BlockAssets: boolOf(req.BlockAssets), BlockTrackers: boolOf(req.BlockTrackers),
 		CDP: req.CDP, Proxy: req.Proxy, UseCache: true, Timeout: time.Duration(req.TimeoutMS) * time.Millisecond,
 	})
 	if err != nil {

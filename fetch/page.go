@@ -9,7 +9,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"strings"
 
 	"github.com/go-rod/rod"
@@ -17,32 +16,11 @@ import (
 	"github.com/motherlodelab/magpie/session"
 )
 
-// cookieParams parses a raw Cookie header value ("a=b; c=d") into CDP
-// cookie params scoped to the URL's host with Path "/" — the browser
-// path's counterpart to the static fetch's verbatim Cookie header
-// (M0b: --cookies used to be static-only, so a JS-rendered login wall
-// saw a logged-out page). Malformed pairs (no "=") are skipped: the
-// static path passes garbage through for the origin to judge, and
-// Chromium would drop attribute-less junk anyway. ponytail: no
-// cookie-attribute grammar (Secure/SameSite/…) — the raw header form
-// is name=value only; a cookie jar API is the upgrade path.
+// cookieParams parses a cookie string (legacy "a=1; b=2" or structured
+// attributes like "session=xyz; Domain=.example.com; Path=/app; SameSite=Lax;
+// Secure; HttpOnly") into CDP cookie params.
 func cookieParams(rawURL, rawCookies string) []*proto.NetworkCookieParam {
-	host := ""
-	if u, err := url.Parse(rawURL); err == nil {
-		host = strings.ToLower(u.Hostname()) // cookie domains are case-insensitive; normalize once
-	}
-	var out []*proto.NetworkCookieParam
-	for _, part := range strings.Split(rawCookies, ";") {
-		name, value, ok := strings.Cut(part, "=")
-		name = strings.TrimSpace(name)
-		if !ok || name == "" {
-			continue
-		}
-		out = append(out, &proto.NetworkCookieParam{
-			Name: name, Value: strings.TrimSpace(value), Domain: host, Path: "/",
-		})
-	}
-	return out
+	return ParseCookies(rawURL, rawCookies)
 }
 
 // openPage creates the page, optionally sets the lang header, subscribes
@@ -63,7 +41,7 @@ func (r *RodFetcher) openPage(cctx context.Context, req FetchRequest, caps *xhrC
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("fetch: open page: %w", err)
 	}
-	refused, stopGuard, err := r.guardNavigation(page, req.BlockAssets)
+	refused, stopGuard, err := r.guardNavigation(page, req.BlockAssets, req.BlockTrackers)
 	if err != nil {
 		_ = page.Close() //nolint:errcheck // error path; teardown failure unactionable
 		return nil, nil, nil, nil, err
@@ -165,18 +143,21 @@ func (r *RodFetcher) openPage(cctx context.Context, req FetchRequest, caps *xhrC
 }
 
 // guardNavigation enables the unified CDP Fetch guard on page covering
-// SSRF document validation, --block-assets, and HTTP/HTTPS proxy auth.
+// SSRF document validation, --block-assets, --block-trackers, and HTTP/HTTPS
+// proxy auth.
 // ponytail: a refusal after Navigate returns (a JS or click navigation)
 // is blocked but leaves Chrome's error page as the fetch result rather
 // than failing it; and Chrome resolves DNS itself, so a rebind between
 // this lookup and its dial is the ceiling (the static path re-checks the
 // peer post-dial). A guarded proxy is the upgrade path for both.
-func (r *RodFetcher) guardNavigation(page *rod.Page, blockAssets bool) (<-chan error, func(), error) {
+func (r *RodFetcher) guardNavigation(page *rod.Page, blockAssets, blockTrackers bool) (<-chan error, func(), error) {
 	return startPageGuard(page, guardOptions{
-		BlockAssets: blockAssets,
-		ProxyCreds:  r.proxyCreds,
-		SSRF:        r.SSRF,
-		Lookup:      r.lookup,
+		BlockAssets:   blockAssets,
+		BlockTrackers: blockTrackers,
+		IsTracker:     IsTrackerURL,
+		ProxyCreds:    r.proxyCreds,
+		SSRF:          r.SSRF,
+		Lookup:        r.lookup,
 	})
 }
 
